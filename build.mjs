@@ -1,0 +1,29 @@
+// Builds dist/sak.html: one self-contained, offline file.
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+import { execSync } from 'node:child_process';
+import * as esbuild from 'esbuild';
+
+const run = (cmd) => execSync(cmd, { stdio: 'inherit' });
+if (!fs.existsSync('build/model.bin')) run('node scripts/prepare-model.mjs');
+if (!fs.existsSync('build/onenote/renderer_bg.wasm')) run('npm run build:onenote');
+
+const common = { bundle: true, minify: !process.env.DEV, sourcemap: process.env.DEV ? 'inline' : false, format: 'iife', target: ['chrome120'], legalComments: 'none', write: false, logLevel: 'warning', logOverride: { 'empty-import-meta': 'silent' }, define: { 'process.env.NODE_ENV': '"production"' } };
+const worker = await esbuild.build({ ...common, entryPoints: ['src/importers/onenote-worker.js'] });
+const main = await esbuild.build({ ...common, entryPoints: ['src/main.js'] });
+const js = main.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
+const css = (await esbuild.build({ ...common, entryPoints: ['src/styles.css'], loader: { '.css': 'css' }, format: undefined })).outputFiles[0].text;
+
+const b64 = (buf) => Buffer.from(buf).toString('base64').replace(/(.{1,4096})/g, '$1\n');
+const payload = (id, buf, gzip) => `<script type="application/octet-stream" id="${id}"${gzip ? ' data-encoding="gzip"' : ''}>\n${b64(gzip ? zlib.gzipSync(buf, { level: 9 }) : buf)}</script>`;
+const payloads = [
+  payload('sak-model', fs.readFileSync('build/model.bin'), false),
+  payload('sak-onenote-wasm', fs.readFileSync('build/onenote/renderer_bg.wasm'), true),
+  payload('sak-onenote-worker', Buffer.from(worker.outputFiles[0].text), true),
+].join('\n');
+
+let html = fs.readFileSync('src/index.html', 'utf8');
+html = html.replace('/*CSS*/', () => css).replace('<!--PAYLOADS-->', () => payloads).replace('/*JS*/', () => js);
+fs.mkdirSync('dist', { recursive: true });
+fs.writeFileSync('dist/sak.html', html);
+console.log(`dist/sak.html ${(html.length / 1e6).toFixed(1)} MB (js ${(js.length / 1e3).toFixed(0)} KB, css ${(css.length / 1e3).toFixed(0)} KB)`);
