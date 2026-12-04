@@ -1,0 +1,18 @@
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="----=_NextPart_000"
+Snapshot-Content-Location: https://example.org/runbook
+
+------=_NextPart_000
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+Content-Location: https://example.org/runbook
+
+<html><head><title>VPN Runbook</title></head><body><h1>VPN Runbook</h1><p>Reset the client, then re=
+connect. Caf=C3=A9 Wi-Fi blocks UDP.</p><img src=3D"https://example.org/diagram.png" alt=3D"diagram"></body></html>
+------=_NextPart_000
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-Location: https://example.org/diagram.png
+
+iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAJklEQVR4nGNkYPj/n4EIwESMolGFDAwMDKMBgxjAwMDAwMDAwAAAP1kDB4ZHQqUAAAAASUVORK5CYII=
+------=_NextPart_000--
