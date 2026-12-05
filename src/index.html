@@ -74,9 +74,8 @@
       <div class="spacer"></div>
       <span class="save-state" id="save-state"></span>
       <nav class="seg small" id="mode-toggle">
-        <button data-mode="edit" title="Edit (Ctrl+E)">Edit</button>
-        <button data-mode="split" title="Side by side">Split</button>
-        <button data-mode="read" title="Read">Read</button>
+        <button data-mode="rich" title="Edit formatted text (Ctrl+Shift+E)">WYSIWYG</button>
+        <button data-mode="code" title="Edit the Markdown source (Ctrl+Shift+E)">Code</button>
       </nav>
       <button class="icon-btn" id="btn-palette" title="Commands (Ctrl+K)"><svg viewBox="0 0 20 20"><path d="M4 6h12M4 10h12M4 14h8"/></svg></button>
       <button class="icon-btn" id="btn-toggle-right" title="Toggle info panel (Ctrl+Shift+\)"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></svg></button>
@@ -91,9 +90,9 @@
       <div class="doc" id="doc" hidden>
         <div class="pane-edit" id="pane-edit">
           <input class="title-input" id="title-input" spellcheck="false" aria-label="Note title">
-          <div id="editor" class="editor"></div>
+          <div id="rich" class="rich-wrap"></div>
+          <div id="editor" class="editor" hidden></div>
         </div>
-        <div class="pane-read" id="pane-read"><article id="preview" class="prose"></article></div>
       </div>
     </div>
     <footer class="statusbar">
@@ -175,16 +174,16 @@
       <div><kbd>Ctrl</kbd>+<kbd>N</kbd></div><div>New note</div>
       <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></div><div>Search (smart, exact or by meaning)</div>
       <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></div><div>Today's journal note</div>
-      <div><kbd>Ctrl</kbd>+<kbd>E</kbd></div><div>Cycle Edit / Split / Read</div>
-      <div><kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>I</kbd> <kbd>E</kbd></div><div>Bold, italic, inline code</div>
+      <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></div><div>Switch between WYSIWYG and Code (Markdown source). Both are fully editable.</div>
+      <div><kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>I</kbd> <kbd>E</kbd></div><div>Bold, italic, inline code. In WYSIWYG, Markdown shortcuts also work as you type (<code>#&nbsp;</code>, <code>-&nbsp;</code>, <code>[ ]&nbsp;</code>, <code>&gt;&nbsp;</code>, <code>```</code>).</div>
       <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd></div><div>==Highlight==</div>
-      <div><kbd>[[</kbd></div><div>Link to a note (autocompletes). <kbd>Ctrl</kbd>+click or <kbd>Ctrl</kbd>+<kbd>Enter</kbd> follows it</div>
+      <div><kbd>[[</kbd></div><div>Link to a note (autocompletes). In WYSIWYG, click a link to follow it. In Code, use <kbd>Ctrl</kbd>+click or <kbd>Ctrl</kbd>+<kbd>Enter</kbd></div>
       <div><kbd>#</kbd></div><div>Add a tag (autocompletes)</div>
       <div><kbd>Alt</kbd>+<kbd>Enter</kbd></div><div>Turn the underlined mention under the cursor into a link</div>
       <div><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></div><div>Back / forward</div>
       <div>Paste</div><div>Rich text and web pages become Markdown; images are saved to <code>attachments/</code>. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> pastes plain text.</div>
     </div>
-    <p class="muted">Mentions of other notes' titles or aliases are linked automatically in Read view and underlined in the editor. Add <code>autolink: false</code> to a note's front matter to opt it out, and <code>aliases: [..]</code> to give it more names.</p>
+    <p class="muted">Mentions of other notes' titles or aliases are underlined automatically. Ctrl+click opens the note. Add <code>autolink: false</code> to a note's front matter to opt it out, and <code>aliases: [..]</code> to give it more names.</p>
     <div class="actions"><button class="btn primary">Got it</button></div>
   </form>
 </dialog>

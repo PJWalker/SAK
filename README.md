@@ -7,8 +7,8 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 ## Features
 
 - **Plain files.** Notes are `.md` files with optional YAML front matter (`title`, `tags`, `aliases`, …). Attachments sit in `attachments/` next to the note. App metadata goes in a hidden `.sak/` folder (semantic index cache, settings). Deleted items move to `.trash/`.
-- **Editor.** CodeMirror 6 with Markdown highlighting, Edit / Split / Read modes, autosave, task lists you can tick in Read view, callouts (`> [!tip]`), `==highlights==`, tables, and formatting shortcuts.
-- **Automatic cross-linking.** When a note's title or alias appears in another note, it is linked automatically in Read view and underlined in the editor (Ctrl+click opens it, Alt+Enter makes it a real `[[link]]`). The Links panel lists backlinks and *unlinked mentions*, with one-click **Link** / **Link all**. You can also turn on "write mention links into files on save". Add `autolink: false` to a note's front matter to opt it out.
+- **Two editing modes, both editable.** **WYSIWYG** (Tiptap/ProseMirror) edits formatted text directly, with Markdown shortcuts as you type. **Code** (CodeMirror 6) edits the Markdown source. Ctrl+Shift+E switches between them. Both support task lists, tables, callouts (`> [!tip]`), `==highlights==`, autosave, and `[[` / `#` autocomplete. WYSIWYG writes Markdown back with light escaping, so files stay readable. Front matter is kept as is and edited from the Info panel or in Code mode.
+- **Automatic cross-linking.** When a note's title or alias appears in another note, it is underlined automatically in both modes (Ctrl+click opens it, Alt+Enter makes it a real `[[link]]`). The Links panel lists backlinks and *unlinked mentions*, with one-click **Link** / **Link all**. You can also turn on "write mention links into files on save". Add `autolink: false` to a note's front matter to opt it out.
 - **Wiki links.** `[[Note]]`, `[[Note|label]]`, `[[Note#Heading]]`, `![[image.png]]`, with autocomplete. Renaming or moving a note updates the links that point to it.
 - **Search.** Hybrid keyword (BM25 with typo tolerance) and semantic search, plus a **Related** panel. The semantic model is [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) (Model2Vec, MIT), stored as int8 in the HTML file (~7.9 MB). It embeds a note in microseconds on the main thread, with no WASM or GPU.
 - **HTML → Markdown distillation.** Pasting rich text or a web page converts it to clean Markdown, and pasted images are saved as attachments. **Clip** (or importing `.html`/`.mht`) runs Mozilla Readability first to keep only the main article.
@@ -40,8 +40,8 @@ node tests/e2e/smoke.mjs   # end-to-end test in headless Chrome (CHROME=/path/to
 | `src/main.js` | UI and app logic |
 | `src/vault.js` | Folder access (File System Access API / OPFS) |
 | `src/notes.js` | Note parsing, link graph, mentions |
-| `src/markdown.js` | Preview rendering (marked + DOMPurify) |
-| `src/editor.js` | CodeMirror setup, autocomplete, mention underlines |
+| `src/rich.js` | WYSIWYG editor (Tiptap): wiki-link nodes, mention/tag decorations, autocomplete, Markdown escaping |
+| `src/editor.js` | Code mode (CodeMirror): autocomplete, mention underlines |
 | `src/search.js`, `src/embed.js` | Hybrid search, Model2Vec embeddings |
 | `src/htmlmd.js` | HTML → Markdown (turndown + Readability) |
 | `src/importers/` | OneNote (worker + WASM), MHT, HTML, DOCX, zip |
@@ -54,4 +54,4 @@ The app code is yours to license. Bundled third-party components:
 
 - OneNote converter: `@joplin/onenote-converter`, based on `onenote.rs` / `one2html` by Markus Siemens. MPL-2.0. The source, including the SAK patch in `parser-utils/node_functions.js` and `wasm_driver.rs`, is in `third_party/onenote-converter/`.
 - potion-base-8M embedding model, MinishLab. MIT.
-- CodeMirror, marked, turndown, turndown-plugin-gfm, fflate, MiniSearch, js-yaml: MIT. DOMPurify: Apache-2.0 / MPL-2.0. @mozilla/readability: Apache-2.0. mammoth: BSD-2-Clause.
+- Tiptap, ProseMirror, CodeMirror, marked, turndown, turndown-plugin-gfm, fflate, MiniSearch, js-yaml: MIT. @mozilla/readability: Apache-2.0. mammoth: BSD-2-Clause.

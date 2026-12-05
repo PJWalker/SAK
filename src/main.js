@@ -1,8 +1,8 @@
 // SAK — a local Markdown knowledge base. Entry point and UI.
 import { Vault, kvGet, kvSet, joinPath, dirOf, baseName, stem, extOf, safeName } from './vault.js';
-import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE } from './notes.js';
-import { createRenderer, toggleTask, slug } from './markdown.js';
+import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, plainText } from './notes.js';
 import { createEditor } from './editor.js';
+import { createRichEditor } from './rich.js';
 import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { htmlToMarkdown, distillHtml, isRichHtml } from './htmlmd.js';
@@ -69,7 +69,7 @@ const state = {
   search: null,
   embedder: null,
   current: null, // {path, text, lastModified, dirty}
-  mode: localStorage.getItem('sak.mode') || 'edit',
+  mode: localStorage.getItem('sak.mode') === 'code' ? 'code' : 'rich',
   history: [], future: [],
   openDirs: new Set(JSON.parse(localStorage.getItem('sak.openDirs') || '[]')),
   searchMode: 'hybrid',
@@ -77,8 +77,31 @@ const state = {
   settings: { dailyFolder: 'Journal', attachments: 'attachments', autolinkOnSave: false },
   assetUrls: new Map(),
 };
-const renderer = createRenderer(() => state.index);
-let editor;
+let editor; // CodeMirror (code mode)
+let rich; // Tiptap (WYSIWYG mode)
+
+// ---------------------------------------------------------------- active document editor
+const isRich = () => state.mode === 'rich';
+/** Full text of the open note, from whichever editor is active. */
+function docText() { return isRich() ? (state.current?.fm || '') + rich.getMarkdown() : editor.getDoc(); }
+/** Load text into the active editor without marking the note dirty. */
+function loadDoc(text) {
+  if (!state.current) return;
+  state.current.fm = splitFrontmatter(text).raw;
+  if (isRich()) rich.setMarkdown(text.slice(state.current.fm.length));
+  else editor.setDoc(text);
+}
+/** Replace the note text (e.g. after a command) and save. */
+function replaceDoc(text) { loadDoc(text); onEditorChange(text); }
+function insertMd(md, pos) { if (isRich()) rich.insertMarkdown(md); else editor.insert(md, pos); }
+function focusDoc() { if (isRich()) rich.focus(); else editor.focus(); }
+function scrollToOffset(off) {
+  if (!isRich()) return editor.scrollToOffset(off);
+  const text = state.current.text;
+  const lineEnd = text.indexOf('\n', off);
+  const needle = plainText(text.slice(off, lineEnd < 0 ? undefined : lineEnd)).slice(0, 40);
+  rich.scrollToText(needle);
+}
 
 // ---------------------------------------------------------------- theme
 function applyTheme(t) {
@@ -176,7 +199,7 @@ async function scan(initial = false) {
     if (cur && removed.includes(cur.path)) { toast(`“${stem(cur.path)}” was removed outside the app`); showEmpty(); }
     else if (cur && changed.some((c) => c.path === cur.path) && !cur.dirty) {
       const text = state.index.text.get(cur.path);
-      if (text !== cur.text) { cur.text = text; cur.lastModified = state.files.get(cur.path).lastModified; loadIntoEditor(text); renderPreview(); toast('Reloaded: the file changed on disk'); }
+      if (text !== cur.text) { cur.text = text; cur.lastModified = state.files.get(cur.path).lastModified; loadDoc(text); toast('Reloaded: the file changed on disk'); }
     }
     renderInspector();
     queueEmbed();
@@ -188,7 +211,7 @@ async function scan(initial = false) {
 async function seedWelcome() {
   const files = {
     'Welcome.md': `---\ntags: [guide]\naliases: [Start here]\n---\nThis is a **plain Markdown** knowledge base. Every note is a \`.md\` file in the folder you opened, so you can use it with any other tool too.\n\n## Try these\n\n- [ ] Press **Ctrl+P** and type *Linking* to jump to a note\n- [ ] Open [[Linking and mentions]] to see automatic cross-links\n- [ ] Search by meaning: press **Ctrl+Shift+F**, choose *Meaning*, and type “how do I connect ideas”\n- [ ] Paste a web page into a note: it becomes clean Markdown\n- [ ] Import a OneNote notebook from **Import** at the bottom left\n\n> [!tip] Keyboard first\n> Press **F1** for every shortcut.\n\n#guide #getting-started\n`,
-    'Linking and mentions.md': `---\ntags: [guide]\n---\nType \`[[\` to link to another note, like [[Welcome]].\n\nYou don't even have to: whenever a note's title or alias appears in your text, such as Tags and search, it is linked automatically in Read view and underlined in the editor. Press **Alt+Enter** on an underlined mention to turn it into a real link.\n\nThe **Links** panel on the right shows backlinks and *unlinked mentions*, with one-click linking.\n`,
+    'Linking and mentions.md': `---\ntags: [guide]\n---\nType \`[[\` to link to another note, like [[Welcome]].\n\nYou don't even have to: whenever a note's title or alias appears in your text, such as Tags and search, it is underlined automatically. Ctrl+click it to open that note. Press **Alt+Enter** on an underlined mention to turn it into a real link.\n\nThe **Links** panel on the right shows backlinks and *unlinked mentions*, with one-click linking.\n`,
     'Tags and search.md': `---\ntags: [guide, search]\n---\nAdd tags with \`#hashtags\` in the text or a \`tags:\` list in the front matter. Browse them in the **Tags** tab.\n\nSearch has three modes:\n\n| Mode | Finds |\n| --- | --- |\n| Smart | Keywords and meaning together |\n| Exact | Words, with typo tolerance |\n| Meaning | Related ideas even with different wording |\n\nThe semantic model runs entirely on this computer. The **Related** panel uses it to suggest notes similar to the one you're reading.\n`,
   };
   for (const [p, t] of Object.entries(files)) await state.vault.write(p, t);
@@ -244,6 +267,17 @@ function initUi() {
     onPaste: handlePaste,
     onDropFiles: handleDropFiles,
   });
+  rich = createRichEditor($('#rich'), {
+    getIndex: () => state.index,
+    getPath: () => state.current?.path,
+    onChange: (md) => onEditorChange((state.current?.fm || '') + md),
+    onOpenLink: (target, heading) => followLink(target, heading),
+    onOpenPath: (p) => openNote(p),
+    onTag: (t) => showTag(t),
+    onPaste: handlePaste,
+    onDropFiles: (files) => handleDropFiles(files),
+    loadAsset: (src) => (state.current ? assetUrl(joinPath(dirOf(state.current.path), src)).then((u) => u || assetUrl(findAsset(src))) : Promise.resolve(null)),
+  });
 
   // side tabs
   $$('#side-tabs button').forEach((b) => (b.onclick = () => sideTab(b.dataset.tab)));
@@ -276,17 +310,15 @@ function initUi() {
   si.addEventListener('input', debounce(() => { if (si.value.trim()) sideTab('search'); runSearch(); }, 120));
   si.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { const first = $('#search-results .result'); first?.click(); }
-    if (e.key === 'Escape') { si.value = ''; runSearch(); sideTab('files'); editor.focus(); }
+    if (e.key === 'Escape') { si.value = ''; runSearch(); sideTab('files'); focusDoc(); }
     if (e.key === 'ArrowDown') { e.preventDefault(); $('#search-results .result')?.focus(); }
   });
 
   // title input renames the file
   const ti = $('#title-input');
-  ti.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); editor.focus(); } if (e.key === 'Escape') { ti.value = stem(state.current.path); editor.focus(); } });
+  ti.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); focusDoc(); } if (e.key === 'Escape') { ti.value = stem(state.current.path); focusDoc(); } });
   ti.addEventListener('change', () => renameCurrent(ti.value));
 
-  // preview clicks
-  $('#preview').addEventListener('click', onPreviewClick);
 
   // resizers
   makeResizer($('#resizer-left'), '--side-w', 1, 180, 520);
@@ -331,14 +363,17 @@ function inspTab(tab) {
 }
 
 function setMode(mode) {
+  const prev = state.mode;
+  const text = state.current && editor && rich ? docText() : null;
   state.mode = mode;
   localStorage.setItem('sak.mode', mode);
   $$('#mode-toggle button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
-  const doc = $('#doc');
-  doc.classList.remove('mode-edit', 'mode-split', 'mode-read');
-  doc.classList.add('mode-' + mode);
-  if (mode !== 'edit') renderPreview();
-  if (mode !== 'read' && state.current) setTimeout(() => editor.focus(), 0);
+  $('#editor').hidden = mode !== 'code';
+  $('#rich').hidden = mode !== 'rich';
+  if (text != null && prev !== mode) {
+    loadDoc(text);
+    setTimeout(focusDoc, 0);
+  }
 }
 
 // ---------------------------------------------------------------- keyboard
@@ -354,13 +389,13 @@ function onKey(e) {
   else if (mod && !e.shiftKey && k === 's') { e.preventDefault(); saveNow().then(() => toast('Saved')); }
   else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); sideTab('search'); $('#app').classList.remove('no-side'); $('#search-input').focus(); $('#search-input').select(); }
   else if (mod && e.shiftKey && k === 'd') { e.preventDefault(); dailyNote(); }
-  else if (mod && !e.shiftKey && k === 'e' && !e.target.closest?.('.cm-editor')) { e.preventDefault(); cycleMode(); }
+  else if (mod && !e.shiftKey && k === 'e' && !e.target.closest?.('.cm-editor, .ProseMirror')) { e.preventDefault(); cycleMode(); }
   else if (mod && e.shiftKey && k === 'e') { e.preventDefault(); cycleMode(); }
   else if (mod && e.key === '\\') { e.preventDefault(); $('#app').classList.toggle(e.shiftKey ? 'no-insp' : 'no-side'); if (e.shiftKey) $('#app').classList.add('force-insp'); }
   else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); }
   else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); goForward(); }
 }
-function cycleMode() { setMode({ edit: 'split', split: 'read', read: 'edit' }[state.mode]); }
+function cycleMode() { setMode(isRich() ? 'code' : 'rich'); }
 
 // ---------------------------------------------------------------- tree
 function buildTree() {
@@ -518,7 +553,7 @@ function showEmpty() {
 
 async function openNote(path, { heading, offset, noHistory, focusTitle } = {}) {
   if (!path) return;
-  if (state.current?.path === path) { if (heading) scrollToHeading(heading); else if (offset != null) editor.scrollToOffset(offset); return; }
+  if (state.current?.path === path) { if (heading) scrollToHeading(heading); else if (offset != null) scrollToOffset(offset); return; }
   await saveNow();
   let text = state.index.text.get(path);
   let lastModified = state.files.get(path)?.lastModified;
@@ -534,24 +569,21 @@ async function openNote(path, { heading, offset, noHistory, focusTitle } = {}) {
   localStorage.setItem('sak.last.' + state.vault.name, path);
   $('#empty-state').hidden = true;
   $('#doc').hidden = false;
-  loadIntoEditor(text);
+  loadDoc(text);
   $('#title-input').value = stem(path);
   renderCrumbs();
-  renderPreview();
   renderInspector();
   updateStatus();
   revealInTree(path);
   $('#save-state').textContent = '';
   $('#save-state').classList.remove('dirty');
   $('#pane-edit').scrollTop = 0;
-  $('#pane-read').scrollTop = 0;
   if (heading) setTimeout(() => scrollToHeading(heading), 50);
-  else if (offset != null) setTimeout(() => editor.scrollToOffset(offset), 50);
+  else if (offset != null) setTimeout(() => scrollToOffset(offset), 50);
   if (focusTitle) { $('#title-input').focus(); $('#title-input').select(); }
-  else if (state.mode !== 'read') editor.focus();
+  else focusDoc();
 }
 
-function loadIntoEditor(text) { editor.setDoc(text); }
 
 function revealInTree(path) {
   let changed = false;
@@ -575,8 +607,7 @@ function renderCrumbs() {
 }
 
 const debouncedSave = debounce(() => saveNow(), 800);
-const debouncedPreview = debounce(() => renderPreview(), 250);
-const debouncedInspector = debounce(() => { renderInspector(); renderTags(); }, 900);
+const debouncedInspector = debounce(() => { renderInspector(); renderTags(); rich?.refreshDecorations(); }, 900);
 
 function onEditorChange(text) {
   const cur = state.current;
@@ -587,7 +618,6 @@ function onEditorChange(text) {
   $('#save-state').classList.add('dirty');
   state.index.set(cur.path, text);
   debouncedSave();
-  if (state.mode === 'split') debouncedPreview();
   debouncedInspector();
   updateStatus();
 }
@@ -631,30 +661,7 @@ function updateStatus() {
   $('#st-links').textContent = `${n.links.length} links · ${bl} backlinks`;
 }
 
-// ---------------------------------------------------------------- preview
-let previewSeq = 0;
-function renderPreview() {
-  if (!state.current || state.mode === 'edit') return;
-  const seq = ++previewSeq;
-  const { html, data } = renderer.render(state.current.text);
-  const art = $('#preview');
-  const n = state.index.notes.get(state.current.path);
-  const fm = [];
-  if (n?.tags.length) fm.push(...n.tags.map((t) => `<a class="chip" href="#" data-tag="${esc(t)}">#${esc(t)}</a>`));
-  const hasH1 = /^\s*<h1/.test(html);
-  art.innerHTML = (hasH1 ? '' : `<h1 class="doc-title">${esc(data.title || stem(state.current.path))}</h1>`) + (fm.length ? `<div class="fm">${fm.join('')}</div>` : '') + html;
-  if (seq !== previewSeq) return;
-  renderer.enhance(art, {
-    path: state.current.path,
-    loadAsset: (src, from) => assetUrl(joinPath(dirOf(from), src)).then((u) => u || assetUrl(findAsset(src))),
-    onToggleTask: (i, checked) => {
-      const text = toggleTask(state.current.text, i, checked);
-      editor.setDoc(text);
-      onEditorChange(text);
-    },
-  });
-}
-
+// ---------------------------------------------------------------- assets
 function findAsset(name) {
   const b = baseName(name).toLowerCase();
   for (const p of state.files.keys()) if (baseName(p).toLowerCase() === b) return p;
@@ -674,29 +681,10 @@ async function assetUrl(p) {
   } catch { return null; }
 }
 
-function onPreviewClick(e) {
-  const a = e.target.closest('a');
-  if (!a) return;
-  if (a.dataset.tag) { e.preventDefault(); showTag(a.dataset.tag); return; }
-  if (a.classList.contains('wikilink')) {
-    e.preventDefault();
-    if (a.dataset.path) openNote(a.dataset.path, { heading: a.dataset.heading });
-    else if (a.dataset.asset) openAsset(joinPath(dirOf(state.current.path), a.dataset.asset));
-    else if (a.dataset.heading && !a.dataset.target) scrollToHeading(a.dataset.heading);
-    else createFromLink(a.dataset.target);
-    return;
-  }
-  if (a.getAttribute('href')?.startsWith('#')) { e.preventDefault(); scrollToHeading(decodeURIComponent(a.getAttribute('href').slice(1))); }
-}
-
 function scrollToHeading(heading) {
-  const id = slug(heading);
-  if (state.mode !== 'edit') {
-    const el = $('#preview').querySelector(`[id="${CSS.escape(id)}"]`);
-    if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1500); }
-  }
+  if (isRich()) return rich.scrollToHeading(heading);
   const n = state.index.notes.get(state.current.path);
-  const hd = n?.headings.find((x) => slug(x.text) === id);
+  const hd = n?.headings.find((x) => x.text.trim().toLowerCase() === heading.trim().toLowerCase());
   if (hd) editor.scrollToOffset(hd.index + splitFrontmatter(state.current.text).raw.length);
 }
 
@@ -725,7 +713,6 @@ async function newNote(folder, name = 'Untitled', body = '') {
   await state.vault.write(p, body);
   await scan();
   await openNote(p, { focusTitle: name === 'Untitled' });
-  if (state.mode === 'read') setMode('edit');
   return p;
 }
 
@@ -748,7 +735,7 @@ async function dailyNote() {
     await scan();
   }
   await openNote(p);
-  editor.view.dispatch({ selection: { anchor: editor.view.state.doc.length } });
+  if (isRich()) rich.editor.commands.focus('end'); else editor.view.dispatch({ selection: { anchor: editor.view.state.doc.length } });
 }
 
 async function duplicate(p) {
@@ -930,10 +917,10 @@ function renderRelated() {
 }
 
 function appendLink(path) {
-  const text = editor.getDoc();
+  const text = docText();
   const t = titleOf(path);
   const add = (text.endsWith('\n') ? '' : '\n') + (/\n## Related\n/.test(text) ? '' : '\n## Related\n\n') + `- [[${t}]]\n`;
-  editor.insert(add, text.length);
+  replaceDoc(text + add);
   toast(`Linked to “${t}”`);
 }
 
@@ -979,12 +966,10 @@ function renderInfo() {
 }
 
 function setTags(tags) {
-  const text = editor.getDoc();
+  const text = docText();
   const { data, body } = splitFrontmatter(text);
   data.tags = [...new Set(tags.map((t) => t.trim()).filter(Boolean))];
-  const out = joinFrontmatter(data, body);
-  editor.setDoc(out);
-  onEditorChange(out);
+  replaceDoc(joinFrontmatter(data, body));
   renderInfo();
 }
 
@@ -1042,9 +1027,8 @@ const COMMANDS = [
   ['graph', 'Open graph view', '', () => openGraph()],
   ['autolink', 'Link all mentions in this note', '', () => runCommand('autolink')],
   ['alias', 'Add an alias to this note', '', () => runCommand('alias')],
-  ['edit', 'Mode: edit', '', () => setMode('edit')],
-  ['split', 'Mode: split', '', () => setMode('split')],
-  ['read', 'Mode: read', '', () => setMode('read')],
+  ['rich', 'Mode: WYSIWYG', 'Ctrl+Shift+E', () => setMode('rich')],
+  ['code', 'Mode: code (Markdown source)', 'Ctrl+Shift+E', () => setMode('code')],
   ['theme', 'Toggle dark / light theme', '', () => $('#btn-theme').click()],
   ['autolink-save', 'Toggle: write mention links into files on save', '', async () => { state.settings.autolinkOnSave = !state.settings.autolinkOnSave; await saveSettings(); toast(`Write mention links on save: ${state.settings.autolinkOnSave ? 'on' : 'off'}`); }],
   ['delete', 'Delete this note', '', () => state.current && del(state.current.path, false)],
@@ -1058,22 +1042,19 @@ const COMMANDS = [
 async function runCommand(id) {
   const cur = state.current;
   if (id === 'autolink' && cur) {
-    const before = editor.getDoc();
+    const before = docText();
     const after = autoLinkText(cur.path, before);
     if (after === before) return toast('No unlinked mentions found');
-    editor.setDoc(after);
-    onEditorChange(after);
-    toast(`Linked ${(after.match(/\[\[/g) || []).length - (before.match(/\[\[/g) || []).length} mention(s)`, { action: 'Undo', onAction: () => { editor.setDoc(before); onEditorChange(before); } });
+    replaceDoc(after);
+    toast(`Linked ${(after.match(/\[\[/g) || []).length - (before.match(/\[\[/g) || []).length} mention(s)`, { action: 'Undo', onAction: () => replaceDoc(before) });
   }
   if (id === 'alias' && cur) {
     const a = prompt('Another name for this note (it will be linked when mentioned):');
     if (!a) return;
-    const { data, body } = splitFrontmatter(editor.getDoc());
+    const { data, body } = splitFrontmatter(docText());
     const list = Array.isArray(data.aliases) ? data.aliases : data.aliases ? [data.aliases] : [];
     data.aliases = [...new Set([...list, a.trim()])];
-    const out = joinFrontmatter(data, body);
-    editor.setDoc(out);
-    onEditorChange(out);
+    replaceDoc(joinFrontmatter(data, body));
     renderInspector();
   }
 }
@@ -1142,52 +1123,62 @@ function renderPalette(rebuild = true) {
 }
 
 // ---------------------------------------------------------------- paste & drop
-function handlePaste(e, view) {
+/** Paste handler shared by both editors. `target` is the CodeMirror view or the rich editor API. */
+function handlePaste(e, target) {
   const dt = e.clipboardData;
   if (!dt || !state.current) return false;
   const files = [...dt.files];
   if (files.length && files.every((f) => f.type.startsWith('image/'))) {
     e.preventDefault();
-    handleDropFiles(files, view, view.state.selection.main.from);
+    handleDropFiles(files, isRich() ? null : target, isRich() ? undefined : target.state.selection.main.from);
     return true;
   }
   const html = dt.getData('text/html');
   const plain = dt.getData('text/plain');
+  if (isRich() && /data-pm-slice/.test(html)) return false; // copy/paste inside the editor
   if (html && isRichHtml(html)) {
     e.preventDefault();
     const isPage = /<html[\s>]/i.test(html) && html.length > 5000;
-    let md = isPage ? distillHtml(html, {}).markdown : htmlToMarkdown(html);
-    md = md.trim();
-    if (!md) md = plain;
-    insertWithImages(md, view.state.selection.main.from);
-    toast('Pasted as Markdown', { action: 'Paste plain text instead', onAction: () => { const t = editor.getDoc(); const i = t.lastIndexOf(md); if (i >= 0) { editor.view.dispatch({ changes: { from: i, to: i + md.length, insert: plain } }); } } });
+    let md = (isPage ? distillHtml(html, {}).markdown : htmlToMarkdown(html)).trim() || plain;
+    const pos = isRich() ? undefined : target.state.selection.main.from;
+    insertWithImages(md, pos).then(() => {
+      toast('Pasted as Markdown', { action: 'Paste plain text instead', onAction: () => {
+        if (isRich()) { rich.editor.chain().focus().undo().insertContent(plain).run(); return; }
+        const t = editor.getDoc(); const i = t.lastIndexOf(md); if (i >= 0) editor.view.dispatch({ changes: { from: i, to: i + md.length, insert: plain } });
+      } });
+    });
     return true;
   }
-  if (/^https?:\/\/\S+$/.test(plain.trim()) && !view.state.selection.main.empty) {
+  if (!isRich() && /^https?:\/\/\S+$/.test(plain.trim()) && !target.state.selection.main.empty) {
     e.preventDefault();
-    const sel = view.state.selection.main;
-    const t = view.state.sliceDoc(sel.from, sel.to);
-    view.dispatch({ changes: { from: sel.from, to: sel.to, insert: `[${t}](${plain.trim()})` } });
+    const sel = target.state.selection.main;
+    const t = target.state.sliceDoc(sel.from, sel.to);
+    target.dispatch({ changes: { from: sel.from, to: sel.to, insert: `[${t}](${plain.trim()})` } });
     return true;
   }
   return false;
 }
 
-/** Insert markdown, saving any data: images as attachments first. */
-async function insertWithImages(md, pos) {
-  const dir = dirOf(state.current.path);
+/** Save data: images in markdown as attachments next to `notePath`; returns rewritten markdown. */
+async function saveDataImages(md, notePath) {
+  const dir = dirOf(notePath);
   const re = /!\[([^\]]*)\]\((data:image\/([a-z+]+);base64,[^)]+)\)/g;
   let out = md, n = 0;
   for (const m of [...md.matchAll(re)]) {
     const ext = m[3].replace('svg+xml', 'svg').replace('jpeg', 'jpg');
-    const name = `${safeName(stem(state.current.path))}-${Date.now().toString(36)}-${++n}.${ext}`;
+    const name = `${safeName(stem(notePath))}-${Date.now().toString(36)}-${++n}.${ext}`;
     const p = await state.vault.uniquePath(joinPath(dir, state.settings.attachments, name));
     const bytes = Uint8Array.from(atob(m[2].split(',')[1]), (c) => c.charCodeAt(0));
     await state.vault.write(p, bytes);
     out = out.replace(m[2], encodeURI(p.slice(dir ? dir.length + 1 : 0)));
   }
-  editor.insert(out, pos);
   if (n) scan();
+  return out;
+}
+
+/** Insert markdown, saving any data: images as attachments first. */
+async function insertWithImages(md, pos) {
+  insertMd(await saveDataImages(md, state.current.path), pos);
 }
 
 async function handleDropFiles(files, view, pos) {
@@ -1205,10 +1196,9 @@ async function handleDropFiles(files, view, pos) {
     const rel = encodeURI(p.slice(dir ? dir.length + 1 : 0));
     parts.push(f.type.startsWith('image/') ? `![${stem(name)}](${rel})` : `[${baseName(p)}](${rel})`);
   }
-  editor.insert(parts.join('\n'), pos);
   await scan();
   renderTree();
-  if (state.mode !== 'edit') renderPreview();
+  insertMd(parts.join('\n\n'), pos);
 }
 
 // ---------------------------------------------------------------- import
@@ -1350,14 +1340,13 @@ function initClip() {
   $('#clip-save').onclick = async () => {
     const title = $('#clip-title').value.trim() || 'Clipped page';
     const url = $('#clip-url').value.trim();
-    const body = joinFrontmatter({ source: url || undefined, clipped: new Date().toISOString().slice(0, 10), tags: ['clipped'] }, `# ${title}\n\n${$('#clip-out').value.trim()}\n`);
     $('#clip-dialog').close();
     const folder = state.current ? dirOf(state.current.path) : '';
     const p = await state.vault.uniquePath(joinPath(folder, safeName(title) + '.md'));
-    await state.vault.write(p, '');
+    const md = await saveDataImages($('#clip-out').value.trim(), p);
+    await state.vault.write(p, joinFrontmatter({ source: url || undefined, clipped: new Date().toISOString().slice(0, 10), tags: ['clipped'] }, `${md}\n`));
     await scan();
     await openNote(p);
-    await insertWithImages(body, 0);
   };
 }
 function openClip() {
@@ -1386,4 +1375,4 @@ function openGraph() {
 // ---------------------------------------------------------------- start
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { openImport, openNote, scan };
+window.__sakTest = { openImport, openNote, scan, setMode, rich: () => rich, docText };

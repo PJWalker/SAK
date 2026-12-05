@@ -17,7 +17,7 @@ function makeTurndown() {
 
   // Inline-styled emphasis (Word, OneNote, Google Docs)
   td.addRule('styledSpan', {
-    filter: (n) => n.nodeName === 'SPAN' && n.getAttribute('style'),
+    filter: (n) => n.nodeName === 'SPAN' && n.getAttribute('style') && !n.hasAttribute('data-wikilink'),
     replacement(content, node) {
       if (!content.trim()) return content;
       const st = node.getAttribute('style').toLowerCase();
@@ -38,6 +38,8 @@ function makeTurndown() {
   td.addRule('emptyLink', { filter: (n) => n.nodeName === 'A' && !n.textContent.trim() && !n.querySelector('img'), replacement: () => '' });
   // Figures with captions
   td.addRule('figcaption', { filter: ['figcaption'], replacement: (c) => (c.trim() ? `\n\n*${c.trim()}*\n\n` : '') });
+  // Wiki links produced by importers
+  td.addRule('wikilink', { filter: (n) => n.nodeName === 'SPAN' && n.hasAttribute('data-wikilink'), replacement: (c, n) => `[[${n.getAttribute('data-wikilink')}]]` });
   // Lists: "- item" rather than turndown's "-   item"
   td.addRule('listItem', {
     filter: 'li',

@@ -302,7 +302,11 @@ function prepareOneNoteDoc(doc, title) {
   // Links between OneNote pages (onenote:…) become [[wiki links]] by page title
   doc.querySelectorAll('a[href^="onenote:" i]').forEach((a) => {
     const text = a.textContent.trim();
-    a.replaceWith(text ? `[[${text.replace(/[\[\]|#]/g, ' ').trim()}]]` : '');
+    if (!text) return a.remove();
+    const span = doc.createElement('span');
+    span.dataset.wikilink = text.replace(/[\[\]|#]/g, ' ').trim();
+    span.textContent = text;
+    a.replaceWith(span);
   });
   // Empty paragraphs with &nbsp;
   doc.querySelectorAll('p').forEach((p) => { if (!p.textContent.trim() && !p.querySelector('img,input')) p.remove(); });
