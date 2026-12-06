@@ -10,7 +10,14 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Two editing modes, both editable.** **WYSIWYG** (Tiptap/ProseMirror) edits formatted text directly, with Markdown shortcuts as you type. **Code** (CodeMirror 6) edits the Markdown source. Ctrl+Shift+E switches between them. Both support task lists, tables, callouts (`> [!tip]`), `==highlights==`, autosave, and `[[` / `#` autocomplete. WYSIWYG writes Markdown back with light escaping, so files stay readable. Front matter is kept as is and edited from the Info panel or in Code mode.
 - **Automatic cross-linking.** When a note's title or alias appears in another note, it is underlined automatically in both modes (Ctrl+click opens it, Alt+Enter makes it a real `[[link]]`). The Links panel lists backlinks and *unlinked mentions*, with one-click **Link** / **Link all**. You can also turn on "write mention links into files on save". Add `autolink: false` to a note's front matter to opt it out.
 - **Wiki links.** `[[Note]]`, `[[Note|label]]`, `[[Note#Heading]]`, `![[image.png]]`, with autocomplete. Renaming or moving a note updates the links that point to it.
-- **Search.** Hybrid keyword (BM25 with typo tolerance) and semantic search, plus a **Related** panel. The semantic model is [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) (Model2Vec, MIT), stored as int8 in the HTML file (~7.9 MB). It embeds a note in microseconds on the main thread, with no WASM or GPU.
+- **Search built for many ways of saying the same thing.** Three retrievers are fused by reciprocal rank: keyword (BM25 with stemming, typo tolerance that grows with word length, prefix and sound-alike matching), [shimmer](https://huggingface.co/minishlab/shimmer) sparse lexical retrieval (beats BM25 on BEIR, under 1 MB), and [blink-8M](https://huggingface.co/minishlab/blink-8M) semantic search (Model2Vec, int8, ~8 MB). All run on the main thread with no WASM or GPU.
+- **Vocabulary.** The `Vocabulary.md` note maps the ways people say things to the words your notes use: `- JobSeeker Payment = JSP, Newstart` (all find each other) or `- dole -> JobSeeker Payment` (one way). Every search is expanded through it. Command palette › *Edit vocabulary* creates it with a starter list.
+- **Search that learns.** Each note's `says:` front matter lists client phrasings. When a search takes a few tries, or finds a note only by meaning, SAK offers to add the words you used to the note you open. *Search gaps* lists searches that found nothing. Result cards show the start of the note's *Answer* section.
+- **Template.** New notes start with `## Question`, `## Context`, `## Cause`, `## Answer`, plus `says:` and `checked:` front matter. Toggle it from the command palette.
+- **Embeds and values.** `![[Note]]`, `![[Note#Heading]]` or `![[Note#^table-id]]` shows part of another note in place. `{{Note#Row}}` or `{{Note#Row > Column}}` shows one table cell, so a rate lives in one table and every note that quotes it stays current. Type `{{` to pick one, or use *Insert a data table*. Mark a table by putting `^table-id` on its own line after it.
+- **Low-upkeep review.** Under each title: when the note was last checked, a **Still right** button and **Needs update** (adds `#needs-review`). Notes you open often get a gentle prompt once they're over six months old. The *Review queue* ranks notes by how much you use them and how long since they were checked.
+- **Duplicates and tags.** New or imported notes that repeat most of an existing note's wording are flagged, with one-click merge (the old title becomes an alias, so links keep working). The Info panel suggests tags from vocabulary terms in the note and from similar notes.
+- **Shared folders.** Per-person data (usage, search log, dismissals, semantic cache) goes in `.sak/<name>.<userId>.json`, so people never overwrite each other's files; SAK reads and merges everyone's.
 - **HTML → Markdown distillation.** Pasting rich text or a web page converts it to clean Markdown, and pasted images are saved as attachments. **Clip** (or importing `.html`/`.mht`) runs Mozilla Readability first to keep only the main article.
 - **Import.** OneNote `.one` sections, `.onepkg` packages, notebook folders, and OneDrive `.zip` downloads, plus `.mht`/`.mhtml`, `.html` (with local images), Word `.docx`, Markdown and text. Zips are unpacked. Notebook/section structure becomes folders, and page dates go into front matter. To-do tags become task lists, ink becomes SVG images, embedded files and images become attachments, and links between OneNote pages become `[[wiki links]]`.
 - **Organise.** File tree with drag-and-drop, inline rename and context menus. Also tags with counts, a quick switcher (Ctrl+P), a command palette (Ctrl+K), a daily journal (Ctrl+Shift+D), a graph view, back/forward history, light and dark themes, and an outline and properties panel.
@@ -26,9 +33,10 @@ Edge (or another Chromium browser) is required for the File System Access API. W
 ```sh
 npm install
 npm run build:onenote   # needs Rust + wasm-pack; builds the OneNote converter to build/onenote
-npm run build           # writes dist/sak.html (also prepares build/model.bin)
+npm run build           # writes dist/sak.html (first run downloads the models from Hugging Face)
 npm test                # unit tests
 node tests/e2e/smoke.mjs   # end-to-end test in headless Chrome (CHROME=/path/to/chrome)
+node tests/e2e/features.mjs   # end-to-end test of search, embeds, review and duplicates
 ```
 
 `DEV=1 npm run build` makes an unminified build with inline source maps.
@@ -42,16 +50,19 @@ node tests/e2e/smoke.mjs   # end-to-end test in headless Chrome (CHROME=/path/to
 | `src/notes.js` | Note parsing, link graph, mentions |
 | `src/rich.js` | WYSIWYG editor (Tiptap): wiki-link nodes, mention/tag decorations, autocomplete, Markdown escaping |
 | `src/editor.js` | Code mode (CodeMirror): autocomplete, mention underlines |
-| `src/search.js`, `src/embed.js` | Hybrid search, Model2Vec embeddings |
+| `src/search.js`, `src/embed.js`, `src/sparse.js` | Hybrid search: keyword, shimmer sparse, blink-8M dense |
+| `src/vocab.js` | Vocabulary note parsing and query expansion |
+| `src/embeds.js` | `![[embeds]]`, `{{values}}`, data tables |
 | `src/htmlmd.js` | HTML → Markdown (turndown + Readability) |
 | `src/importers/` | OneNote (worker + WASM), MHT, HTML, DOCX, zip |
 | `third_party/onenote-converter/` | Joplin's OneNote parser/renderer (Rust, MPL-2.0), patched to use an in-memory file system in the browser |
-| `scripts/prepare-model.mjs` | Verifies and quantises the embedding model |
+| `scripts/prepare-model.mjs` | Downloads (pinned, SHA-256 checked), verifies and packs the two models |
 
 ## Licences
 
 The app code is yours to license. Bundled third-party components:
 
 - OneNote converter: `@joplin/onenote-converter`, based on `onenote.rs` / `one2html` by Markus Siemens. MPL-2.0. The source, including the SAK patch in `parser-utils/node_functions.js` and `wasm_driver.rs`, is in `third_party/onenote-converter/`.
-- potion-base-8M embedding model, MinishLab. MIT.
+- blink-8M and shimmer models, MinishLab. MIT.
+- stemmer, double-metaphone (Titus Wormer): MIT.
 - Tiptap, ProseMirror, CodeMirror, marked, turndown, turndown-plugin-gfm, fflate, MiniSearch, js-yaml: MIT. @mozilla/readability: Apache-2.0. mammoth: BSD-2-Clause.

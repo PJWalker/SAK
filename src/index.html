@@ -90,6 +90,8 @@
       <div class="doc" id="doc" hidden>
         <div class="pane-edit" id="pane-edit">
           <input class="title-input" id="title-input" spellcheck="false" aria-label="Note title">
+          <div class="note-meta" id="note-meta"></div>
+          <div class="note-banner" id="note-banner"></div>
           <div id="rich" class="rich-wrap"></div>
           <div id="editor" class="editor" hidden></div>
         </div>
@@ -121,7 +123,7 @@
 </div>
 
 <dialog id="palette" class="palette">
-  <input id="palette-input" placeholder="Type a note name, or > for commands" autocomplete="off" spellcheck="false">
+  <input id="palette-input" placeholder="Type a note name, > for commands, or { to embed a value" autocomplete="off" spellcheck="false">
   <div id="palette-list" class="palette-list"></div>
   <div class="palette-hint"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Shift</kbd>+<kbd>Enter</kbd> create</span><span><kbd>Esc</kbd> close</span></div>
 </dialog>
@@ -179,12 +181,23 @@
       <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd></div><div>==Highlight==</div>
       <div><kbd>[[</kbd></div><div>Link to a note (autocompletes). In WYSIWYG, click a link to follow it. In Code, use <kbd>Ctrl</kbd>+click or <kbd>Ctrl</kbd>+<kbd>Enter</kbd></div>
       <div><kbd>#</kbd></div><div>Add a tag (autocompletes)</div>
+      <div><kbd>{{</kbd></div><div>Embed a value or table cell from another note, e.g. <code>{{Payment rates#Single}}</code>. It always shows the current value. <code>![[Note#Heading]]</code> or <code>![[Note#^table-id]]</code> embeds a whole section or table.</div>
       <div><kbd>Alt</kbd>+<kbd>Enter</kbd></div><div>Turn the underlined mention under the cursor into a link</div>
       <div><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></div><div>Back / forward</div>
       <div>Paste</div><div>Rich text and web pages become Markdown; images are saved to <code>attachments/</code>. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> pastes plain text.</div>
     </div>
+    <p class="muted"><b>Finding things.</b> The <b>Vocabulary</b> note (command palette › Edit vocabulary) maps how clients say things to the words your notes use: <code>JobSeeker Payment = JSP, Newstart</code> or <code>dole -> JobSeeker Payment</code>. Each note's <code>says:</code> list holds client phrasings; when a search takes a few tries, SAK offers to add the words you used. <b>Search gaps</b> lists searches that found nothing. <b>Review queue</b> lists the notes you use most and haven't confirmed lately; <b>Still right</b> under a note's title marks it checked.</p>
     <p class="muted">Mentions of other notes' titles or aliases are underlined automatically. Ctrl+click opens the note. Add <code>autolink: false</code> to a note's front matter to opt it out, and <code>aliases: [..]</code> to give it more names.</p>
     <div class="actions"><button class="btn primary">Got it</button></div>
+  </form>
+</dialog>
+
+<dialog id="list-dialog" class="modal wide">
+  <form method="dialog">
+    <h2 id="list-title"></h2>
+    <p class="muted" id="list-intro"></p>
+    <div id="list-body" class="lbody"></div>
+    <div class="actions"><button class="btn primary">Close</button></div>
   </form>
 </dialog>
 

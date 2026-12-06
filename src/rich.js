@@ -39,14 +39,14 @@ const WikiLink = Node.create({
   inline: true,
   atom: true,
   selectable: true,
-  addOptions: () => ({ resolve: () => null, loadAsset: async () => null, onOpen: () => {} }),
+  addOptions: () => ({ resolve: () => null, loadAsset: async () => null, onOpen: () => {}, renderEmbed: () => null }),
   addAttributes: () => ({ target: { default: '' }, heading: { default: null }, label: { default: null }, embed: { default: false } }),
   parseHTML: () => [{ tag: 'span[data-wikilink]', getAttrs: (el) => ({ target: el.dataset.target, heading: el.dataset.heading || null, label: el.dataset.label || null, embed: el.dataset.embed === '1' }) }],
   renderHTML: ({ node, HTMLAttributes }) => ['span', mergeAttributes(HTMLAttributes, { 'data-wikilink': '', 'data-target': node.attrs.target, 'data-heading': node.attrs.heading || '', 'data-label': node.attrs.label || '', 'data-embed': node.attrs.embed ? '1' : '' }), node.attrs.label || node.attrs.target],
   renderText: ({ node }) => node.attrs.label || node.attrs.target,
   addNodeView() {
     return ({ node }) => {
-      const { resolve, loadAsset, onOpen } = this.options;
+      const { resolve, loadAsset, onOpen, renderEmbed } = this.options;
       const a = node.attrs;
       if (a.embed && IMG_EXT.test(a.target)) {
         const img = document.createElement('img');
@@ -54,6 +54,21 @@ const WikiLink = Node.create({
         img.alt = a.label || a.target;
         loadAsset(a.target).then((u) => { if (u) img.src = u; else img.classList.add('missing'); });
         return { dom: img };
+      }
+      if (a.embed && resolve(a.target || '')) {
+        const dom = document.createElement('div');
+        dom.className = 'rich-transclusion';
+        dom.contentEditable = 'false';
+        const draw = () => { dom.replaceChildren(...(renderEmbed(a.target, a.heading) || [])); };
+        dom.sakRefresh = draw;
+        draw();
+        dom.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          const l = e.target.closest('[data-open]');
+          if (l) { e.preventDefault(); onOpen(l.dataset.open, null); return; }
+          if (e.target.closest('.rt-head')) { e.preventDefault(); onOpen(a.target, a.heading && !a.heading.startsWith('^') ? a.heading : null); }
+        });
+        return { dom, stopEvent: (e) => !!e.target.closest?.('.rt-body') && e.type !== 'mousedown', ignoreMutation: () => true };
       }
       const dom = document.createElement('span');
       dom.className = 'wikilink';
@@ -77,6 +92,49 @@ const WikiLink = Node.create({
     tokenize(src) {
       const m = /^(!?)\[\[([^\[\]\n|#]*)(?:#([^\[\]\n|]*))?(?:\|([^\[\]\n]*))?\]\]/.exec(src);
       if (m) return { type: 'wikiLink', raw: m[0], embed: !!m[1], target: m[2].trim(), heading: m[3] || null, label: m[4] ?? null };
+    },
+  },
+});
+
+// ---------------------------------------------------------------- {{Note#value}} references
+const DataRef = Node.create({
+  name: 'dataRef',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: true,
+  addOptions: () => ({ resolveValue: () => null, onOpen: () => {} }),
+  addAttributes: () => ({ ref: { default: '' } }),
+  parseHTML: () => [{ tag: 'span[data-ref]', getAttrs: (el) => ({ ref: el.dataset.ref }) }],
+  renderHTML: ({ node, HTMLAttributes }) => ['span', mergeAttributes(HTMLAttributes, { 'data-ref': node.attrs.ref }), `{{${node.attrs.ref}}}`],
+  renderText: ({ node }) => `{{${node.attrs.ref}}}`,
+  addNodeView() {
+    return ({ node }) => {
+      const { resolveValue, onOpen } = this.options;
+      const dom = document.createElement('span');
+      dom.className = 'rich-value';
+      const draw = () => {
+        const r = resolveValue(node.attrs.ref);
+        dom.classList.toggle('broken', !r);
+        dom.textContent = r ? r.value : `{{${node.attrs.ref}}}`;
+        dom.title = r ? `From “${r.title}” · ${r.where} · click to open` : `Can't find {{${node.attrs.ref}}}`;
+      };
+      dom.sakRefresh = draw;
+      draw();
+      dom.addEventListener('mousedown', (e) => { if (e.button === 0 && (e.ctrlKey || e.metaKey || e.detail === 2)) { e.preventDefault(); onOpen(node.attrs.ref); } });
+      dom.addEventListener('click', (e) => { if (!e.ctrlKey && !e.metaKey) return; e.preventDefault(); });
+      return { dom };
+    };
+  },
+  renderMarkdown: (node) => `{{${node.attrs?.ref || ''}}}`,
+  parseMarkdown: (token, h) => h.createNode('dataRef', { ref: token.ref }),
+  markdownTokenizer: {
+    name: 'dataRef',
+    level: 'inline',
+    start: (src) => src.indexOf('{{'),
+    tokenize(src) {
+      const m = /^\{\{([^{}\n]+?)\}\}/.exec(src);
+      if (m && m[1].includes('#')) return { type: 'dataRef', raw: m[0], ref: m[1].trim() };
     },
   },
 });
@@ -109,6 +167,7 @@ function buildDecorations(doc, getCtx) {
     if (!node.isText) return;
     if (node.marks.some((m) => m.type.name === 'code' || m.type.name === 'link')) return;
     const text = node.text;
+    for (const m of text.matchAll(/(^|\s)\^[\w-]+\s*$/g)) decos.push(Decoration.inline(pos + m.index + m[1].length, pos + m.index + m[0].length, { class: 'block-id', title: 'Block id: embed this block elsewhere with ![[Note#^id]]' }));
     for (const m of text.matchAll(/(^|[\s(,;])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) {
       if (!/\p{L}/u.test(m[2])) continue;
       const from = pos + m.index + m[1].length;
@@ -155,7 +214,16 @@ const SakDecorations = Extension.create({
 });
 
 // ---------------------------------------------------------------- [[ and # autocomplete
-function suggestPlugin({ getNotes, getTags, onOpenChange }) {
+function fuzzyScore(q, label) {
+  if (!q) return 0;
+  const t = label.toLowerCase();
+  const words = q.split(/\s+/).filter(Boolean);
+  let score = 0;
+  for (const w of words) { const i = t.indexOf(w); if (i < 0) return -1; score += 10 - Math.min(9, i / 10); }
+  return score - t.length / 100;
+}
+
+function suggestPlugin({ getNotes, getTags, getEmbeds = () => [], onOpenChange }) {
   const key = new PluginKey('sakSuggest');
   let menu = null, items = [], sel = 0, active = null, view = null;
 
@@ -165,8 +233,14 @@ function suggestPlugin({ getNotes, getTags, onOpenChange }) {
     if (!it || !active) return;
     const { state, dispatch } = view;
     let tr;
-    if (active.kind === 'link') {
-      const node = state.schema.nodes.wikiLink.create({ target: it.value });
+    if (active.kind === 'value') {
+      const m = /^(!?)\[\[([^\]#|]*)(?:#([^\]|]*))?\]\]$/.exec(it.value);
+      const node = m ? state.schema.nodes.wikiLink.create({ target: m[2], heading: m[3] || null, embed: true }) : state.schema.nodes.dataRef.create({ ref: it.value.replace(/^\{\{|\}\}$/g, '') });
+      tr = state.tr.replaceWith(active.from, active.to, node);
+      const after = tr.doc.textBetween(tr.mapping.map(active.to), Math.min(tr.doc.content.size, tr.mapping.map(active.to) + 2));
+      if (after === '}}') tr.delete(tr.mapping.map(active.to), tr.mapping.map(active.to) + 2);
+    } else if (active.kind === 'link') {
+      const node = state.schema.nodes.wikiLink.create({ target: it.value, embed: !!active.embed });
       tr = state.tr.replaceWith(active.from, active.to, node);
       // swallow auto-closed "]]"
       const after = tr.doc.textBetween(tr.mapping.map(active.to), Math.min(tr.doc.content.size, tr.mapping.map(active.to) + 2));
@@ -181,7 +255,9 @@ function suggestPlugin({ getNotes, getTags, onOpenChange }) {
   const render = () => {
     if (!active) return close();
     const q = active.query.toLowerCase();
-    items = active.kind === 'link'
+    items = active.kind === 'value'
+      ? getEmbeds().map((e) => ({ ...e, score: fuzzyScore(q, e.label) })).filter((e) => e.score > -1).sort((a, b) => b.score - a.score).slice(0, 14).map((e) => ({ label: e.label, value: e.insert, detail: e.detail || e.kind }))
+      : active.kind === 'link'
       ? getNotes().filter((n) => !q || n.label.toLowerCase().includes(q)).sort((a, b) => (b.label.toLowerCase().startsWith(q) - a.label.toLowerCase().startsWith(q)) || a.label.localeCompare(b.label)).slice(0, 12)
       : getTags().filter(([t]) => !q || t.includes(q)).slice(0, 12).map(([t, n]) => ({ label: '#' + t, value: '#' + t, detail: String(n) }));
     if (active.kind === 'link' && q && !items.some((i) => i.label.toLowerCase() === q)) items.push({ label: `Create “${active.query}”`, value: active.query, detail: 'new' });
@@ -222,8 +298,10 @@ function suggestPlugin({ getNotes, getTags, onOpenChange }) {
     const { $from, empty } = state.selection;
     if (!empty || !$from.parent.isTextblock || $from.parent.type.name === 'codeBlock') return close();
     const before = $from.parent.textBetween(Math.max(0, $from.parentOffset - 80), $from.parentOffset, null, '￼');
-    let m = /\[\[([^\[\]\n|￼]*)$/.exec(before);
-    if (m) { const from = $from.pos - m[0].length; if (active?.kind !== 'link' || active.from !== from) sel = 0; active = { kind: 'link', from, to: $from.pos, query: m[1] }; return render(); }
+    let m = /\{\{([^{}\n￼]*)$/.exec(before);
+    if (m) { const from = $from.pos - m[0].length; if (active?.kind !== 'value' || active.from !== from) sel = 0; active = { kind: 'value', from, to: $from.pos, query: m[1] }; return render(); }
+    m = /(!?)\[\[([^\[\]\n|￼]*)$/.exec(before);
+    if (m) { const from = $from.pos - m[0].length; if (active?.kind !== 'link' || active.from !== from) sel = 0; active = { kind: 'link', from, to: $from.pos, query: m[2], embed: !!m[1] }; return render(); }
     m = /(?:^|[\s(,;])#([\p{L}\p{N}_\-/]*)$/u.exec(before);
     if (m && m[1].length) { const from = $from.pos - m[1].length - 1; if (active?.kind !== 'tag' || active.from !== from) sel = 0; active = { kind: 'tag', from, to: $from.pos, query: m[1] }; return render(); }
     close();
@@ -232,7 +310,7 @@ function suggestPlugin({ getNotes, getTags, onOpenChange }) {
 
 const SakSuggest = Extension.create({
   name: 'sakSuggest',
-  addOptions: () => ({ getNotes: () => [], getTags: () => [] }),
+  addOptions: () => ({ getNotes: () => [], getTags: () => [], getEmbeds: () => [] }),
   addProseMirrorPlugins() { return [suggestPlugin(this.options)]; },
 });
 
@@ -252,7 +330,8 @@ export function createRichEditor(parent, ctx) {
       TaskList,
       TaskItem.configure({ nested: true }),
       TableKit.configure({ table: { resizable: false } }),
-      WikiLink.configure({ resolve: (t) => ctx.getIndex().resolve(t, ctx.getPath()), loadAsset: (src) => ctx.loadAsset(src), onOpen: (t, h) => ctx.onOpenLink(t, h) }),
+      WikiLink.configure({ resolve: (t) => ctx.getIndex().resolve(t, ctx.getPath()), loadAsset: (src) => ctx.loadAsset(src), onOpen: (t, h) => ctx.onOpenLink(t, h), renderEmbed: (t, h) => ctx.renderEmbed?.(t, h) }),
+      DataRef.configure({ resolveValue: (ref) => ctx.resolveValue?.(ref), onOpen: (ref) => ctx.onOpenValue?.(ref) }),
       SakDecorations.configure({ getCtx: () => ({ index: ctx.getIndex(), path: ctx.getPath() }) }),
       SakSuggest.configure({
         getNotes: () => {
@@ -265,6 +344,7 @@ export function createRichEditor(parent, ctx) {
           return out;
         },
         getTags: () => ctx.getIndex().tags(),
+        getEmbeds: () => ctx.getEmbeds?.() || [],
       }),
       Placeholder.configure({ placeholder: 'Start writing…  type [[ to link a note, # to tag, or paste a web page' }),
     ],
@@ -367,6 +447,7 @@ export function createRichEditor(parent, ctx) {
     },
     focus: () => editor.commands.focus(),
     refreshDecorations: () => editor.view.dispatch(editor.state.tr.setMeta(decoKey, true)),
+    refreshEmbeds: () => parent.querySelectorAll('.rich-transclusion, .rich-value').forEach((el) => el.sakRefresh?.()),
     scrollToHeading(text) {
       let target = null;
       editor.state.doc.descendants((n, pos) => { if (target == null && n.type.name === 'heading' && n.textContent.trim().toLowerCase() === text.trim().toLowerCase()) target = pos + 1; return target == null; });

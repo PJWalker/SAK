@@ -5,7 +5,7 @@ import { execSync } from 'node:child_process';
 import * as esbuild from 'esbuild';
 
 const run = (cmd) => execSync(cmd, { stdio: 'inherit' });
-if (!fs.existsSync('build/model.bin')) run('node scripts/prepare-model.mjs');
+if (!fs.existsSync('build/model.bin') || !fs.existsSync('build/sparse.bin')) run('node scripts/prepare-model.mjs');
 if (!fs.existsSync('build/onenote/renderer_bg.wasm')) run('npm run build:onenote');
 
 const common = { bundle: true, minify: !process.env.DEV, sourcemap: process.env.DEV ? 'inline' : false, format: 'iife', target: ['chrome120'], legalComments: 'none', write: false, logLevel: 'warning', logOverride: { 'empty-import-meta': 'silent' }, define: { 'process.env.NODE_ENV': '"production"' } };
@@ -18,6 +18,7 @@ const b64 = (buf) => Buffer.from(buf).toString('base64').replace(/(.{1,4096})/g,
 const payload = (id, buf, gzip) => `<script type="application/octet-stream" id="${id}"${gzip ? ' data-encoding="gzip"' : ''}>\n${b64(gzip ? zlib.gzipSync(buf, { level: 9 }) : buf)}</script>`;
 const payloads = [
   payload('sak-model', fs.readFileSync('build/model.bin'), false),
+  payload('sak-sparse', fs.readFileSync('build/sparse.bin'), true),
   payload('sak-onenote-wasm', fs.readFileSync('build/onenote/renderer_bg.wasm'), true),
   payload('sak-onenote-worker', Buffer.from(worker.outputFiles[0].text), true),
 ].join('\n');

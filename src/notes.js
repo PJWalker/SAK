@@ -47,6 +47,9 @@ export function parseNote(path, text) {
   for (const m of masked.matchAll(WIKI_RE)) {
     if (m[2].trim()) links.push({ target: m[2].trim(), embed: !!m[1], index: m.index });
   }
+  for (const m of masked.matchAll(/\{\{([^{}#\n]+)#[^{}\n]*\}\}/g)) {
+    links.push({ target: m[1].trim(), embed: true, value: true, index: m.index });
+  }
   for (const m of masked.matchAll(/\[[^\]\n]*\]\(([^)\s]+\.md)(#[^)]*)?\)/gi)) {
     if (!/^[a-z]+:/i.test(m[1])) links.push({ target: joinPath(dirOf(path), decodeURI(m[1])), index: m.index, md: true });
   }
@@ -178,6 +181,7 @@ export function maskLinks(text) {
   const blank = (s) => s.replace(/[^\n]/g, ' ');
   return text
     .replace(WIKI_RE, blank)
+    .replace(/\{\{[^{}\n]*\}\}/g, blank)
     .replace(/!?\[[^\]\n]*\]\([^)\n]*\)/g, blank)
     .replace(/<[^>\n]+>/g, blank)
     .replace(/\bhttps?:\/\/\S+/g, blank)

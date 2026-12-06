@@ -5,6 +5,10 @@ import { createEditor } from './editor.js';
 import { createRichEditor } from './rich.js';
 import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
+import { SparseEncoder } from './sparse.js';
+import { parseValueRef, lookupValue, embedMarkdown, embedCatalog, findSection } from './embeds.js';
+import { VOCAB_STARTER, slugTag, normPhrase } from './vocab.js';
+import { marked } from 'marked';
 import { htmlToMarkdown, distillHtml, isRichHtml } from './htmlmd.js';
 import { embedded, embeddedText } from './assets.js';
 import { Importer } from './importers/index.js';
@@ -74,7 +78,12 @@ const state = {
   openDirs: new Set(JSON.parse(localStorage.getItem('sak.openDirs') || '[]')),
   searchMode: 'hybrid',
   selectedTag: null,
-  settings: { dailyFolder: 'Journal', attachments: 'attachments', autolinkOnSave: false },
+  settings: { dailyFolder: 'Journal', attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true },
+  usage: {}, // path -> {opens, last, since}, everyone's opens summed
+  myUsage: {}, // this person's own counts (.sak/usage.<userId>.json)
+  log: [], // search log, everyone's (.sak/search-log.<userId>.json)
+  dismissed: { gaps: [], dupes: [], phrasings: [] },
+  dupes: [], // [{a, b, score}]
   assetUrls: new Map(),
 };
 let editor; // CodeMirror (code mode)
@@ -148,6 +157,7 @@ async function openVault(vault, seed = false) {
   document.title = `${vault.name} — SAK`;
   if (!editor) initUi();
   await loadSettings();
+  await loadMeta();
   setStatus('Reading notes…', true);
   await scan(true);
   if (seed && state.index.notes.size === 0) await seedWelcome();
@@ -204,6 +214,8 @@ async function scan(initial = false) {
     renderInspector();
     queueEmbed();
   }
+  refreshVocab();
+  if (changed.length || removed.length) { embedCache = null; rich?.refreshEmbeds(); }
   setStatus(`${state.index.notes.size} notes`);
   return { changed, removed };
 }
@@ -225,8 +237,10 @@ async function loadSemantic() {
     setStatus('Loading semantic model…', true);
     await sleep(30);
     if (!state.embedder) state.embedder = new Embedder(await embedded('sak-model'));
+    if (!state.sparse) state.sparse = new SparseEncoder(await embedded('sak-sparse'), state.embedder);
     state.search.setEmbedder(state.embedder);
-    const cache = await state.vault.readMeta('semantic.json');
+    state.search.setSparse(state.sparse);
+    const cache = (await readUserMeta('semantic')) || (await readAllUserMeta('semantic')).sort((a, b) => b.file.lastModified - a.file.lastModified)[0]?.file || (await state.vault.readMeta('semantic.json'));
     if (cache) state.search.load(await cache.text());
     state.search.prune();
     await embedAll();
@@ -238,12 +252,16 @@ async function loadSemantic() {
 async function embedAll() {
   const paths = [...state.index.notes.keys()];
   let n = 0, t0 = performance.now();
+  const firstRun = state.search.vec.size === 0;
+  const fresh = [];
   for (const p of paths) {
-    if (state.search.upsertVector(p)) n++;
+    const isNew = !state.search.vec.has(p);
+    if (state.search.upsertVector(p)) { n++; if (isNew && !firstRun) fresh.push(p); }
     if (performance.now() - t0 > 30) { setStatus(`Indexing meaning… ${Math.round((paths.indexOf(p) / paths.length) * 100)}%`, true); await idle(); t0 = performance.now(); }
   }
-  if (state.search.dirty) { await state.vault.writeMeta('semantic.json', state.search.serialize()); state.search.dirty = false; }
+  if (state.search.dirty) { await writeUserMeta('semantic', state.search.serialize()); state.search.dirty = false; }
   setStatus(`${state.index.notes.size} notes · semantic index ready`);
+  if (fresh.length) checkDuplicates(fresh);
   renderRelated();
   if ($('#pane-search').classList.contains('on')) runSearch();
 }
@@ -277,6 +295,10 @@ function initUi() {
     onPaste: handlePaste,
     onDropFiles: (files) => handleDropFiles(files),
     loadAsset: (src) => (state.current ? assetUrl(joinPath(dirOf(state.current.path), src)).then((u) => u || assetUrl(findAsset(src))) : Promise.resolve(null)),
+    renderEmbed: (t, hd) => renderEmbed(t, hd),
+    resolveValue: (ref) => resolveValue(ref),
+    onOpenValue: (ref) => { const r = resolveValue(ref); if (r) openNote(r.path); },
+    getEmbeds: () => embedCatalogAll(),
   });
 
   // side tabs
@@ -310,7 +332,7 @@ function initUi() {
   si.addEventListener('input', debounce(() => { if (si.value.trim()) sideTab('search'); runSearch(); }, 120));
   si.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { const first = $('#search-results .result'); first?.click(); }
-    if (e.key === 'Escape') { si.value = ''; runSearch(); sideTab('files'); focusDoc(); }
+    if (e.key === 'Escape') { endSearchSession(); si.value = ''; runSearch(); sideTab('files'); focusDoc(); }
     if (e.key === 'ArrowDown') { e.preventDefault(); $('#search-results .result')?.focus(); }
   });
 
@@ -541,6 +563,7 @@ async function openAsset(p) {
 // ---------------------------------------------------------------- notes: open / save
 function showEmpty() {
   state.current = null;
+  $('#note-banner').replaceChildren();
   $('#doc').hidden = true;
   $('#empty-state').hidden = false;
   $('#crumbs').replaceChildren();
@@ -571,6 +594,8 @@ async function openNote(path, { heading, offset, noHistory, focusTitle } = {}) {
   $('#doc').hidden = false;
   loadDoc(text);
   $('#title-input').value = stem(path);
+  countOpen(path);
+  renderNoteMeta();
   renderCrumbs();
   renderInspector();
   updateStatus();
@@ -607,7 +632,8 @@ function renderCrumbs() {
 }
 
 const debouncedSave = debounce(() => saveNow(), 800);
-const debouncedInspector = debounce(() => { renderInspector(); renderTags(); rich?.refreshDecorations(); }, 900);
+const debouncedInspector = debounce(() => { renderInspector(); renderTags(); renderNoteMeta(); rich?.refreshDecorations(); }, 900);
+const debouncedVocab = debounce(() => refreshVocab(), 600);
 
 function onEditorChange(text) {
   const cur = state.current;
@@ -617,6 +643,8 @@ function onEditorChange(text) {
   $('#save-state').textContent = 'Editing';
   $('#save-state').classList.add('dirty');
   state.index.set(cur.path, text);
+  embedCache = null;
+  if (cur.path === state.settings.vocabulary) debouncedVocab();
   debouncedSave();
   debouncedInspector();
   updateStatus();
@@ -700,15 +728,16 @@ async function followLink(target, heading) {
 async function createFromLink(target) {
   const name = safeName(target.split('/').pop());
   const p = await state.vault.uniquePath(joinPath(target.includes('/') ? dirOf(target) : dirOf(state.current?.path || ''), name + '.md'));
-  await state.vault.write(p, '');
+  await state.vault.write(p, state.settings.template ? noteTemplate() : '');
   await scan();
   await openNote(p);
   toast(`Created “${name}”`);
 }
 
 // ---------------------------------------------------------------- note operations
-async function newNote(folder, name = 'Untitled', body = '') {
+async function newNote(folder, name = 'Untitled', body = null, says = []) {
   folder = folder ?? (state.current ? dirOf(state.current.path) : '');
+  if (body == null) body = state.settings.template ? noteTemplate(says) : '';
   const p = await state.vault.uniquePath(joinPath(folder, safeName(name) + '.md'));
   await state.vault.write(p, body);
   await scan();
@@ -785,6 +814,7 @@ async function movePath(from, to) {
         if (n && n.data.title && n.data.title.toLowerCase() === target.trim().toLowerCase()) return all;
         return `${bang}[[${stem(newP)}${head || ''}${label != null ? '|' + label : ''}]]`;
       });
+      out = out.replace(/\{\{([^{}#\n]+)#/g, (all, target) => (oldNames.some((n) => n.toLowerCase() === target.trim().toLowerCase()) ? `{{${stem(newP)}#` : all));
     }
     if (out !== text) {
       const dest = mapping.get(src) || src;
@@ -795,7 +825,7 @@ async function movePath(from, to) {
   for (const d of [...state.openDirs]) if (d === from || d.startsWith(from + '/')) { state.openDirs.delete(d); state.openDirs.add(to + d.slice(from.length)); }
   const cur = state.current?.path;
   state.current = null;
-  for (const [o] of mapping) { state.index.delete(o); state.search.remove(o); state.files.delete(o); }
+  for (const [o, nw] of mapping) { state.index.delete(o); state.search.remove(o); state.files.delete(o); if (state.usage[o]) { state.usage[nw] = state.usage[o]; delete state.usage[o]; } if (state.myUsage?.[o]) { state.myUsage[nw] = state.myUsage[o]; delete state.myUsage[o]; saveMetaSoon(); } }
   await scan();
   renderTree();
   if (cur && mapping.has(cur)) await openNote(mapping.get(cur), { noHistory: true });
@@ -950,6 +980,17 @@ function renderInfo() {
   inp.onkeydown = (e) => { if (e.key === 'Enter' && inp.value.trim()) { setTags([...fmTags, ...inp.value.trim().split(/[,\s]+/).map((x) => x.replace(/^#/, ''))]); } };
   te.append(inp, h('datalist', { id: 'tag-suggest' }, state.index.tags().map(([t]) => h('option', { value: t }))));
   box.append(te);
+  const sugg = suggestTags(cur.path);
+  if (sugg.length) {
+    box.append(h('div', { class: 'tag-editor sugg' }, h('span', { class: 'muted', style: 'font-size:12px' }, 'Suggested:'), ...sugg.map(([t, why]) => h('span', { class: 'chip sugg', title: `Add #${t} (${why})`, onclick: () => setTags([...fmTags, t]) }, '+ #' + t))));
+  }
+  box.append(h('div', { class: 'insp-h' }, 'Client phrasings', h('span', { class: 'n', title: 'Search finds this note for these words' }, listOf(n.data.says).length)));
+  const se = h('div', { class: 'tag-editor says' });
+  for (const sp of listOf(n.data.says)) se.append(h('span', { class: 'chip phr' }, sp, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); editFrontmatter(cur.path, (d) => { d.says = listOf(d.says).filter((x) => x !== sp); }).then(renderInfo); } }, '×')));
+  const sinp = h('input', { placeholder: '+ how a client might say it' });
+  sinp.onkeydown = (e) => { if (e.key === 'Enter' && sinp.value.trim()) addPhrasings(cur.path, [sinp.value.trim()]); };
+  se.append(sinp);
+  box.append(se);
   box.append(h('div', { class: 'insp-h' }, 'Properties'));
   const dl = h('dl', { class: 'kv' });
   const add = (k, v) => v != null && v !== '' && dl.append(h('dt', {}, k), h('dd', {}, v));
@@ -957,7 +998,7 @@ function renderInfo() {
   add('Words', n.words.toLocaleString());
   add('Modified', cur.lastModified ? relTime(cur.lastModified) : '');
   if (n.aliases.length) add('Aliases', n.aliases.join(', '));
-  for (const [k, v] of Object.entries(n.data)) if (!['tags', 'tag', 'aliases', 'alias', 'title'].includes(k)) add(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+  for (const [k, v] of Object.entries(n.data)) if (!['tags', 'tag', 'aliases', 'alias', 'title', 'says'].includes(k)) add(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
   box.append(dl);
   box.append(h('div', { class: 'insp-h' }, 'Actions'));
   box.append(h('div', { class: 'row', style: 'margin:4px' },
@@ -1001,7 +1042,8 @@ function runSearch() {
   if (!q.trim()) { box.append(h('div', { class: 'hint' }, state.searchMode === 'semantic' ? 'Describe what you are looking for, in your own words.' : 'Type to search titles, tags and text.')); return; }
   if (state.searchMode !== 'keyword' && !state.embedder) box.append(h('div', { class: 'hint' }, 'Semantic model still loading: showing keyword matches.'));
   const res = state.search.search(q, state.searchMode);
-  if (!res.length) { box.append(h('div', { class: 'hint' }, 'No matches.')); return; }
+  trackQuery(q, res.length);
+  if (!res.length) { box.append(h('div', { class: 'hint' }, 'No matches.'), h('button', { class: 'btn', style: 'margin:6px 10px', onclick: () => newNote(undefined, q.trim(), null, [q.trim()]) }, `New note for “${q.trim()}”`)); return; }
   const terms = [...new Set(res.flatMap((r) => r.kw?.terms || []))].filter((t) => t.length > 1);
   const termRe = terms.length ? new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi') : null;
   for (const r of res) {
@@ -1011,9 +1053,11 @@ function runSearch() {
     if (termRe) { termRe.lastIndex = 0; const m = termRe.exec(body); if (m) idx = m.index; }
     const snip = state.index.snippet(r.path, Math.max(0, idx), 90);
     const sHtml = termRe ? esc(snip).replace(termRe, '<mark>$1</mark>') : esc(snip);
-    const badges = [r.kw ? h('span', { class: 'badge' }, 'text') : null, r.sem ? h('span', { class: 'badge sem', title: `similarity ${r.sem.score.toFixed(2)}` }, 'meaning') : null];
-    box.append(h('div', { class: 'result', tabindex: '0', onclick: () => openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined }), onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
-      h('div', { class: 't' }, titleOf(r.path), ...badges), h('div', { class: 'p' }, r.path), h('div', { class: 's', html: sHtml })));
+    const badges = [r.kw ? h('span', { class: 'badge' }, 'text') : r.lex ? h('span', { class: 'badge' }, 'words') : null, r.sem ? h('span', { class: 'badge sem', title: `similarity ${r.sem.score.toFixed(2)}` }, 'meaning') : null];
+    const ans = answerOf(r.path);
+    const rank = res.indexOf(r);
+    box.append(h('div', { class: 'result', tabindex: '0', onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined }); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
+      h('div', { class: 't' }, titleOf(r.path), ...badges), h('div', { class: 'p' }, r.path), ans ? h('div', { class: 'ans' }, ans) : null, h('div', { class: 's', html: sHtml })));
   }
 }
 
@@ -1027,6 +1071,16 @@ const COMMANDS = [
   ['graph', 'Open graph view', '', () => openGraph()],
   ['autolink', 'Link all mentions in this note', '', () => runCommand('autolink')],
   ['alias', 'Add an alias to this note', '', () => runCommand('alias')],
+  ['phrasing', 'Add a client phrasing to this note', '', () => runCommand('phrasing')],
+  ['vocab', 'Edit vocabulary (synonyms, acronyms, lay terms)', '', () => openVocabulary()],
+  ['gaps', 'Search gaps: searches that found nothing', '', () => openGaps()],
+  ['review', 'Review queue: notes to re-check', '', () => openReviewQueue()],
+  ['checked', 'Mark this note as still right', '', () => markChecked()],
+  ['dupes', 'Find duplicate notes', '', () => findAllDuplicates()],
+  ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
+  ['table', 'Insert a data table', '', () => insertDataTable()],
+  ['template', 'Add Question / Context / Cause / Answer sections', '', () => applyTemplate()],
+  ['template-toggle', 'Toggle: new notes use the template', '', async () => { state.settings.template = !state.settings.template; await saveSettings(); toast(`New notes use the template: ${state.settings.template ? 'on' : 'off'}`); }],
   ['rich', 'Mode: WYSIWYG', 'Ctrl+Shift+E', () => setMode('rich')],
   ['code', 'Mode: code (Markdown source)', 'Ctrl+Shift+E', () => setMode('code')],
   ['theme', 'Toggle dark / light theme', '', () => $('#btn-theme').click()],
@@ -1047,6 +1101,10 @@ async function runCommand(id) {
     if (after === before) return toast('No unlinked mentions found');
     replaceDoc(after);
     toast(`Linked ${(after.match(/\[\[/g) || []).length - (before.match(/\[\[/g) || []).length} mention(s)`, { action: 'Undo', onAction: () => replaceDoc(before) });
+  }
+  if (id === 'phrasing' && cur) {
+    const a = prompt('How might a client describe this? (Search will find this note for it.)');
+    if (a?.trim()) addPhrasings(cur.path, [a.trim()]);
   }
   if (id === 'alias' && cur) {
     const a = prompt('Another name for this note (it will be linked when mentioned):');
@@ -1098,7 +1156,14 @@ function renderPalette(rebuild = true) {
   const list = $('#palette-list');
   if (rebuild) {
     palItems = [];
-    if (q.startsWith('>')) {
+    if (q.startsWith('{')) {
+      const cq = q.replace(/^\{+/, '').trim().toLowerCase();
+      for (const it of embedCatalogAll()) {
+        const label = it.label + (it.detail ? ` = ${it.detail}` : '');
+        const f = cq ? fuzzy(cq, label) : { score: 0 };
+        if (f) palItems.push({ html: `${ICON.cmd}<span>${markIdx(it.label, f.idx)}</span><span class="d">${esc(it.detail ? it.detail.slice(0, 40) : it.kind)}</span>`, score: f.score, run: () => { $('#palette').close(); if (state.current) { insertMd(it.insert); focusDoc(); } } });
+      }
+    } else if (q.startsWith('>')) {
       const cq = q.slice(1).trim();
       for (const [id, label, key, fn] of COMMANDS) {
         const f = cq ? fuzzy(cq, label) : { score: 0 };
@@ -1372,7 +1437,520 @@ function openGraph() {
   requestAnimationFrame(draw);
 }
 
+// ================================================================ retrieval & upkeep features
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const listOf = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
+const yamlStr = (s) => JSON.stringify(String(s));
+
+// ---------------------------------------------------------------- per-user data in .sak/
+// Shared folders: each person writes only .sak/<base>.<userId>.json and reads everyone's.
+// Uses the vault's user-meta API when present, else the same file layout directly.
+function userId() {
+  if (state.vault?.userId) return state.vault.userId;
+  let id = localStorage.getItem('sak.userId');
+  if (!id) { id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); localStorage.setItem('sak.userId', id); }
+  return id;
+}
+async function readUserMeta(base) {
+  if (state.vault.readUserMeta) return state.vault.readUserMeta(base);
+  return state.vault.readMeta(`${base}.${userId()}.json`);
+}
+async function writeUserMeta(base, data) {
+  if (state.vault.writeUserMeta) return state.vault.writeUserMeta(base, data);
+  return state.vault.writeMeta(`${base}.${userId()}.json`, data);
+}
+async function readAllUserMeta(base) {
+  if (state.vault.readAllUserMeta) return state.vault.readAllUserMeta(base);
+  const out = [];
+  try {
+    const d = await state.vault.dir('.sak');
+    const re = new RegExp(`^${base}\\.([\\w-]+)\\.json$`);
+    for await (const [name, hd] of d.entries()) { const m = name.match(re); if (m && hd.kind === 'file') out.push({ userId: m[1], file: await hd.getFile() }); }
+  } catch { /* no .sak yet */ }
+  return out;
+}
+/** Write a note without overwriting someone else's newer edit (vault.writeNote when available). */
+async function writeNoteSafe(path, text, base) {
+  if (state.vault.writeNote) {
+    const r = await state.vault.writeNote(path, text, base);
+    if (r?.conflict) { toast(`“${titleOf(path)}” changed on disk meanwhile: nothing was overwritten. Try again.`, { bad: true, ms: 7000 }); return false; }
+    return true;
+  }
+  if (base != null) { try { if ((await state.vault.readText(path)) !== base) { toast(`“${titleOf(path)}” changed on disk meanwhile: nothing was overwritten. Try again.`, { bad: true, ms: 7000 }); return false; } } catch { /* new file */ } }
+  await state.vault.write(path, text);
+  return true;
+}
+const createNoteSafe = async (path, text) => (state.vault.createNote ? state.vault.createNote(path, text) : (state.vault.write(await state.vault.uniquePath(path), text), path));
+
+async function loadMeta() {
+  state.usage = {}; state.myUsage = {}; state.log = []; state.dismissed = { gaps: [], dupes: [], phrasings: [] }; state.dupes = [];
+  const me = userId();
+  for (const { userId: u, file } of await readAllUserMeta('usage')) {
+    try {
+      const d = JSON.parse(await file.text());
+      for (const [p, x] of Object.entries(d.usage || {})) {
+        const t = (state.usage[p] ||= { opens: 0, since: 0, last: 0 });
+        t.opens += x.opens || 0; t.last = Math.max(t.last, x.last || 0);
+        if (u === me) { t.since = x.since || 0; state.myUsage[p] = x; }
+      }
+      if (u === me) Object.assign(state.dismissed, d.dismissed || {});
+    } catch { /* ignore a damaged file */ }
+  }
+  for (const { file } of await readAllUserMeta('search-log')) { try { state.log.push(...(JSON.parse(await file.text()) || []).map((x) => ({ ...x, mine: false }))); } catch { /* ignore */ } }
+  try { const f = await readUserMeta('search-log'); if (f) { const mine = JSON.parse(await f.text()) || []; const keys = new Set(mine.map((x) => x.t + x.q)); state.log = state.log.filter((x) => !keys.has(x.t + x.q)).concat(mine.map((x) => ({ ...x, mine: true }))); } } catch { /* ignore */ }
+}
+const saveMetaSoon = debounce(() => state.vault && writeUserMeta('usage', JSON.stringify({ usage: state.myUsage, dismissed: state.dismissed })), 1500);
+const saveLogSoon = debounce(() => {
+  if (!state.vault) return;
+  const mine = state.log.filter((x) => x.mine !== false).slice(-3000).map(({ mine, ...x }) => x);
+  writeUserMeta('search-log', JSON.stringify(mine));
+}, 2000);
+
+/** Rewrite the open note's (or another note's) front matter with `fn(data)`. */
+async function editFrontmatter(path, fn) {
+  if (state.current?.path === path) {
+    const { data, body } = splitFrontmatter(docText());
+    fn(data);
+    replaceDoc(joinFrontmatter(data, body));
+    await saveNow();
+  } else {
+    const text = state.index.text.get(path);
+    if (text == null) return;
+    const { data, body } = splitFrontmatter(text);
+    fn(data);
+    const out = joinFrontmatter(data, body);
+    if (!(await writeNoteSafe(path, out, text))) return;
+    state.index.set(path, out);
+    state.search.upsertKeyword(path);
+    queueEmbed();
+  }
+}
+
+// ---------------------------------------------------------------- vocabulary
+let vocabHash = null;
+function refreshVocab() {
+  const p = state.settings.vocabulary;
+  const text = (state.current?.path === p ? state.current.text : state.index.text.get(p)) || '';
+  const hsh = text.length + ':' + text.slice(0, 64) + text.slice(-64);
+  if (hsh === vocabHash) return;
+  vocabHash = hsh;
+  state.search.setVocabulary(text);
+  if (state.search.vocab.size && $('#pane-search')?.classList.contains('on')) runSearch();
+}
+async function openVocabulary() {
+  const p = state.settings.vocabulary;
+  if (!state.index.notes.has(p)) { await createNoteSafe(p, VOCAB_STARTER); await scan(); toast('Created the vocabulary note with a starter list: check and edit it'); }
+  openNote(p);
+}
+
+// ---------------------------------------------------------------- template
+function noteTemplate(says = []) {
+  return `---\nsays: [${says.map(yamlStr).join(', ')}]\nchecked: ${today()}\n---\n## Question\n\n\n## Context\n\n\n## Cause\n\n\n## Answer\n\n`;
+}
+const TEMPLATE_SECTIONS = ['Question', 'Context', 'Cause', 'Answer'];
+function applyTemplate() {
+  if (!state.current) return;
+  const text = docText();
+  const n = state.index.notes.get(state.current.path);
+  const have = new Set((n?.headings || []).map((x) => x.text.trim().toLowerCase()));
+  const missing = TEMPLATE_SECTIONS.filter((s) => !have.has(s.toLowerCase()));
+  if (!missing.length) return toast('This note already has all four sections');
+  replaceDoc(text.replace(/\s*$/, '\n') + missing.map((s) => `\n## ${s}\n\n`).join(''));
+  toast(`Added ${missing.join(', ')}`);
+}
+/** First ~160 characters of a note's Answer section, for result cards. */
+function answerOf(path) {
+  const text = state.index.text.get(path);
+  if (!text) return null;
+  const sec = findSection(splitFrontmatter(text).body, 'Answer');
+  if (!sec) return null;
+  const t = plainText(sec.replace(/\{\{([^{}]+)\}\}/g, (all, ref) => resolveValue(ref, path)?.value ?? all));
+  return t ? (t.length > 160 ? t.slice(0, 157).replace(/\s+\S*$/, '') + '…' : t) : null;
+}
+
+// ---------------------------------------------------------------- client phrasings ("says")
+async function addPhrasings(path, phrases) {
+  await editFrontmatter(path, (data) => { data.says = [...new Set([...listOf(data.says), ...phrases])]; });
+  toast(phrases.length > 1 ? `Added ${phrases.length} phrasings` : `Added “${phrases[0]}”: search will find this note for it`);
+  renderInspector();
+}
+function knownNames(path) {
+  const n = state.index.notes.get(path);
+  return new Set([n?.title, stem(path), ...(n?.aliases || []), ...listOf(n?.data.says)].filter(Boolean).map(normPhrase));
+}
+
+// ---------------------------------------------------------------- learning search
+const session = { queries: [], timer: null, last: 0 };
+let commitTimer = null;
+function trackQuery(q, n) {
+  q = q.trim();
+  clearTimeout(commitTimer);
+  if (!q) return;
+  commitTimer = setTimeout(() => commitQuery(q, n), 1500);
+}
+function commitQuery(q, n) {
+  const now = Date.now();
+  if (session.last && now - session.last > 180000) endSearchSession();
+  const prev = session.queries[session.queries.length - 1];
+  if (prev && now - prev.t < 8000 && (q.startsWith(prev.q) || prev.q.startsWith(q))) { prev.q = q; prev.n = n; prev.t = now; }
+  else if (!prev || prev.q !== q) session.queries.push({ q, n, t: now });
+  session.last = now;
+  clearTimeout(session.timer);
+  session.timer = setTimeout(endSearchSession, 180000);
+}
+/** No result was opened: log the session's queries as unanswered. */
+function endSearchSession() {
+  clearTimeout(session.timer);
+  clearTimeout(commitTimer);
+  const q = $('#search-input').value.trim();
+  if (q && !session.queries.some((x) => x.q === q)) session.queries.push({ q, n: state.search.search(q, state.searchMode).length, t: Date.now() });
+  for (const x of session.queries) state.log.push({ q: x.q, t: x.t, n: x.n, opened: null, mine: true });
+  if (session.queries.length) saveLogSoon();
+  session.queries = []; session.last = 0;
+}
+function searchOpened(r, rank) {
+  clearTimeout(commitTimer);
+  const q = $('#search-input').value.trim();
+  if (!q) return;
+  const now = Date.now();
+  const earlier = session.queries.filter((x) => x.q !== q && now - x.t < 180000);
+  for (const x of earlier) state.log.push({ q: x.q, t: x.t, n: x.n, opened: null, then: q, mine: true });
+  state.log.push({ q, t: now, n: null, opened: r.path, rank, via: r.kw ? 'text' : r.lex ? 'words' : 'meaning', mine: true });
+  saveLogSoon();
+  session.queries = []; session.last = 0; clearTimeout(session.timer);
+  // Offer to teach the note the words that didn't find it straight away.
+  const known = knownNames(r.path);
+  const dismissed = new Set(state.dismissed.phrasings.filter((d) => d.path === r.path).map((d) => d.q));
+  const cands = [];
+  for (const x of earlier) cands.push(x.q);
+  if (rank >= 2 || !r.kw) cands.push(q);
+  const offer = [...new Set(cands.map((c) => c.trim()))].filter((c) => c.length >= 3 && c.length <= 80 && !known.has(normPhrase(c)) && !dismissed.has(normPhrase(c))).slice(0, 4);
+  if (offer.length) setTimeout(() => showPhrasingBanner(r.path, offer), 250);
+}
+
+function banner(kind, content, actions) {
+  const box = $('#note-banner');
+  box.querySelector(`[data-kind="${kind}"]`)?.remove();
+  const b = h('div', { class: 'banner ' + kind, dataset: { kind } }, h('div', { class: 'b-text' }, content), h('div', { class: 'b-act' }, ...actions.map(([label, fn, primary]) => h('button', { class: 'btn' + (primary ? ' primary' : ''), onclick: async () => { b.remove(); await fn?.(); } }, label))));
+  box.append(b);
+  return b;
+}
+function showPhrasingBanner(path, phrases) {
+  if (state.current?.path !== path) return;
+  const picked = new Set(phrases);
+  const chips = phrases.map((p) => {
+    const c = h('label', { class: 'pick on' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => { e.target.checked ? picked.add(p) : picked.delete(p); c.classList.toggle('on', e.target.checked); } }), `“${p}”`);
+    return c;
+  });
+  banner('phrasing', [h('b', {}, 'Find this faster next time? '), 'Add how you searched as client phrasings: ', ...chips], [
+    ['Add', () => picked.size && addPhrasings(path, [...picked]), true],
+    ['Not now', () => { for (const p of phrases) state.dismissed.phrasings.push({ path, q: normPhrase(p) }); saveMetaSoon(); }],
+  ]);
+}
+
+// ---------------------------------------------------------------- gaps
+function gapList() {
+  const answered = new Set(state.log.filter((x) => x.opened).map((x) => normPhrase(x.q)));
+  const dismissed = new Set(state.dismissed.gaps);
+  const m = new Map();
+  for (const x of state.log) {
+    if (x.opened) continue;
+    const k = normPhrase(x.q);
+    if (!k || answered.has(k) || dismissed.has(k)) continue;
+    const g = m.get(k) || { q: x.q, count: 0, last: 0, zero: false, then: null };
+    g.count++; g.last = Math.max(g.last, x.t); g.zero ||= x.n === 0; g.then ||= x.then;
+    m.set(k, g);
+  }
+  return [...m.values()].sort((a, b) => b.count - a.count || b.last - a.last);
+}
+function listDialog(title, intro, rows) {
+  const d = $('#list-dialog');
+  $('#list-title').textContent = title;
+  $('#list-intro').textContent = intro;
+  $('#list-body').replaceChildren(...(rows.length ? rows.filter(Boolean) : [h('div', { class: 'hint' }, 'Nothing here right now.')]));
+  if (!d.open) d.showModal();
+}
+function openGaps() {
+  const rows = gapList().slice(0, 100).map((g) => {
+    const row = h('div', { class: 'lrow' },
+      h('div', { class: 'l-main' }, h('div', { class: 't' }, g.q), h('div', { class: 'p' }, `${g.count}× · ${relTime(g.last)}${g.zero ? ' · no results' : ' · nothing opened'}${g.then ? ` · then searched “${g.then}”` : ''}`)),
+      h('div', { class: 'l-act' },
+        h('button', { class: 'btn', onclick: () => { $('#list-dialog').close(); $('#app').classList.remove('no-side'); $('#search-input').value = g.q; sideTab('search'); $('#search-input').focus(); } }, 'Search'),
+        h('button', { class: 'btn', onclick: () => { $('#list-dialog').close(); newNote(undefined, g.q, null, [g.q]); } }, 'New note'),
+        h('button', { class: 'btn ghost', title: 'Hide from this list', onclick: () => { state.dismissed.gaps.push(normPhrase(g.q)); saveMetaSoon(); row.remove(); } }, 'Dismiss')));
+    return row;
+  });
+  listDialog('Search gaps', 'Searches that found nothing, or where you didn’t open a result. Write the missing note, or search again and SAK will offer to remember the words.', rows);
+}
+
+// ---------------------------------------------------------------- suggested tags
+function suggestTags(path) {
+  const n = state.index.notes.get(path);
+  if (!n) return [];
+  const have = new Set(n.tags);
+  const known = new Map(state.index.tags());
+  const out = new Map();
+  for (const c of state.search.vocab.mentions(plainText(splitFrontmatter(state.index.text.get(path) || '').body) + ' ' + n.title)) {
+    const t = slugTag(c);
+    if (t && !have.has(t)) out.set(t, `mentions ${c}`);
+  }
+  const counts = new Map();
+  for (const r of state.search.related(path, 6)) {
+    if (r.score < 0.45) continue;
+    for (const t of state.index.notes.get(r.path)?.tags || []) counts.set(t, (counts.get(t) || 0) + 1);
+  }
+  for (const [t, c] of counts) if (c >= 2 && !have.has(t) && t !== 'needs-review') out.set(t, `on ${c} similar notes`);
+  return [...out.entries()].sort((a, b) => (known.has(b[0]) - known.has(a[0]))).slice(0, 6);
+}
+
+// ---------------------------------------------------------------- use-based review
+const DAY = 86400000;
+function checkedAge(path) {
+  const n = state.index.notes.get(path);
+  const c = n?.data.checked;
+  const d = c instanceof Date ? c : c ? new Date(String(c)) : null;
+  return d && !isNaN(d) ? Math.max(0, (Date.now() - d.getTime()) / DAY) : null;
+}
+const ageLabel = (days) => (days == null ? 'Not checked yet' : days < 1 ? 'Checked today' : days < 45 ? `Checked ${Math.round(days)} day${Math.round(days) === 1 ? '' : 's'} ago` : days < 600 ? `Checked ${Math.round(days / 30.4)} months ago` : `Checked ${(days / 365).toFixed(1)} years ago`);
+const ageClass = (days) => (days == null ? 'unknown' : days < 183 ? 'fresh' : days < 365 ? 'aging' : 'stale');
+function countOpen(path) {
+  if (state.current?.path !== path || state.usage[path]?.lastOpen === state.current.openedAt) return;
+  state.current.openedAt = Date.now();
+  const u = (state.usage[path] ||= { opens: 0, since: 0 });
+  const m = (state.myUsage[path] ||= { opens: 0, since: 0 });
+  u.opens++; u.since = (u.since || 0) + 1; u.last = Date.now(); u.lastOpen = state.current.openedAt;
+  m.opens++; m.since = u.since; m.last = u.last;
+  saveMetaSoon();
+}
+function renderNoteMeta() {
+  const box = $('#note-meta');
+  if (!box) return;
+  const cur = state.current;
+  const n = cur && state.index.notes.get(cur.path);
+  if (!n || cur.path === state.settings.vocabulary) { box.replaceChildren(); return; }
+  const age = checkedAge(cur.path);
+  const u = state.usage[cur.path];
+  const flagged = n.tags.includes('needs-review');
+  box.replaceChildren(...[
+    h('span', { class: 'age ' + (flagged ? 'stale' : ageClass(age)), title: 'When this note was last confirmed as correct' }, flagged ? 'Needs update' : ageLabel(age)),
+    h('button', { class: 'linkish', title: 'Confirm the note is still correct (sets checked: to today)', onclick: () => markChecked() }, 'Still right'),
+    !flagged ? h('button', { class: 'linkish', title: 'Flag this note to fix later (adds #needs-review)', onclick: () => flagNeedsUpdate() }, 'Needs update') : null,
+    u?.opens ? h('span', { class: 'muted' }, `Opened ${u.opens}×`) : null,
+  ].filter(Boolean));
+  const banners = $('#note-banner');
+  banners.querySelector('[data-kind="review"]')?.remove();
+  if (!flagged && u?.since >= 5 && (age == null || age > 183)) {
+    banner('review', [h('b', {}, 'You use this note a lot. '), `Opened ${u.since} times since it was last checked. Is it still right?`], [
+      ['Still right', () => markChecked(), true], ['Needs update', () => flagNeedsUpdate()], ['Later', () => { u.since = 0; if (state.myUsage[cur.path]) state.myUsage[cur.path].since = 0; saveMetaSoon(); }],
+    ]);
+  }
+  const dupe = state.dupes.find((d) => (d.a === cur.path || d.b === cur.path) && state.index.notes.has(d.a) && state.index.notes.has(d.b) && !isDupeDismissed(d));
+  banners.querySelector('[data-kind="dupe"]')?.remove();
+  if (dupe) {
+    const other = dupe.a === cur.path ? dupe.b : dupe.a;
+    banner('dupe', [h('b', {}, 'Possible duplicate. '), `Most of this note’s wording is also in “${titleOf(other)}” (${Math.round(dupe.score * 100)}% overlap).`], [
+      ['Open it', () => openNote(other)], ['Merge into it', () => mergeNotes(cur.path, other), true], ['Not a duplicate', () => { state.dismissed.dupes.push([dupe.a, dupe.b].sort().join('|')); saveMetaSoon(); }],
+    ]);
+  }
+}
+async function markChecked(path = state.current?.path) {
+  if (!path) return;
+  await editFrontmatter(path, (data) => {
+    data.checked = today();
+    if (data.tags) data.tags = listOf(data.tags).filter((t) => t.replace(/^#/, '').toLowerCase() !== 'needs-review');
+  });
+  if (state.usage[path]) { state.usage[path].since = 0; if (state.myUsage[path]) state.myUsage[path].since = 0; saveMetaSoon(); }
+  $('#note-banner [data-kind="review"]')?.remove();
+  renderNoteMeta();
+  toast('Marked as still right');
+}
+async function flagNeedsUpdate(path = state.current?.path) {
+  if (!path) return;
+  await editFrontmatter(path, (data) => { data.tags = [...new Set([...listOf(data.tags), 'needs-review'])]; });
+  if (state.usage[path]) { state.usage[path].since = 0; if (state.myUsage[path]) state.myUsage[path].since = 0; saveMetaSoon(); }
+  renderNoteMeta(); renderTags();
+  toast('Flagged #needs-review: it’s at the top of the review queue');
+}
+function openReviewQueue() {
+  const rows = [];
+  for (const n of state.index.notes.values()) {
+    if (n.path === state.settings.vocabulary) continue;
+    const age = checkedAge(n.path) ?? (Date.now() - (state.files.get(n.path)?.lastModified || Date.now())) / DAY;
+    const opens = state.usage[n.path]?.opens || 0;
+    const flagged = n.tags.includes('needs-review');
+    const score = (flagged ? 1e9 : 0) + (opens + 1) * Math.max(0.5, age / 30.4);
+    rows.push({ n, age, opens, flagged, score, checked: checkedAge(n.path) });
+  }
+  rows.sort((a, b) => b.score - a.score);
+  listDialog('Review queue', 'Notes you rely on most and haven’t confirmed for longest come first. Flagged notes are at the top.', rows.slice(0, 60).map((r) => {
+    const row = h('div', { class: 'lrow' },
+      h('div', { class: 'l-main', onclick: () => { $('#list-dialog').close(); openNote(r.n.path); } }, h('div', { class: 't' }, r.n.title), h('div', { class: 'p' }, h('span', { class: 'age ' + (r.flagged ? 'stale' : ageClass(r.checked)) }, r.flagged ? 'Needs update' : ageLabel(r.checked)), ` · opened ${r.opens}× · ${dirOf(r.n.path) || 'top level'}`)),
+      h('div', { class: 'l-act' }, h('button', { class: 'btn', onclick: async () => { await markChecked(r.n.path); row.remove(); } }, 'Still right')));
+    return row;
+  }));
+}
+
+// ---------------------------------------------------------------- duplicates
+const DUPE_SCORE = 0.7; // share of word sequences two notes have in common
+const isDupeDismissed = (d) => state.dismissed.dupes.includes([d.a, d.b].sort().join('|'));
+function addDupe(a, b, score) {
+  if (state.dupes.some((d) => (d.a === a && d.b === b) || (d.a === b && d.b === a))) return false;
+  const d = { a, b, score };
+  if (isDupeDismissed(d)) return false;
+  state.dupes.push(d);
+  return true;
+}
+const shingleCache = new Map();
+function shingles(p) {
+  const text = state.index.text.get(p) || '';
+  const c = shingleCache.get(p);
+  if (c?.text === text) return c.set;
+  const w = plainText(splitFrontmatter(text).body).toLowerCase().match(/[\p{L}\p{N}$]+/gu) || [];
+  const set = new Set();
+  for (let i = 0; i + 2 < w.length; i++) set.add(w[i] + ' ' + w[i + 1] + ' ' + w[i + 2]);
+  shingleCache.set(p, { text, set });
+  return set;
+}
+/** Share of the smaller note's 3-word sequences that also appear in the other. */
+function overlap(a, b) {
+  const A = shingles(a), B = shingles(b);
+  if (A.size < 6 || B.size < 6) return 0;
+  const [small, big] = A.size <= B.size ? [A, B] : [B, A];
+  let n = 0; for (const x of small) if (big.has(x)) n++;
+  return n / small.size;
+}
+/** Most similar other note, if it repeats most of this one's text. Meaning narrows the field; shared wording decides. */
+function bestMatch(p) {
+  const e = state.search.vec.get(p);
+  if (!e?.note) return null;
+  const cands = [];
+  for (const [q, o] of state.search.vec) {
+    if (q === p || !o.note || q === state.settings.vocabulary) continue;
+    let s = 0; for (let i = 0; i < e.note.length; i++) s += e.note[i] * o.note[i];
+    if (s > 0.6) cands.push({ path: q, sem: s });
+  }
+  let best = null;
+  for (const c of cands.sort((x, y) => y.sem - x.sem).slice(0, 5)) {
+    const score = overlap(p, c.path);
+    if (score >= DUPE_SCORE && (!best || score > best.score)) best = { path: c.path, score };
+  }
+  return best;
+}
+function checkDuplicates(paths) {
+  let found = 0, first = null;
+  for (const p of paths) { const m = bestMatch(p); if (m && addDupe(p, m.path, m.score)) { found++; first ||= [p, m.path]; } }
+  if (!found) return;
+  renderNoteMeta();
+  if (found === 1) toast(`“${titleOf(first[0])}” looks like a duplicate of “${titleOf(first[1])}”`, { action: 'Compare', onAction: () => openNote(first[0]), ms: 8000 });
+  else toast(`${found} new notes look like duplicates of existing ones`, { action: 'Review', onAction: () => openDupes(), ms: 8000 });
+}
+async function findAllDuplicates() {
+  setStatus('Looking for duplicates…', true);
+  const paths = [...state.search.vec.keys()];
+  let t0 = performance.now();
+  for (const p of paths) {
+    const m = bestMatch(p);
+    if (m) addDupe(p, m.path, m.score);
+    if (performance.now() - t0 > 30) { await idle(); t0 = performance.now(); }
+  }
+  setStatus(`${state.index.notes.size} notes`);
+  openDupes();
+}
+function openDupes() {
+  const list = state.dupes.filter((d) => !isDupeDismissed(d) && state.index.notes.has(d.a) && state.index.notes.has(d.b)).sort((x, y) => y.score - x.score);
+  listDialog('Possible duplicates', 'Pairs of notes that say almost the same thing. Merging keeps both texts in one note and adds the other title as an alias, so old links still work.', list.map((d) => {
+    const row = h('div', { class: 'lrow' },
+      h('div', { class: 'l-main' }, h('div', { class: 't' }, `${titleOf(d.a)}  ↔  ${titleOf(d.b)}`), h('div', { class: 'p' }, `${Math.round(d.score * 100)}% of the wording overlaps`)),
+      h('div', { class: 'l-act' },
+        h('button', { class: 'btn', onclick: () => { $('#list-dialog').close(); openNote(d.a); } }, 'Open'),
+        h('button', { class: 'btn', onclick: async () => { $('#list-dialog').close(); await mergeNotes(d.a, d.b); } }, 'Merge'),
+        h('button', { class: 'btn ghost', onclick: () => { state.dismissed.dupes.push([d.a, d.b].sort().join('|')); saveMetaSoon(); row.remove(); } }, 'Not a duplicate')));
+    return row;
+  }));
+}
+/** Merge note `from` into note `into`: body appended, front matter lists combined, `from`'s title becomes an alias, `from` goes to .trash. */
+async function mergeNotes(from, into) {
+  await saveNow();
+  const a = splitFrontmatter(state.index.text.get(from) || ''), b = splitFrontmatter(state.index.text.get(into) || '');
+  const data = { ...b.data };
+  for (const k of ['tags', 'aliases', 'says']) data[k] = [...new Set([...listOf(b.data[k]), ...listOf(a.data[k])])];
+  data.aliases = [...new Set([...data.aliases, titleOf(from)])].filter((x) => x !== titleOf(into));
+  const body = b.body.replace(/\s*$/, '\n') + `\n## Merged from “${titleOf(from)}”\n\n` + a.body.trim() + '\n';
+  const out = joinFrontmatter(data, body);
+  if (!(await writeNoteSafe(into, out, state.index.text.get(into)))) return;
+  state.index.set(into, out);
+  state.dupes = state.dupes.filter((d) => d.a !== from && d.b !== from);
+  await del(from, false);
+  await openNote(into);
+  toast(`Merged into “${titleOf(into)}”. Review the “Merged from” section.`);
+}
+
+// ---------------------------------------------------------------- embeds & values
+let embedCache = null;
+function embedCatalogAll() {
+  if (embedCache) return embedCache;
+  embedCache = [];
+  for (const n of state.index.notes.values()) if (n.path !== state.settings.vocabulary) embedCache.push(...embedCatalog(n.title, state.index.text.get(n.path) || ''));
+  return embedCache;
+}
+function resolveValue(ref, from = state.current?.path) {
+  const r = parseValueRef(ref);
+  if (!r) return null;
+  const p = r.note ? state.index.resolve(r.note, from) : from;
+  if (!p) return null;
+  const text = state.current?.path === p ? state.current.text : state.index.text.get(p);
+  const v = lookupValue(text || '', r);
+  if (!v) return null;
+  return { value: plainText(v.value), title: titleOf(p), path: p, where: v.key ? `values › ${v.key}` : `${plainText(v.row)} › ${plainText(v.col)}` };
+}
+function sanitize(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  t.content.querySelectorAll('script,style,iframe,object,embed,link,meta,form,input,button,textarea,select').forEach((e) => e.remove());
+  t.content.querySelectorAll('*').forEach((e) => { for (const a of [...e.attributes]) if (/^on/i.test(a.name) || (/^(href|src|xlink:href)$/i.test(a.name) && /^\s*javascript:/i.test(a.value))) e.removeAttribute(a.name); });
+  return t.content;
+}
+function embedHtml(md, from, depth) {
+  const esc2 = (s) => esc(s);
+  md = md
+    .replace(/^\s*\^[\w-]+\s*$/gm, '')
+    .replace(/\s\^[\w-]+\s*$/gm, '')
+    .replace(/\{\{([^{}\n]+?)\}\}/g, (all, ref) => { const v = resolveValue(ref, from); return v ? `<span class="rich-value" title="From ${esc2(v.title)}">${esc2(v.value)}</span>` : `<span class="rich-value broken">${esc2(all)}</span>`; })
+    .replace(/(!?)\[\[([^\[\]\n|#]*)(?:#([^\[\]\n|]*))?(?:\|([^\[\]\n]*))?\]\]/g, (all, bang, target, head, label) => {
+      if (bang && depth < 1 && !/\.(png|jpe?g|gif|webp|svg)$/i.test(target)) {
+        const p = state.index.resolve(target, from);
+        const inner = p ? embedMarkdown(state.index.text.get(p) || '', head) : null;
+        if (inner != null) return `\n\n<div class="rt-nested">${marked.parse(inner.replace(/\{\{([^{}\n]+?)\}\}/g, (a2, r2) => resolveValue(r2, p)?.value ?? a2), { gfm: true })}</div>\n\n`;
+      }
+      return `<a class="wikilink" data-open="${esc2(target)}">${esc2(label || target + (head ? ' › ' + head : ''))}</a>`;
+    });
+  return sanitize(marked.parse(md, { gfm: true }));
+}
+function renderEmbed(target, heading) {
+  const from = state.current?.path;
+  const p = state.index.resolve(target, from);
+  if (!p) return null;
+  const md = embedMarkdown((state.current?.path === p ? state.current.text : state.index.text.get(p)) || '', heading);
+  const head = h('div', { class: 'rt-head', title: 'Click to open the source' }, h('span', { class: 'rt-src' }, titleOf(p) + (heading ? ' › ' + heading.replace(/^\^/, '^') : '')), h('span', { class: 'rt-hint' }, 'embedded · edit it in the source note'));
+  const body = h('div', { class: 'rt-body' });
+  if (md == null) body.append(h('div', { class: 'hint' }, `Can't find “${heading}” in “${titleOf(p)}”`));
+  else if (p === from) body.append(h('div', { class: 'hint' }, 'A note can’t embed itself.'));
+  else {
+    body.append(embedHtml(md, p, 0));
+    body.querySelectorAll('img[src]').forEach((img) => { const src = decodeURI(img.getAttribute('src')); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(p), src)).then((u) => { if (u) img.src = u; }); } });
+  }
+  return [head, body];
+}
+function insertDataTable() {
+  if (!state.current) return toast('Open a note first');
+  const name = prompt('Name for this table (used to embed it, e.g. jobseeker-rates):', 'rates');
+  if (name == null) return;
+  const id = name.trim().toLowerCase().replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '') || 'table';
+  insertMd(`\n| Item | Value |\n| --- | --- |\n| Example | $0.00 |\n\n^${id}\n`);
+  toast(`Embed the whole table with ![[${titleOf(state.current.path)}#^${id}]] or one cell with {{${titleOf(state.current.path)}#Example}}`, { ms: 9000 });
+}
+
 // ---------------------------------------------------------------- start
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { openImport, openNote, scan, setMode, rich: () => rich, docText };
+window.__sakTest = { openImport, openNote, scan, setMode, rich: () => rich, docText, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
