@@ -417,3 +417,6 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .rich-value, .rt-body .rich-value { background: color-mix(in srgb, var(--ok) 13%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--ok) 60%, transparent); border-radius: 3px; padding: 0 3px; font-variant-numeric: tabular-nums; cursor: help; }
 .rich-value.broken { background: color-mix(in srgb, var(--bad) 12%, transparent); border-bottom-color: var(--bad); font-family: var(--mono); font-size: .9em; }
 .rich .block-id { color: var(--ink-3); font-family: var(--mono); font-size: .85em; }
+.doc-banner { position: sticky; top: 0; z-index: 5; max-width: 760px; margin: 14px auto -14px; display: flex; gap: 10px; align-items: center; padding: 8px 8px 8px 14px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 12%, var(--bg)); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); font-size: 13px; color: var(--ink); animation: rise .2s; box-shadow: var(--shadow); }
+.doc-banner span { flex: 1; }
+.doc-banner .btn { padding: 3px 10px; font-size: 12.5px; }

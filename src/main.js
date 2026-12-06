@@ -14,6 +14,7 @@ import { embedded, embeddedText } from './assets.js';
 import { Importer } from './importers/index.js';
 import { parseMht } from './importers/mht.js';
 import { drawGraph } from './graph.js';
+import { merge3 } from './merge.js';
 
 // ---------------------------------------------------------------- utilities
 const $ = (s, r = document) => r.querySelector(s);
@@ -174,7 +175,8 @@ async function loadSettings() {
   const f = await state.vault.readMeta('settings.json');
   if (f) try { Object.assign(state.settings, JSON.parse(await f.text())); } catch { /* ignore */ }
 }
-const saveSettings = () => state.vault.writeMeta('settings.json', JSON.stringify(state.settings, null, 2));
+/** Save one setting, merged into the latest shared settings file. */
+const saveSetting = (key, value) => state.vault.updateMeta('settings.json', (t) => { let d = {}; try { d = JSON.parse(t || '{}'); } catch { /* corrupt */ } d[key] = value; return JSON.stringify(d, null, 2); });
 
 /** Read the vault, updating the index for changed files. */
 async function scan(initial = false) {
@@ -206,10 +208,15 @@ async function scan(initial = false) {
   if (!initial && (changed.length || removed.length)) {
     renderTree(); renderTags();
     const cur = state.current;
-    if (cur && removed.includes(cur.path)) { toast(`“${stem(cur.path)}” was removed outside the app`); showEmpty(); }
-    else if (cur && changed.some((c) => c.path === cur.path) && !cur.dirty) {
-      const text = state.index.text.get(cur.path);
-      if (text !== cur.text) { cur.text = text; cur.lastModified = state.files.get(cur.path).lastModified; loadDoc(text); toast('Reloaded: the file changed on disk'); }
+    if (cur && removed.includes(cur.path)) {
+      if (cur.dirty) await saveNow(); // writeWithMerge keeps the unsaved text as a recovered copy
+      else { toast(`“${stem(cur.path)}” was deleted or moved outside the app`); showEmpty(); }
+    } else if (cur && changed.some((c) => c.path === cur.path)) {
+      if (cur.dirty) saveNow(); // merges with the other version
+      else {
+        const text = state.index.text.get(cur.path);
+        if (text !== cur.text && text !== cur.base) { cur.text = text; cur.base = text; cur.lastModified = state.files.get(cur.path).lastModified; loadDoc(text); showBanner('This note was just changed by someone else (or another app). Showing the latest version.', [], 6000); }
+      }
     }
     renderInspector();
     queueEmbed();
@@ -566,6 +573,7 @@ function showEmpty() {
   $('#note-banner').replaceChildren();
   $('#doc').hidden = true;
   $('#empty-state').hidden = false;
+  hideBanner();
   $('#crumbs').replaceChildren();
   $('#save-state').textContent = '';
   $('#st-words').textContent = '';
@@ -588,7 +596,8 @@ async function openNote(path, { heading, offset, noHistory, focusTitle } = {}) {
     return;
   }
   if (!noHistory && state.current) { state.history.push(state.current.path); state.future = []; }
-  state.current = { path, text, lastModified, dirty: false };
+  state.current = { path, text, base: text, lastModified, dirty: false };
+  hideBanner();
   localStorage.setItem('sak.last.' + state.vault.name, path);
   $('#empty-state').hidden = true;
   $('#doc').hidden = false;
@@ -658,21 +667,11 @@ async function saveNow() {
   saving = saving.then(async () => {
     if (!cur.dirty) return;
     try {
-      // detect external modification
-      const f = await state.vault.readFile(cur.path).catch(() => null);
-      if (f && cur.lastModified && f.lastModified > cur.lastModified + 1 && (await f.text()) !== state.index.text.get(cur.path)) {
-        const backup = await state.vault.uniquePath(joinPath(dirOf(cur.path), stem(cur.path) + ' (conflict).md'));
-        await state.vault.write(backup, await f.text());
-        toast(`The file changed on disk. The other version was kept as “${stem(backup)}”.`, { ms: 8000 });
-      }
       let text = cur.text;
       if (state.settings.autolinkOnSave) text = autoLinkText(cur.path, text);
       cur.dirty = false;
-      cur.lastModified = await state.vault.write(cur.path, text);
-      state.files.set(cur.path, { lastModified: cur.lastModified, size: text.length });
-      state.search.upsertKeyword(cur.path);
-      queueEmbed();
-      if (state.current === cur) { $('#save-state').textContent = 'Saved'; $('#save-state').classList.remove('dirty'); }
+      await writeWithMerge(cur, text);
+      if (state.current === cur && !cur.dirty) { $('#save-state').textContent = 'Saved'; $('#save-state').classList.remove('dirty'); }
     } catch (e) {
       cur.dirty = true;
       toast(`Couldn't save: ${e.message}`, { bad: true });
@@ -680,6 +679,72 @@ async function saveNow() {
   });
   return saving;
 }
+
+/**
+ * Save `text` for the open note `cur`, safely in a shared folder:
+ * - unchanged on disk since we loaded it → plain write
+ * - someone else changed other lines → 3-way merge, write, reload editor
+ * - overlapping edits → keep ours in the note, save theirs as a conflict copy
+ * - deleted/moved by someone else → save ours as a recovered copy
+ */
+async function writeWithMerge(cur, text) {
+  const vault = state.vault;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const r = await vault.writeNote(cur.path, text, cur.base);
+    if (!r.conflict) {
+      cur.base = text;
+      cur.lastModified = r.lastModified;
+      state.files.set(cur.path, { lastModified: r.lastModified, size: text.length });
+      state.index.set(cur.path, cur.dirty ? cur.text : text);
+      state.search.upsertKeyword(cur.path);
+      queueEmbed();
+      return;
+    }
+    if (r.theirs == null) {
+      // The note was deleted or moved by someone else while we were editing it.
+      const p = await vault.createFile(joinPath(dirOf(cur.path), `${stem(cur.path)} (recovered).md`), text);
+      cur.dirty = false;
+      if (state.current === cur) showEmpty();
+      await scan();
+      renderTree();
+      toast(`“${stem(cur.path)}” was deleted or moved by someone else. Your unsaved text was kept as “${stem(p)}”.`, { action: 'Open', onAction: () => openNote(p), ms: 12000 });
+      return;
+    }
+    const m = merge3(cur.base ?? r.theirs, text, r.theirs);
+    if (!m.conflict) {
+      const typedMeanwhile = cur.text !== text && cur.dirty;
+      // retry the write against what is on disk now, with the merged text
+      cur.base = r.theirs;
+      text = m.text;
+      if (!typedMeanwhile) {
+        cur.text = text;
+        if (state.current === cur && docText() !== text) {
+          loadDoc(text);
+          showBanner('Someone else edited this note at the same time. Their changes were merged with yours.', [], 6000);
+        }
+      }
+      continue;
+    }
+    // Overlapping edits: keep both. Ours stays in the note; theirs goes to a conflict copy.
+    const when = new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(/[/:]/g, '.');
+    const copy = await vault.createFile(joinPath(dirOf(cur.path), `${stem(cur.path)} (their version ${when}).md`), r.theirs);
+    cur.base = r.theirs;
+    await scan();
+    renderTree();
+    if (state.current === cur) showBanner(`Someone else changed the same part of this note. Your version is saved here, and theirs was kept as “${stem(copy)}”.`, [['Open their version', () => openNote(copy)]]);
+  }
+  throw new Error('the note keeps changing on disk');
+}
+
+// ---------------------------------------------------------------- banner above the note
+function showBanner(msg, actions = [], ms = 0) {
+  const b = $('#doc-banner');
+  b.replaceChildren(h('span', {}, msg), ...actions.map(([label, fn]) => h('button', { class: 'btn', onclick: fn }, label)), h('button', { class: 'icon-btn', title: 'Dismiss', onclick: hideBanner, html: '<svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>' }));
+  b.hidden = false;
+  clearTimeout(b._t);
+  if (ms) b._t = setTimeout(hideBanner, ms);
+}
+function hideBanner() { $('#doc-banner').hidden = true; }
 
 function updateStatus() {
   const n = state.current && state.index.notes.get(state.current.path);
@@ -759,8 +824,8 @@ async function dailyNote() {
   const d = new Date();
   const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const p = joinPath(state.settings.dailyFolder, iso + '.md');
-  if (!state.files.has(p)) {
-    await state.vault.write(p, `---\ntags: [journal]\n---\n# ${d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}\n\n`);
+  if (!(await state.vault.exists(p))) {
+    await state.vault.createFile(p, `---\ntags: [journal]\n---\n# ${d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}\n\n`);
     await scan();
   }
   await openNote(p);
@@ -777,18 +842,17 @@ async function duplicate(p) {
 async function del(p, isDir) {
   await saveNow();
   const notes = isDir ? [...state.index.notes.keys()].filter((x) => x.startsWith(p + '/')).length : 1;
-  await state.vault.trash(p);
+  const trashed = await state.vault.trash(p);
   if (state.current && (state.current.path === p || state.current.path.startsWith(p + '/'))) showEmpty();
   await scan();
   renderTree();
   toast(isDir ? `Moved folder to .trash (${notes} notes)` : `Moved “${stem(p)}” to .trash`, {
     action: 'Undo',
     onAction: async () => {
-      const list = await state.vault.dir('.trash').then(async (d) => { const names = []; for await (const [n] of d.entries()) names.push(n); return names.sort(); });
-      const latest = list.pop();
-      await state.vault.move(`.trash/${latest}/${p}`, p);
+      const back = await state.vault.uniquePath(p); // someone may have created it again meanwhile
+      await state.vault.move(trashed, back);
       await scan(); renderTree();
-      if (isNote(p)) openNote(p);
+      if (isNote(back)) openNote(back);
     },
   });
 }
@@ -803,7 +867,7 @@ async function movePath(from, to) {
   await state.vault.move(from, to);
   // update links in other notes
   let updated = 0;
-  for (const [src, text] of [...state.index.text]) {
+  const relink = (text) => {
     let out = text;
     for (const [oldP, newP] of mapping) {
       if (stem(oldP) === stem(newP)) continue; // name unchanged: links still resolve
@@ -816,11 +880,12 @@ async function movePath(from, to) {
       });
       out = out.replace(/\{\{([^{}#\n]+)#/g, (all, target) => (oldNames.some((n) => n.toLowerCase() === target.trim().toLowerCase()) ? `{{${stem(newP)}#` : all));
     }
-    if (out !== text) {
-      const dest = mapping.get(src) || src;
-      await state.vault.write(dest, out);
-      updated++;
-    }
+    return out;
+  };
+  for (const [src, text] of [...state.index.text]) {
+    if (relink(text) === text) continue;
+    // re-read and edit the latest version on disk, so a concurrent edit isn't overwritten
+    try { if (await state.vault.editNote(mapping.get(src) || src, relink) != null) updated++; } catch (e) { toast(e.message, { bad: true }); }
   }
   for (const d of [...state.openDirs]) if (d === from || d.startsWith(from + '/')) { state.openDirs.delete(d); state.openDirs.add(to + d.slice(from.length)); }
   const cur = state.current?.path;
@@ -920,9 +985,10 @@ function renderLinks() {
 
 async function linkMentionIn(path, hits, title, notify = true) {
   if (state.current?.path === path) await saveNow();
-  const text = state.index.text.get(path);
-  const out = linkMentions(text, hits, title);
-  await state.vault.write(path, out);
+  const target = state.index.resolve(title);
+  // apply to the latest text on disk (hits are recomputed there)
+  const out = await state.vault.editNote(path, (text) => linkMentions(text, target ? state.index.mentionHits(text, target) : hits, title));
+  if (out == null) return;
   state.index.set(path, out);
   state.search.upsertKeyword(path);
   if (notify) toast(`Linked in “${titleOf(path)}”`, { action: 'Open', onAction: () => openNote(path) });
@@ -1080,11 +1146,11 @@ const COMMANDS = [
   ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
   ['table', 'Insert a data table', '', () => insertDataTable()],
   ['template', 'Add Question / Context / Cause / Answer sections', '', () => applyTemplate()],
-  ['template-toggle', 'Toggle: new notes use the template', '', async () => { state.settings.template = !state.settings.template; await saveSettings(); toast(`New notes use the template: ${state.settings.template ? 'on' : 'off'}`); }],
+  ['template-toggle', 'Toggle: new notes use the template', '', async () => { state.settings.template = !state.settings.template; await saveSetting('template', state.settings.template); toast(`New notes use the template: ${state.settings.template ? 'on' : 'off'}`); }],
   ['rich', 'Mode: WYSIWYG', 'Ctrl+Shift+E', () => setMode('rich')],
   ['code', 'Mode: code (Markdown source)', 'Ctrl+Shift+E', () => setMode('code')],
   ['theme', 'Toggle dark / light theme', '', () => $('#btn-theme').click()],
-  ['autolink-save', 'Toggle: write mention links into files on save', '', async () => { state.settings.autolinkOnSave = !state.settings.autolinkOnSave; await saveSettings(); toast(`Write mention links on save: ${state.settings.autolinkOnSave ? 'on' : 'off'}`); }],
+  ['autolink-save', 'Toggle: write mention links into files on save', '', async () => { state.settings.autolinkOnSave = !state.settings.autolinkOnSave; await saveSetting('autolinkOnSave', state.settings.autolinkOnSave); toast(`Write mention links on save: ${state.settings.autolinkOnSave ? 'on' : 'off'}`); }],
   ['delete', 'Delete this note', '', () => state.current && del(state.current.path, false)],
   ['reveal', 'Show this note in the file tree', '', () => { $('#app').classList.remove('no-side'); sideTab('files'); state.current && revealInTree(state.current.path); }],
   ['rescan', 'Rescan folder', '', () => scan().then(() => toast('Folder rescanned'))],
@@ -1469,18 +1535,7 @@ async function readAllUserMeta(base) {
   } catch { /* no .sak yet */ }
   return out;
 }
-/** Write a note without overwriting someone else's newer edit (vault.writeNote when available). */
-async function writeNoteSafe(path, text, base) {
-  if (state.vault.writeNote) {
-    const r = await state.vault.writeNote(path, text, base);
-    if (r?.conflict) { toast(`“${titleOf(path)}” changed on disk meanwhile: nothing was overwritten. Try again.`, { bad: true, ms: 7000 }); return false; }
-    return true;
-  }
-  if (base != null) { try { if ((await state.vault.readText(path)) !== base) { toast(`“${titleOf(path)}” changed on disk meanwhile: nothing was overwritten. Try again.`, { bad: true, ms: 7000 }); return false; } } catch { /* new file */ } }
-  await state.vault.write(path, text);
-  return true;
-}
-const createNoteSafe = async (path, text) => (state.vault.createNote ? state.vault.createNote(path, text) : (state.vault.write(await state.vault.uniquePath(path), text), path));
+const createNoteSafe = (path, text) => state.vault.createFile(path, text);
 
 async function loadMeta() {
   state.usage = {}; state.myUsage = {}; state.log = []; state.dismissed = { gaps: [], dupes: [], phrasings: [] }; state.dupes = [];
@@ -1514,12 +1569,8 @@ async function editFrontmatter(path, fn) {
     replaceDoc(joinFrontmatter(data, body));
     await saveNow();
   } else {
-    const text = state.index.text.get(path);
-    if (text == null) return;
-    const { data, body } = splitFrontmatter(text);
-    fn(data);
-    const out = joinFrontmatter(data, body);
-    if (!(await writeNoteSafe(path, out, text))) return;
+    const out = await state.vault.editNote(path, (text) => { const { data, body } = splitFrontmatter(text); fn(data); return joinFrontmatter(data, body); });
+    if (out == null) return toast(`Couldn't update “${titleOf(path)}”: it changed on disk meanwhile. Try again.`, { bad: true });
     state.index.set(path, out);
     state.search.upsertKeyword(path);
     queueEmbed();
@@ -1871,13 +1922,16 @@ function openDupes() {
 /** Merge note `from` into note `into`: body appended, front matter lists combined, `from`'s title becomes an alias, `from` goes to .trash. */
 async function mergeNotes(from, into) {
   await saveNow();
-  const a = splitFrontmatter(state.index.text.get(from) || ''), b = splitFrontmatter(state.index.text.get(into) || '');
-  const data = { ...b.data };
-  for (const k of ['tags', 'aliases', 'says']) data[k] = [...new Set([...listOf(b.data[k]), ...listOf(a.data[k])])];
-  data.aliases = [...new Set([...data.aliases, titleOf(from)])].filter((x) => x !== titleOf(into));
-  const body = b.body.replace(/\s*$/, '\n') + `\n## Merged from “${titleOf(from)}”\n\n` + a.body.trim() + '\n';
-  const out = joinFrontmatter(data, body);
-  if (!(await writeNoteSafe(into, out, state.index.text.get(into)))) return;
+  const a = splitFrontmatter((await state.vault.readTextOrNull(from)) ?? state.index.text.get(from) ?? '');
+  const fromTitle = titleOf(from), intoTitle = titleOf(into);
+  const out = await state.vault.editNote(into, (text) => {
+    const b = splitFrontmatter(text);
+    const data = { ...b.data };
+    for (const k of ['tags', 'aliases', 'says']) data[k] = [...new Set([...listOf(b.data[k]), ...listOf(a.data[k])])];
+    data.aliases = [...new Set([...data.aliases, fromTitle])].filter((x) => x !== intoTitle);
+    return joinFrontmatter(data, b.body.replace(/\s*$/, '\n') + `\n## Merged from “${fromTitle}”\n\n` + a.body.trim() + '\n');
+  });
+  if (out == null) return toast(`Couldn't merge: “${intoTitle}” changed on disk meanwhile. Try again.`, { bad: true });
   state.index.set(into, out);
   state.dupes = state.dupes.filter((d) => d.a !== from && d.b !== from);
   await del(from, false);
@@ -1953,4 +2007,4 @@ function insertDataTable() {
 // ---------------------------------------------------------------- start
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { openImport, openNote, scan, setMode, rich: () => rich, docText, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
