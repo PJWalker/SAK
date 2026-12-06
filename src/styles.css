@@ -366,3 +366,6 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .rich blockquote.callout-tip > p:first-child, .rich blockquote.callout-success > p:first-child { color: var(--ok); }
 .rich blockquote.callout-danger, .rich blockquote.callout-error { border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: color-mix(in srgb, var(--bad) 8%, transparent); }
 .rich .callout-marker { font-size: .75em; font-family: var(--mono); opacity: .55; font-weight: 400; }
+.doc-banner { position: sticky; top: 0; z-index: 5; max-width: 760px; margin: 14px auto -14px; display: flex; gap: 10px; align-items: center; padding: 8px 8px 8px 14px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 12%, var(--bg)); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); font-size: 13px; color: var(--ink); animation: rise .2s; box-shadow: var(--shadow); }
+.doc-banner span { flex: 1; }
+.doc-banner .btn { padding: 3px 10px; font-size: 12.5px; }

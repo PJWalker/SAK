@@ -139,20 +139,32 @@ export class NoteIndex {
     return this._mentionRe;
   }
 
+  _namesRegexFor(path) {
+    const target = this.notes.get(path);
+    if (!target) return null;
+    const names = [target.title, stem(path), ...target.aliases].filter((s) => s.length >= 3);
+    if (!names.length) return null;
+    return new RegExp(`(?<![\\p{L}\\p{N}_\\[|/])(?:${[...new Set(names)].sort((a, b) => b.length - a.length).map(escapeRe).join('|')})(?![\\p{L}\\p{N}_\\]])`, 'giu');
+  }
+
+  /** Unlinked mentions of note `path` inside `raw` (offsets into raw). */
+  mentionHits(raw, path) {
+    const re = this._namesRegexFor(path);
+    if (!re) return [];
+    const { body, raw: fm } = splitFrontmatter(raw);
+    const masked = maskLinks(maskCode(body));
+    return [...masked.matchAll(re)].map((m) => ({ index: m.index + fm.length, length: m[0].length, text: m[0] }));
+  }
+
   /** Plain-text mentions of `path`'s names in other notes that are not already linked. */
   unlinkedMentions(path) {
-    const target = this.notes.get(path);
-    if (!target) return [];
-    const names = [target.title, stem(path), ...target.aliases].filter((s) => s.length >= 3);
-    const re = new RegExp(`(?<![\\p{L}\\p{N}_\\[|/])(?:${[...new Set(names)].sort((a, b) => b.length - a.length).map(escapeRe).join('|')})(?![\\p{L}\\p{N}_\\]])`, 'giu');
+    if (!this.notes.has(path)) return [];
     const out = [];
     for (const [p, raw] of this.text) {
       if (p === path) continue;
-      const { body, raw: fm } = splitFrontmatter(raw);
-      const masked = maskLinks(maskCode(body));
-      const hits = [];
-      for (const m of masked.matchAll(re)) hits.push({ index: m.index + fm.length, length: m[0].length, text: m[0] });
-      if (hits.length) out.push({ path: p, hits, snippets: hits.slice(0, 3).map((h) => this.snippet(p, h.index - fm.length)) });
+      const hits = this.mentionHits(raw, path);
+      const fmLen = splitFrontmatter(raw).raw.length;
+      if (hits.length) out.push({ path: p, hits, snippets: hits.slice(0, 3).map((h) => this.snippet(p, h.index - fmLen)) });
     }
     return out;
   }

@@ -154,8 +154,10 @@ export class Vault {
 
   /** Move to .trash/ (recoverable) rather than deleting. */
   async trash(path) {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    await this.move(path, `.trash/${stamp}/${path}`);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-') + '-' + this.userId;
+    const to = `.trash/${stamp}/${path}`;
+    await this.move(path, to);
+    return to;
   }
 
   async copyTree(from, to) {
@@ -184,7 +186,77 @@ export class Vault {
     await this.remove(from, true);
   }
 
+  // ---- safe writes for shared folders ----
+
+  /** Random per-browser id, used to keep each person's data in separate files. */
+  get userId() {
+    let id = localStorage.getItem('sak.userId');
+    if (!id) { id = crypto.randomUUID().slice(0, 8); localStorage.setItem('sak.userId', id); }
+    return id;
+  }
+
+  async readTextOrNull(path) { try { return await this.readText(path); } catch { return null; } }
+
+  /**
+   * Conflict-checked note write. Writes only if the file on disk still equals
+   * `base` (the text we last read). Otherwise writes nothing and returns
+   * {conflict: true, theirs} (theirs is null if the file was deleted/moved).
+   */
+  async writeNote(path, text, base) {
+    const disk = await this.readTextOrNull(path);
+    if (base != null && disk !== base) return { conflict: true, theirs: disk };
+    if (base == null && disk != null) return { conflict: true, theirs: disk };
+    return { lastModified: await this.write(path, text) };
+  }
+
+  /** Create a new file without overwriting anything ("Name 2.md" if taken). Returns the path used. */
+  async createFile(path, data) {
+    const p = await this.uniquePath(path);
+    await this.write(p, data);
+    return p;
+  }
+
+  /**
+   * Apply `fn(text) => newText` to the latest version of a note, retrying if
+   * someone else writes in between. Returns the new text, or null if the note is gone.
+   */
+  async editNote(path, fn, tries = 4) {
+    for (let i = 0; i < tries; i++) {
+      const cur = await this.readTextOrNull(path);
+      if (cur == null) return null;
+      const next = fn(cur);
+      if (next === cur) return cur;
+      const r = await this.writeNote(path, next, cur);
+      if (!r.conflict) return next;
+    }
+    throw new Error(`“${path}” keeps changing; try again`);
+  }
+
   // ---- metadata (.sak/) ----
+  /** Per-user metadata: .sak/<base>.<userId>.json */
+  readUserMeta(base) { return this.readMeta(`${base}.${this.userId}.json`); }
+  writeUserMeta(base, data) { return this.writeMeta(`${base}.${this.userId}.json`, data); }
+  /** Every user's copy of a per-user file: [{userId, file}] */
+  async readAllUserMeta(base) {
+    const out = [];
+    try {
+      const d = await this.root.getDirectoryHandle(META_DIR);
+      const re = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.([\\w-]+)\\.json$`);
+      for await (const [name, h] of d.entries()) {
+        const m = re.exec(name);
+        if (m && h.kind === 'file') out.push({ userId: m[1], file: await h.getFile() });
+      }
+    } catch { /* no .sak yet */ }
+    return out;
+  }
+  /** Read-modify-write a shared metadata file: fn(latestTextOrNull) => newText. */
+  async updateMeta(name, fn) {
+    const f = await this.readMeta(name);
+    const next = fn(f ? await f.text() : null);
+    if (next != null) await this.writeMeta(name, next);
+    return next;
+  }
+
   async readMeta(name) {
     try {
       const d = await this.root.getDirectoryHandle(META_DIR);

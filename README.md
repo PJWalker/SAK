@@ -17,6 +17,16 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 
 Press **F1** in the app for all shortcuts.
 
+## Shared folders
+
+Several people can open the same folder, for example on a network drive:
+
+- **Saves never overwrite blindly.** Before writing, SAK checks that the file still matches what you opened. If someone else changed other lines, the two versions are merged line by line and you see a notice. If you both changed the same lines, your version stays in the note and theirs is kept as `Name (their version <time>).md`, with a banner linking to it.
+- **Deleted or moved while you were typing:** your unsaved text is kept as `Name (recovered).md`.
+- **Edits SAK makes to other notes** (link updates on rename, "Link all mentions") are applied to the latest text on disk and retried if it changes meanwhile.
+- **Changes on disk** are picked up every 20 seconds and when the window regains focus. Notes with no unsaved edits reload automatically.
+- **App data is kept per person.** Each browser gets a random id (`localStorage['sak.userId']`), and personal data lives in `.sak/<name>.<id>.json`, for example the semantic index cache. Shared settings are merged key by key. For new data files, use `vault.writeUserMeta` / `readAllUserMeta` (per person, merged on read) or `vault.updateMeta` (read-modify-write), and use `vault.writeNote` / `editNote` / `createFile` for notes.
+
 ## Browser support
 
 Edge (or another Chromium browser) is required for the File System Access API. When the file is served from `http://localhost`, a "browser storage" (OPFS) vault is also available. It is hidden on `file://` pages because the browser blocks it there.
@@ -29,6 +39,7 @@ npm run build:onenote   # needs Rust + wasm-pack; builds the OneNote converter t
 npm run build           # writes dist/sak.html (also prepares build/model.bin)
 npm test                # unit tests
 node tests/e2e/smoke.mjs   # end-to-end test in headless Chrome (CHROME=/path/to/chrome)
+node tests/e2e/shared.mjs  # two tabs editing one vault: merge, conflict copy, recovery
 ```
 
 `DEV=1 npm run build` makes an unminified build with inline source maps.
@@ -42,6 +53,7 @@ node tests/e2e/smoke.mjs   # end-to-end test in headless Chrome (CHROME=/path/to
 | `src/notes.js` | Note parsing, link graph, mentions |
 | `src/rich.js` | WYSIWYG editor (Tiptap): wiki-link nodes, mention/tag decorations, autocomplete, Markdown escaping |
 | `src/editor.js` | Code mode (CodeMirror): autocomplete, mention underlines |
+| `src/merge.js` | Three-way merge for concurrent edits |
 | `src/search.js`, `src/embed.js` | Hybrid search, Model2Vec embeddings |
 | `src/htmlmd.js` | HTML → Markdown (turndown + Readability) |
 | `src/importers/` | OneNote (worker + WASM), MHT, HTML, DOCX, zip |
