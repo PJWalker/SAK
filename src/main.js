@@ -50,6 +50,8 @@ const relTime = (ms) => {
   return new Date(ms).toLocaleDateString();
 };
 const ICON = {
+  // Tabler Icons "queue-pop-out" (MIT, tabler.io)
+  popOut: '<svg viewBox="0 0 24 24" class="ic-tabler"><path d="M11 5h-6a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-6"/><path d="M3 13h6a2 2 0 0 1 2 2v6"/><path d="M16 3h5v5"/><path d="M21 3l-6 6"/></svg>',
   chev: '<svg class="chev" viewBox="0 0 20 20"><path d="M8 5l5 5-5 5"/></svg>',
   dir: '<svg class="ico" viewBox="0 0 20 20"><path d="M3 6a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>',
   dirNote: '<svg class="ico" viewBox="0 0 20 20"><path d="M3 6a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M7 11h6M7 13.5h4"/></svg>',
@@ -76,7 +78,7 @@ function toast(msg, { action, onAction, bad, ms = 3800 } = {}) {
 const popupParams = (() => { const m = /^#popup=([^&]*)(?:&h=(.*))?$/.exec(location.hash); return m ? { path: decodeURIComponent(m[1]), heading: m[2] ? decodeURIComponent(m[2]) : null } : null; })();
 const IS_POPUP = !!popupParams;
 /** Settings that belong to this computer (the folder's settings live in .sak/settings.json). */
-const PREF_DEFAULTS = { theme: 'system', fontSize: 16, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, popupWidth: 760, popupHeight: 860 };
+const PREF_DEFAULTS = { theme: 'system', fontSize: 16, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
 const prefs = { ...PREF_DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('sak.prefs') || '{}'); } catch { return {}; } })() };
 if (!localStorage.getItem('sak.prefs') && localStorage.getItem('sak.theme')) prefs.theme = localStorage.getItem('sak.theme');
 function setPref(k, v) { prefs[k] = v; localStorage.setItem('sak.prefs', JSON.stringify(prefs)); applyPrefs(); }
@@ -504,7 +506,7 @@ function setMode(mode) {
   const prev = state.mode;
   const text = state.current && editor && rich ? docText() : null;
   state.mode = mode;
-  $('#fmt-bar').hidden = mode !== 'rich';
+  syncBars();
   if (!IS_POPUP) localStorage.setItem('sak.mode', mode);
   $$('#mode-toggle button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
   $('#editor').hidden = mode !== 'code';
@@ -770,6 +772,7 @@ function showEmpty() {
   $('#note-banner').replaceChildren();
   $('#doc').hidden = true;
   $('#empty-state').hidden = false;
+  syncBars();
   renderHome();
   hideBanner();
   $('#crumbs').replaceChildren();
@@ -805,6 +808,7 @@ async function openNote(path, { heading, offset, noHistory, focusTitle, column, 
   else document.title = `${stem(path)} — SAK`;
   $('#empty-state').hidden = true;
   $('#doc').hidden = false;
+  syncBars();
   loadDoc(text);
   $('#title-input').value = stem(path);
   countOpen(path);
@@ -1460,6 +1464,8 @@ const COMMANDS = [
   ['vocab', 'Edit vocabulary (synonyms, acronyms, lay terms)', '', () => openVocabulary()],
   ['gaps', 'Search gaps: searches that found nothing', '', () => openGaps()],
   ['review', 'Review queue: notes to re-check', '', () => openReviewQueue()],
+  ['formatbar', 'Show or hide the formatting bar', '', () => toggleBar('formatBar', 'Formatting bar')],
+  ['statusbar', 'Show or hide the status bar', '', () => toggleBar('statusBar', 'Status bar')],
   ['print', 'Print this note', '', () => window.print()],
   ['pin', 'Pin or unpin this note on the start screen', '', () => state.current && togglePin(state.current.path)],
   ['fold', 'Fold all sections', '', () => ed()?.foldAll(true)],
@@ -2062,6 +2068,21 @@ function countOpen(path) {
   m.opens++; m.since = u.since; m.last = u.last;
   saveMetaSoon();
 }
+/** The "Checked … · Still right · Needs update · Opened n×" row, live (editor) or static (column previews). */
+function metaItems(path, live) {
+  const n = state.index.notes.get(path);
+  if (!n || path === state.settings.vocabulary) return [];
+  const age = checkedAge(path);
+  const u = state.usage[path];
+  const flagged = n.tags.includes('needs-review');
+  const btn = (label, title, fn) => (live ? h('button', { class: 'linkish', title, onclick: fn }, label) : h('span', { class: 'linkish' }, label));
+  return [
+    h('span', { class: 'age ' + (flagged ? 'stale' : ageClass(age)), title: 'When this note was last confirmed as correct' }, flagged ? 'Needs update' : ageLabel(age)),
+    btn('Still right', 'Confirm the note is still correct (sets checked: to today)', () => markChecked()),
+    !flagged ? btn('Needs update', 'Flag this note to fix later (adds #needs-review)', () => flagNeedsUpdate()) : null,
+    u?.opens ? h('span', { class: 'muted' }, `Opened ${u.opens}×`) : null,
+  ].filter(Boolean);
+}
 function renderNoteMeta() {
   const box = $('#note-meta');
   if (!box) return;
@@ -2071,12 +2092,7 @@ function renderNoteMeta() {
   const age = checkedAge(cur.path);
   const u = state.usage[cur.path];
   const flagged = n.tags.includes('needs-review');
-  box.replaceChildren(...[
-    h('span', { class: 'age ' + (flagged ? 'stale' : ageClass(age)), title: 'When this note was last confirmed as correct' }, flagged ? 'Needs update' : ageLabel(age)),
-    h('button', { class: 'linkish', title: 'Confirm the note is still correct (sets checked: to today)', onclick: () => markChecked() }, 'Still right'),
-    !flagged ? h('button', { class: 'linkish', title: 'Flag this note to fix later (adds #needs-review)', onclick: () => flagNeedsUpdate() }, 'Needs update') : null,
-    u?.opens ? h('span', { class: 'muted' }, `Opened ${u.opens}×`) : null,
-  ].filter(Boolean));
+  box.replaceChildren(...metaItems(cur.path, true));
   const banners = $('#note-banner');
   banners.querySelector('[data-kind="review"]')?.remove();
   if (!flagged && u?.since >= 5 && (age == null || age > 183)) {
@@ -3013,13 +3029,15 @@ function renderColumns() {
 function buildColumn(c, i, key) {
   const m = state.miller;
   const el = h('section', { class: 'col', dataset: { key, idx: String(i) } });
+  if (c.width) el.style.width = c.width + 'px';
+  el.append(h('div', { class: 'col-resize', title: 'Drag to resize this column · double-click to reset' }));
   const close = i > 0 ? h('button', { class: 'icon-btn', title: 'Close this column', onclick: () => closeColumn(i), html: '<svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>' }) : null;
   el.append(h('header', { class: 'col-head' }, h('span', { class: 'col-title' }, titleOf(c.path)),
-    h('button', { class: 'icon-btn', title: 'Open in a window', onclick: () => openPopup(c.path), html: '<svg viewBox="0 0 20 20"><rect x="3" y="5" width="11" height="11" rx="2"/><path d="M9 3h8v8M17 3l-7 7"/></svg>' }), close));
+    h('button', { class: 'icon-btn', title: 'Open in a window', onclick: () => openPopup(c.path), html: ICON.popOut }), close));
   if (i === m.active) {
     el.append($('#pane-edit'));
   } else {
-    const pv = h('div', { class: 'col-preview prose', tabindex: '0', title: 'Click to edit' });
+    const pv = h('div', { class: 'col-preview', tabindex: '0', title: 'Click to edit' });
     el.append(pv);
     refreshPreview(el, c);
   }
@@ -3031,7 +3049,7 @@ function refreshPreview(el, c) {
   const text = state.index.text.get(c.path) || '';
   if (pv._text === text) return;
   pv._text = text;
-  pv.replaceChildren(h('h1', { class: 'col-h1' }, titleOf(c.path)), embedHtml(splitFrontmatter(text).body, c.path, 0));
+  pv.replaceChildren(h('div', { class: 'title-input col-title-text' }, stem(c.path)), h('div', { class: 'note-meta' }, ...metaItems(c.path, false)), h('div', { class: 'note-banner' }), h('div', { class: 'rich-wrap' }, h('div', { class: 'rich prose' }, embedHtml(splitFrontmatter(text).body, c.path, 0))));
   pv.querySelectorAll('img[src]').forEach((img) => { const src = decodeURI(img.getAttribute('src')); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(c.path), src)).then((u) => { if (u) img.src = u; }); } });
   if (c.heading) setTimeout(() => scrollPreviewTo(pv, c.heading), 30);
 }
@@ -3041,6 +3059,27 @@ function scrollPreviewTo(pv, heading) {
   if (hd) { hd.scrollIntoView({ block: 'start', behavior: 'smooth' }); hd.classList.add('flash'); }
 }
 function wireColumns(box) {
+  box.addEventListener('pointerdown', (e) => {
+    const grip = e.target.closest('.col-resize');
+    if (!grip) return;
+    e.preventDefault();
+    const col = grip.closest('.col');
+    const c = state.miller.cols[Number(col.dataset.idx)];
+    const x0 = e.clientX, w0 = col.getBoundingClientRect().width;
+    grip.setPointerCapture(e.pointerId);
+    col.classList.add('resizing');
+    const move = (ev) => { const w = Math.max(280, Math.min(1400, w0 + ev.clientX - x0)); col.style.width = w + 'px'; if (c) c.width = w; };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', () => { grip.removeEventListener('pointermove', move); col.classList.remove('resizing'); }, { once: true });
+  });
+  box.addEventListener('dblclick', (e) => {
+    const grip = e.target.closest('.col-resize');
+    if (!grip) return;
+    const col = grip.closest('.col');
+    const c = state.miller.cols[Number(col.dataset.idx)];
+    if (c) delete c.width;
+    col.style.width = '';
+  });
   box.addEventListener('click', (e) => {
     const col = e.target.closest('.col');
     if (!col || !e.target.closest('.col-preview')) return;
@@ -3067,7 +3106,7 @@ async function openInColumn(fromIdx, col) {
     // already open right there: just show it
     m.cols = m.cols.slice(0, fromIdx + 2);
     if (col.heading) next.heading = col.heading;
-  } else m.cols = m.cols.slice(0, fromIdx + 1).concat(col);
+  } else { const old = m.cols[fromIdx + 1]; if (old?.width) col.width = old.width; m.cols = m.cols.slice(0, fromIdx + 1).concat(col); }
   if (m.active > fromIdx + 1) { m.active = fromIdx; await openNote(m.cols[fromIdx].path, { column: true, noHistory: true }); }
   renderColumns();
   const box = $('#columns');
@@ -3271,6 +3310,17 @@ async function applyRates() {
   } });
 }
 
+// ---------------------------------------------------------------- formatting bar and status bar visibility
+function syncBars() {
+  $('#fmt-bar').hidden = !(state.mode === 'rich' && prefs.formatBar && state.current);
+  $('.statusbar').hidden = !prefs.statusBar;
+}
+function toggleBar(key, label) {
+  setPref(key, !prefs[key]);
+  syncBars();
+  toast(`${label} ${prefs[key] ? 'shown' : 'hidden'}`);
+}
+
 // ---------------------------------------------------------------- formatting toolbar (WYSIWYG)
 const MARK_CMDS = { bold: 'bold', italic: 'italic', strike: 'strike', highlight: 'highlight', code: 'code', link: 'link', bullet: 'bulletList', ordered: 'orderedList', task: 'taskList', quote: 'blockquote', codeblock: 'codeBlock' };
 function initFormatBar() {
@@ -3309,4 +3359,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

@@ -423,13 +423,13 @@ await step('column view: links open to the right, click a column to edit it', as
   await write('Rates.md', '# Rates\n\nMade-up numbers. See [[Web links]].\n\n## Single\n\n| Situation | Fortnightly | Hours |\n| --- | --- | --- |\n| Single | $100.00 | 38 hours |\n| Couple | $90.00 | 38 hours |\n\n^rates\n');
   await page.click('#columns .col:nth-child(2) .col-preview a >> text=Web links');
   await until(() => document.querySelectorAll('#columns .col').length === 3);
-  await page.click('#columns .col:nth-child(3) .col-preview p');
+  await page.click('#columns .col:nth-child(3) .col-preview .col-title-text');
   await until(() => __sak.current?.path === 'Web links.md');
   if (!(await ev(() => document.querySelector('#columns .col:nth-child(3)').contains(document.querySelector('#pane-edit'))))) throw new Error('editor not in column 3');
   await page.screenshot({ path: shots + '/e14-columns.png' });
   // web links open in the browser, not in a column
   await ev(() => { window.__opened = []; window.__realOpen ||= window.open; window.open = (u) => { window.__opened.push(u); return {}; }; });
-  await page.click('.rich a >> text=web link');
+  await page.click('.ProseMirror a >> text=web link');
   await page.waitForTimeout(200);
   await ev(() => { window.open = window.__realOpen; });
   if ((await ev(() => __opened.length)) !== 1 || (await ev(() => document.querySelectorAll('#columns iframe').length))) throw new Error('web link not sent to browser');
@@ -531,12 +531,15 @@ await step('layout: sidebar hide/show, footer icons, top bar order, full-width f
   if (!(await ev(() => document.querySelector('#sidebar').contains(document.querySelector('#btn-hide-side'))))) throw new Error('hide button not in sidebar');
   await page.click('#btn-hide-side');
   await page.waitForTimeout(350);
-  if ((await ev(() => document.querySelector('#sidebar').getBoundingClientRect().width)) > 1) throw new Error('sidebar not hidden');
+  if ((await ev(() => document.querySelector('#sidebar').getBoundingClientRect().right)) > 1) throw new Error('sidebar not hidden');
   if (!(await vis('#btn-toggle-side'))) throw new Error('show button missing');
   await page.screenshot({ path: shots + '/e21-sidebar-hidden.png' });
   await page.click('#btn-toggle-side');
   await page.waitForTimeout(350);
-  if ((await ev(() => document.querySelector('#sidebar').getBoundingClientRect().width)) < 200) throw new Error('sidebar not shown');
+  if ((await ev(() => document.querySelector('#sidebar').getBoundingClientRect().left)) < 0) throw new Error('sidebar not shown');
+  // nothing in the sidebar sticks out past its edge
+  const over = await ev(() => { const sb = document.querySelector('#sidebar').getBoundingClientRect(); return [...document.querySelectorAll('#sidebar .side-head, #sidebar .side-search, #sidebar #side-tabs, #sidebar .side-body, #sidebar .side-foot')].filter((e) => e.getBoundingClientRect().right > sb.right + 0.5).map((e) => e.className || e.id); });
+  if (over.length) throw new Error('overflowing: ' + over);
   // info panel
   await page.click('#btn-hide-right');
   await page.waitForTimeout(350);
@@ -681,6 +684,45 @@ await step('print shows just the note', async () => {
   await page.pdf({ path: shots + '/e27-print.pdf' });
   await page.emulateMedia({ media: 'screen' });
   if (r.side !== 'none' || r.top !== 'none' || r.bar !== 'none' || !r.doc) throw new Error(JSON.stringify(r));
+});
+
+await step('columns: resizable, no jump when switching, pop-out icon; bars can be hidden', async () => {
+  await write('ColA.md', 'First column, see [[ColB]].\n');
+  await write('ColB.md', 'Second column text.\n');
+  await open('ColA.md');
+  await page.click('#btn-columns');
+  await until(() => document.querySelectorAll('#columns .col').length === 1);
+  await page.click('.rich .wikilink >> text=ColB');
+  await until(() => document.querySelectorAll('#columns .col').length === 2);
+  // resize the first column (narrower), then check the second
+  await page.waitForTimeout(700); // let the columns finish scrolling
+  const grip = page.locator('#columns .col:nth-child(1) .col-resize');
+  const gb = await grip.boundingBox();
+  const w0 = await ev(() => document.querySelector('#columns .col:nth-child(1)').getBoundingClientRect().width);
+  await page.mouse.move(gb.x + 3, gb.y + 200); await page.mouse.down(); await page.mouse.move(gb.x - 117, gb.y + 200, { steps: 5 }); await page.mouse.up();
+  const w1 = await ev(() => document.querySelector('#columns .col:nth-child(1)').getBoundingClientRect().width);
+  if (Math.abs(w1 - w0 + 120) > 6) throw new Error(`width ${w0} → ${w1}`);
+  const w = await ev(() => document.querySelector('#columns .col:nth-child(2)').getBoundingClientRect().width);
+  // switching the editor to column 2 doesn't move its title or text
+  const pos = () => ev(() => { const c = document.querySelector('#columns .col:nth-child(2)'); const t = c.querySelector('.title-input, .col-title-text').getBoundingClientRect(); const p = c.querySelector('.rich p').getBoundingClientRect(); const m = c.querySelector('.note-meta').getBoundingClientRect(); const c0 = c.getBoundingClientRect(); return [Math.round(t.top), Math.round(t.left - c0.left), Math.round(m.top), Math.round(p.top), Math.round(p.left - c0.left)]; });
+  const before = await pos();
+  await page.click('#columns .col:nth-child(2) .rich p');
+  await until(() => __sak.current?.path === 'ColB.md');
+  await page.waitForTimeout(200);
+  const after = await pos();
+  if (before.some((v, i) => Math.abs(v - after[i]) > 2)) throw new Error(`jumped: ${before} → ${after}`);
+  if ((await ev(() => document.querySelector('#columns .col:nth-child(1)').getBoundingClientRect().width)) !== w1) throw new Error('width lost');
+  if (!(await ev(() => document.querySelector('.col-head .icon-btn[title="Open in a window"] svg.ic-tabler path')?.getAttribute('d')?.startsWith('M11 5h-6')))) throw new Error('pop-out icon');
+  if (await ev(() => !!document.querySelector('#pane-edit #fmt-bar') || document.querySelector('#fmt-bar').parentElement.className !== 'main')) throw new Error('formatting bar not under the top bar');
+  await page.screenshot({ path: shots + '/e28-columns-resize.png' });
+  await page.click('#btn-columns');
+  // hide/show the formatting bar and status bar from the palette
+  for (const [cmd, sel] of [['formatting bar', '#fmt-bar'], ['status bar', '.statusbar']]) {
+    await page.keyboard.press('Control+/'); await page.keyboard.type('hide the ' + cmd); await page.keyboard.press('Enter');
+    await until((sel) => document.querySelector(sel).hidden, sel);
+    await page.keyboard.press('Control+/'); await page.keyboard.type('hide the ' + cmd); await page.keyboard.press('Enter');
+    await until((sel) => !document.querySelector(sel).hidden, sel);
+  }
 });
 
 await step('no unexpected network requests or errors', async () => { if (errors.length) throw new Error(errors.join(' | ')); });

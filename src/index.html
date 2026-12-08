@@ -85,6 +85,35 @@
       <button class="icon-btn" id="btn-find" title="Find and replace (Ctrl+F, Ctrl+H)"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/></svg></button>
       <button class="icon-btn" id="btn-toggle-right" title="Show info panel (Ctrl+Shift+\)"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></svg></button>
     </header>
+    <div class="fmt-bar" id="fmt-bar" role="toolbar" aria-label="Formatting">
+      <select id="fmt-style" title="Paragraph style"><option value="paragraph">Text</option><option value="h1">Heading 1</option><option value="h2">Heading 2</option><option value="h3">Heading 3</option></select>
+      <span class="fmt-sep"></span>
+      <button data-cmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+      <button data-cmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+      <button data-cmd="strike" title="Strikethrough (Ctrl+Shift+X)"><s>S</s></button>
+      <button data-cmd="highlight" title="Highlight (Ctrl+Shift+H)"><svg viewBox="0 0 20 20"><path d="M12.5 3.5l4 4-7 7H5.5v-4z"/><path d="M3 17h14"/></svg></button>
+      <button data-cmd="code" title="Inline code (Ctrl+E)"><svg viewBox="0 0 20 20"><path d="M7 6l-4 4 4 4M13 6l4 4-4 4"/></svg></button>
+      <button data-cmd="link" title="Link (Ctrl+K)"><svg viewBox="0 0 20 20"><path d="M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2l-1 1"/><path d="M11.5 8.5a3 3 0 0 0-4.2 0l-2.6 2.6a3 3 0 0 0 4.2 4.2l1-1"/></svg></button>
+      <span class="fmt-sep"></span>
+      <button data-cmd="bullet" title="Bulleted list"><svg viewBox="0 0 20 20"><path d="M8 5h9M8 10h9M8 15h9"/><circle cx="4" cy="5" r=".8"/><circle cx="4" cy="10" r=".8"/><circle cx="4" cy="15" r=".8"/></svg></button>
+      <button data-cmd="ordered" title="Numbered list"><svg viewBox="0 0 20 20"><path d="M8 5h9M8 10h9M8 15h9M3.5 3.5h1v3M3 12h2l-2 2.5h2"/></svg></button>
+      <button data-cmd="task" title="Checklist"><svg viewBox="0 0 20 20"><rect x="3" y="3.5" width="4" height="4" rx="1"/><path d="M3.8 13.5l1.2 1.2 2-2.4M10 5.5h7M10 13.5h7"/></svg></button>
+      <button data-cmd="quote" title="Quote"><svg viewBox="0 0 20 20"><path d="M4 4v12M8 7h9M8 11h9M8 15h5"/></svg></button>
+      <button data-cmd="codeblock" title="Code block"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M8 8l-2 2 2 2M12 8l2 2-2 2"/></svg></button>
+      <button data-cmd="table" title="Insert a table"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M2.5 8h15M2.5 12.3h15M8 8v8.5M12.5 8v8.5"/></svg></button>
+      <span class="fmt-table" id="fmt-table" hidden>
+        <span class="fmt-sep"></span>
+        <span class="fmt-label">Table</span>
+        <button data-cmd="rowAbove" title="Add a row above"><svg viewBox="0 0 20 20"><rect x="3" y="9" width="14" height="8" rx="1.5"/><path d="M10 2v5M7.5 4.5h5"/></svg></button>
+        <button data-cmd="rowBelow" title="Add a row below (or press Tab in the last cell)"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="8" rx="1.5"/><path d="M10 13v5M7.5 15.5h5"/></svg></button>
+        <button data-cmd="colLeft" title="Add a column to the left"><svg viewBox="0 0 20 20"><rect x="9" y="3" width="8" height="14" rx="1.5"/><path d="M2 10h5M4.5 7.5v5"/></svg></button>
+        <button data-cmd="colRight" title="Add a column to the right"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="8" height="14" rx="1.5"/><path d="M13 10h5M15.5 7.5v5"/></svg></button>
+        <button data-cmd="delRow" title="Delete this row"><svg viewBox="0 0 20 20"><rect x="3" y="6" width="14" height="8" rx="1.5"/><path d="M8 8.5l4 3M12 8.5l-4 3"/></svg></button>
+        <button data-cmd="delCol" title="Delete this column"><svg viewBox="0 0 20 20"><rect x="6" y="3" width="8" height="14" rx="1.5"/><path d="M8.5 8l3 4M11.5 8l-3 4"/></svg></button>
+        <button data-cmd="headerRow" title="Header row on/off"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M2.5 8h15" /><path d="M3 4h14v4H3z" class="fill"/></svg></button>
+        <button data-cmd="delTable" title="Delete the table" class="danger-text"><svg viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10"/></svg></button>
+      </span>
+    </div>
     <div class="find-bar" id="find-bar" hidden>
       <div class="fb-row">
         <button class="icon-btn fb-x" id="find-expand" title="Show replace (Ctrl+H)"><svg viewBox="0 0 20 20"><path d="M8 5l5 5-5 5"/></svg></button>
@@ -120,35 +149,6 @@
           <input class="title-input" id="title-input" spellcheck="false" aria-label="Note title">
           <div class="note-meta" id="note-meta"></div>
           <div class="note-banner" id="note-banner"></div>
-          <div class="fmt-bar" id="fmt-bar" role="toolbar" aria-label="Formatting">
-            <select id="fmt-style" title="Paragraph style"><option value="paragraph">Text</option><option value="h1">Heading 1</option><option value="h2">Heading 2</option><option value="h3">Heading 3</option></select>
-            <span class="fmt-sep"></span>
-            <button data-cmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
-            <button data-cmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
-            <button data-cmd="strike" title="Strikethrough (Ctrl+Shift+X)"><s>S</s></button>
-            <button data-cmd="highlight" title="Highlight (Ctrl+Shift+H)"><svg viewBox="0 0 20 20"><path d="M12.5 3.5l4 4-7 7H5.5v-4z"/><path d="M3 17h14"/></svg></button>
-            <button data-cmd="code" title="Inline code (Ctrl+E)"><svg viewBox="0 0 20 20"><path d="M7 6l-4 4 4 4M13 6l4 4-4 4"/></svg></button>
-            <button data-cmd="link" title="Link (Ctrl+K)"><svg viewBox="0 0 20 20"><path d="M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2l-1 1"/><path d="M11.5 8.5a3 3 0 0 0-4.2 0l-2.6 2.6a3 3 0 0 0 4.2 4.2l1-1"/></svg></button>
-            <span class="fmt-sep"></span>
-            <button data-cmd="bullet" title="Bulleted list"><svg viewBox="0 0 20 20"><path d="M8 5h9M8 10h9M8 15h9"/><circle cx="4" cy="5" r=".8"/><circle cx="4" cy="10" r=".8"/><circle cx="4" cy="15" r=".8"/></svg></button>
-            <button data-cmd="ordered" title="Numbered list"><svg viewBox="0 0 20 20"><path d="M8 5h9M8 10h9M8 15h9M3.5 3.5h1v3M3 12h2l-2 2.5h2"/></svg></button>
-            <button data-cmd="task" title="Checklist"><svg viewBox="0 0 20 20"><rect x="3" y="3.5" width="4" height="4" rx="1"/><path d="M3.8 13.5l1.2 1.2 2-2.4M10 5.5h7M10 13.5h7"/></svg></button>
-            <button data-cmd="quote" title="Quote"><svg viewBox="0 0 20 20"><path d="M4 4v12M8 7h9M8 11h9M8 15h5"/></svg></button>
-            <button data-cmd="codeblock" title="Code block"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M8 8l-2 2 2 2M12 8l2 2-2 2"/></svg></button>
-            <button data-cmd="table" title="Insert a table"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M2.5 8h15M2.5 12.3h15M8 8v8.5M12.5 8v8.5"/></svg></button>
-            <span class="fmt-table" id="fmt-table" hidden>
-              <span class="fmt-sep"></span>
-              <span class="fmt-label">Table</span>
-              <button data-cmd="rowAbove" title="Add a row above"><svg viewBox="0 0 20 20"><rect x="3" y="9" width="14" height="8" rx="1.5"/><path d="M10 2v5M7.5 4.5h5"/></svg></button>
-              <button data-cmd="rowBelow" title="Add a row below (or press Tab in the last cell)"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="8" rx="1.5"/><path d="M10 13v5M7.5 15.5h5"/></svg></button>
-              <button data-cmd="colLeft" title="Add a column to the left"><svg viewBox="0 0 20 20"><rect x="9" y="3" width="8" height="14" rx="1.5"/><path d="M2 10h5M4.5 7.5v5"/></svg></button>
-              <button data-cmd="colRight" title="Add a column to the right"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="8" height="14" rx="1.5"/><path d="M13 10h5M15.5 7.5v5"/></svg></button>
-              <button data-cmd="delRow" title="Delete this row"><svg viewBox="0 0 20 20"><rect x="3" y="6" width="14" height="8" rx="1.5"/><path d="M8 8.5l4 3M12 8.5l-4 3"/></svg></button>
-              <button data-cmd="delCol" title="Delete this column"><svg viewBox="0 0 20 20"><rect x="6" y="3" width="8" height="14" rx="1.5"/><path d="M8.5 8l3 4M11.5 8l-3 4"/></svg></button>
-              <button data-cmd="headerRow" title="Header row on/off"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M2.5 8h15" /><path d="M3 4h14v4H3z" class="fill"/></svg></button>
-              <button data-cmd="delTable" title="Delete the table" class="danger-text"><svg viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10"/></svg></button>
-            </span>
-          </div>
           <div id="rich" class="rich-wrap"></div>
           <div id="editor" class="editor" hidden></div>
         </div>
@@ -247,7 +247,7 @@
           <div><kbd>[[</kbd></div><div>Link to a note as you type. Add <code>#</code> after the name to pick one of its headings.</div>
           <div>Hover</div><div>Shows a preview of the linked note or section.</div>
           <div><kbd>Alt</kbd>+<kbd>Enter</kbd></div><div>Turn the underlined mention under the cursor into a link. <kbd>Ctrl</kbd>+click opens it.</div>
-          <div>Columns</div><div>The <svg class="inline-ic" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="M7.5 4v12M12.5 4v12"/></svg> button turns on column view: each note link you click opens in a column to the right (web links open in Edge). Click a column to edit it.</div>
+          <div>Columns</div><div>The <svg class="inline-ic" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="M7.5 4v12M12.5 4v12"/></svg> button turns on column view: each note link you click opens in a column to the right (web links open in Edge). Click a column to edit it; drag a column’s right edge to resize it (double-click the edge to reset).</div>
         </div>
       </section>
       <section>
@@ -290,7 +290,7 @@
       <li>Conversions and functions: <code>`#: 5 km to mi`</code>, <code>`#: 15% * $80`</code>, <code>`#: round($1000 / 7, 2)`</code>, <code>`#: sqrt(16)`</code>.</li>
     </ul>
     <h3>Keeping notes current</h3>
-    <p class="muted">Opening a search result jumps to the matching passage and highlights it. Right-click a note in the file list › <b>Pin to start screen</b>; pinned and recent notes show when no note is open. Hover a heading and click its arrow to fold the section (or use <b>Fold all sections</b>); folding never changes the file. <b>Print this note</b> (command palette, or Print in Edge’s menu) prints just the note, without the app around it.</p>
+    <p class="muted">Opening a search result jumps to the matching passage and highlights it. Right-click a note in the file list › <b>Pin to start screen</b>; pinned and recent notes show when no note is open. Hover a heading and click its arrow to fold the section (or use <b>Fold all sections</b>); folding never changes the file. <b>Show or hide the formatting bar</b> and <b>… the status bar</b> are in the command palette. <b>Print this note</b> (command palette, or Print in Edge’s menu) prints just the note, without the app around it.</p>
     <p class="muted"><b>Missing pages</b> (command palette) lists links to notes that don't exist yet, with who links to them and a Create button. <b>Review queue</b> lists the notes you use most and haven't confirmed lately; <b>Still right</b> under a note's title marks it checked. Mentions of other notes' titles or aliases are underlined automatically. Add <code>autolink: false</code> to a note's front matter to opt it out, and <code>aliases: [..]</code> to give it more names.</p>
     <div class="actions"><button class="btn primary">Got it</button></div>
   </form>

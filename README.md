@@ -36,7 +36,7 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Missing pages.** Command palette › *Missing pages* lists links to notes that don't exist, who links to them, and a Create button.
 - **Pasting Markdown** text into WYSIWYG formats it.
 - **Slow or synced drives.** Writes, reads and renames that fail because a sync client is holding a file are retried for about six seconds before an error shows. A drive that's slow to show our own write never looks like a conflict.
-- **Formatting toolbar** in WYSIWYG, with table tools (add/delete rows and columns, header row) while the cursor is in a table.
+- **Formatting toolbar** under the top bar in WYSIWYG (palette › *Show or hide the formatting bar*; the status bar can be hidden too), with table tools (add/delete rows and columns, header row) while the cursor is in a table.
 - **Attachments** folders are hidden from the file list; Settings › *Clean up unused attachments* moves files no note uses to `.trash` (with Undo).
 - **Settings** (Ctrl+,): theme, text size, line width, column width, hover previews, plus per-folder options. With Edge's *Allow on every visit*, the last folder reopens on load.
 
@@ -101,4 +101,4 @@ The app code is yours to license. Bundled third-party components:
 - OneNote converter: `@joplin/onenote-converter`, based on `onenote.rs` / `one2html` by Markus Siemens. MPL-2.0. The source, including the SAK patch in `parser-utils/node_functions.js` and `wasm_driver.rs`, is in `third_party/onenote-converter/`.
 - blink-8M and shimmer models, MinishLab. MIT.
 - stemmer, double-metaphone (Titus Wormer): MIT.
-- Tiptap, ProseMirror, CodeMirror, marked, turndown, turndown-plugin-gfm, fflate, MiniSearch, js-yaml: MIT. @mozilla/readability, mathjs: Apache-2.0. mammoth: BSD-2-Clause.
+- Tiptap, ProseMirror, CodeMirror, marked, turndown, turndown-plugin-gfm, fflate, MiniSearch, js-yaml: MIT. @mozilla/readability, mathjs: Apache-2.0. Tabler Icons (one icon, inline): MIT. mammoth: BSD-2-Clause.
