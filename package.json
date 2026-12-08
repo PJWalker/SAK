@@ -5,8 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "node --test tests/*.test.js",
-    "build": "node build.mjs",
-    "build:onenote": "cd third_party/onenote-converter && wasm-pack build --target web --release --no-pack --out-dir ../../../build/onenote ./renderer"
+    "build": "node build.mjs"
   },
   "repository": {
     "type": "git",
@@ -40,17 +39,34 @@
     "@tiptap/pm": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
     "codemirror": "^6.0.2",
-    "counterparts-model-potion": "^0.1.0",
+    "dictionary-en-au": "^3.0.0",
+    "double-metaphone": "^2.0.1",
     "esbuild": "^0.28.2",
     "fflate": "^0.8.3",
     "js-yaml": "^5.5.0",
     "mammoth": "^1.13.0",
     "marked": "^18.4.0",
+    "mathjs": "^15.3.0",
+    "mermaid": "12.3.0",
     "minisearch": "^7.2.0",
     "node-diff3": "^4.0.0",
+    "nspell": "^2.1.5",
     "playwright-core": "^1.65.2",
+    "retext-assuming": "^2.0.1",
+    "retext-english": "^5.0.0",
+    "retext-intensify": "^7.0.0",
+    "retext-passive": "^5.0.0",
+    "retext-readability": "^8.0.0",
+    "retext-simplify": "^8.0.0",
+    "retext-syntax-urls": "^4.0.0",
+    "stemmer": "^2.0.1",
     "turndown": "^7.2.5",
-    "turndown-plugin-gfm": "^1.0.2"
+    "turndown-plugin-gfm": "^1.0.2",
+    "unified": "^11.0.5"
   },
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "onnxruntime-web": "^1.31.1",
+    "pdfjs-dist": "^6.5.438"
+  }
 }

@@ -1,10 +1,18 @@
-// Hybrid search: BM25 keyword (MiniSearch) + semantic (Model2Vec chunk vectors),
-// fused with reciprocal-rank fusion. Vectors are cached in .sak/semantic.json.
+// Hybrid search, fused with reciprocal-rank fusion:
+//  - keyword: MiniSearch BM25 with stemming, length-scaled typo tolerance,
+//    prefix matching and sound-alike (Double Metaphone) matching;
+//  - sparse: shimmer, a learned lexical model that also matches related words;
+//  - semantic: blink-8M chunk vectors (cached in .sak/semantic.json).
+// Queries are expanded through the vocabulary note (synonyms, acronyms, lay terms).
 import MiniSearch from 'minisearch';
+import { stemmer } from 'stemmer';
+import { doubleMetaphone } from 'double-metaphone';
 import { splitFrontmatter, maskCode } from './notes.js';
 import { dot, toInt8, fromInt8 } from './embed.js';
+import { sparseDot } from './sparse.js';
+import { Vocabulary } from './vocab.js';
 
-const MODEL_ID = 'potion-base-8M/int8/v1';
+const MODEL_ID = 'blink-8M/int8/v1';
 
 export function hash(str) {
   let h = 0x811c9dc5;
@@ -33,74 +41,170 @@ export function chunk(body, target = 600) {
   return out;
 }
 
+const STOP = new Set('a an and are as at be but by can do does for from has have how i if in is it its me my of on or our so that the their them then there they this to was we what when where which who why will with you your'.split(' '));
+
+/** Lowercase + Porter stem (keeps very short words and numbers as they are). */
+export function stemTerm(term) {
+  const t = term.toLowerCase();
+  if (t.length < 4 || /\d/.test(t)) return t;
+  return stemmer(t);
+}
+
+/** Sound-alike codes for the words of a text (Double Metaphone, primary + alternate). */
+export function phonetic(text) {
+  const out = new Set();
+  for (const w of text.toLowerCase().match(/\p{L}{3,}/gu) || []) {
+    if (STOP.has(w)) continue;
+    for (const c of doubleMetaphone(w)) if (c && c.length >= 2) out.add(c.toLowerCase());
+  }
+  return [...out];
+}
+
+/** Typo tolerance that grows with word length: none ≤3, 1 edit for 4–6 letters, 2 from 7. */
+export const fuzzyFor = (term) => (term.length <= 3 ? 0 : term.length <= 6 ? 1 : 2);
+
+const noteSays = (n) => {
+  const v = n.data?.phrasings;
+  return (Array.isArray(v) ? v : typeof v === 'string' ? [v] : []).map((x) => String(x).trim()).filter(Boolean);
+};
+
 export class SearchEngine {
   constructor(index) {
     this.index = index; // NoteIndex
     this.embedder = null;
+    this.sparse = null;
+    this.vocab = new Vocabulary();
     this.mini = new MiniSearch({
-      fields: ['title', 'aliases', 'tags', 'headings', 'body'],
+      fields: ['title', 'aliases', 'says', 'tags', 'headings', 'body', 'phon'],
       storeFields: ['title'],
-      searchOptions: { boost: { title: 4, aliases: 3, tags: 2, headings: 1.5 }, prefix: true, fuzzy: 0.15, combineWith: 'AND' },
+      processTerm: (term, field) => (field === 'phon' ? term.toLowerCase() : STOP.has(term.toLowerCase()) && field !== 'title' ? null : stemTerm(term)),
+      searchOptions: {
+        boost: { title: 4, aliases: 3, says: 3, tags: 2, headings: 1.5, phon: 0.3 },
+        prefix: (term) => term.length >= 2,
+        fuzzy: fuzzyFor,
+        maxFuzzy: 2,
+        combineWith: 'AND',
+        processTerm: (term) => (STOP.has(term.toLowerCase()) ? null : stemTerm(term)),
+      },
     });
     this.vec = new Map(); // path -> {hash, chunks:[{start, heading, v:Float32Array}], note: Float32Array}
+    this.sp = new Map(); // path -> {hash, chunks:[{start, w:Map}]}
     this.dirty = false;
   }
 
   setEmbedder(e) { this.embedder = e; }
+  setSparse(s) { this.sparse = s; }
+  setVocabulary(text) { this.vocab = new Vocabulary(text || ''); }
 
   upsertKeyword(path) {
     const n = this.index.notes.get(path);
     if (!n) return;
     if (this.mini.has(path)) this.mini.discard(path);
     const { body } = splitFrontmatter(this.index.text.get(path) || '');
-    this.mini.add({ id: path, title: n.title, aliases: n.aliases.join(' '), tags: n.tags.join(' '), headings: n.headings.map((h) => h.text).join(' '), body });
+    const says = noteSays(n);
+    this.mini.add({
+      id: path, title: n.title, aliases: n.aliases.join(' '), says: says.join(' · '), tags: n.tags.join(' '),
+      headings: n.headings.map((h) => h.text).join(' '), body,
+      phon: phonetic([n.title, ...n.aliases, ...says, body].join(' ')).join(' '),
+    });
   }
   remove(path) {
     if (this.mini.has(path)) this.mini.discard(path);
+    this.sp.delete(path);
     if (this.vec.delete(path)) this.dirty = true;
+  }
+
+  /** Text pieces to embed for a note: a header chunk (title, aliases, client phrasings) + body chunks. */
+  pieces(path) {
+    const text = this.index.text.get(path);
+    const n = this.index.notes.get(path);
+    if (text == null || !n) return null;
+    const { body } = splitFrontmatter(text);
+    const clean = maskCode(body).replace(/!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_, a, b) => b || a).replace(/\]\([^)]*\)/g, ']').replace(/\{\{([^{}#\n]*)#([^{}\n]*)\}\}/g, '$2');
+    const head = [n.title, ...n.aliases, ...noteSays(n)].join('. ');
+    const out = [{ start: 0, heading: '', text: head + (n.tags.length ? '. ' + n.tags.join(' ') : '') }];
+    for (const c of chunk(clean)) out.push({ start: c.start, heading: c.heading, text: `${n.title}. ${c.heading ? c.heading + '. ' : ''}${c.text}` });
+    return { hash: hash(text), pieces: out };
   }
 
   /** (Re)embed a note if its text changed. Returns true if work was done. */
   upsertVector(path) {
     if (!this.embedder) return false;
-    const text = this.index.text.get(path);
-    const n = this.index.notes.get(path);
-    if (text == null || !n) return false;
-    const h = hash(text);
-    if (this.vec.get(path)?.hash === h) return false;
-    const { body } = splitFrontmatter(text);
-    const clean = maskCode(body).replace(/!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_, a, b) => b || a).replace(/\]\([^)]*\)/g, ']');
+    const p = this.pieces(path);
+    if (!p) return false;
+    this.upsertSparse(path, p);
+    if (this.vec.get(path)?.hash === p.hash) return false;
     const chunks = [];
-    for (const c of chunk(clean)) {
-      const v = this.embedder.embed(`${n.title}. ${c.heading ? c.heading + '. ' : ''}${c.text}`);
+    for (const c of p.pieces) {
+      const v = this.embedder.embed(c.text);
       if (v) chunks.push({ start: c.start, heading: c.heading, v });
     }
-    if (!chunks.length) {
-      const v = this.embedder.embed(n.title + ' ' + n.tags.join(' '));
-      if (v) chunks.push({ start: 0, heading: '', v });
-    }
-    this.vec.set(path, { hash: h, chunks, note: meanVec(chunks.map((c) => c.v)) });
+    this.vec.set(path, { hash: p.hash, chunks, note: meanVec(chunks.map((c) => c.v)) });
     this.dirty = true;
     return true;
   }
 
+  upsertSparse(path, p = this.pieces(path)) {
+    if (!this.sparse || !p || this.sp.get(path)?.hash === p.hash) return;
+    this.sp.set(path, { hash: p.hash, chunks: p.pieces.map((c) => ({ start: c.start, w: this.sparse.encodeDocument(c.text) })) });
+  }
+
   semantic(query, limit = 30) {
     if (!this.embedder || !this.vec.size) return [];
-    const q = this.embedder.embed(query);
-    if (!q) return [];
+    const qs = this.vocab.variants(query).map((q) => this.embedder.embed(q)).filter(Boolean);
+    if (!qs.length) return [];
     const out = [];
     for (const [path, e] of this.vec) {
       let best = -1, bestChunk = null;
-      for (const c of e.chunks) { const s = dot(q, c.v); if (s > best) { best = s; bestChunk = c; } }
+      for (const c of e.chunks) for (const q of qs) { const s = dot(q, c.v); if (s > best) { best = s; bestChunk = c; } }
       if (bestChunk) out.push({ path, score: best, start: bestChunk.start });
     }
     return out.sort((a, b) => b.score - a.score).slice(0, limit);
   }
 
+  lexical(query, limit = 30) {
+    if (!this.sparse || !this.sp.size) return [];
+    const variants = this.vocab.variants(query);
+    const q = this.sparse.encodeQuery(variants[variants.length - 1]);
+    if (!q.size) return [];
+    const out = [];
+    for (const [path, e] of this.sp) {
+      let best = 0, start = 0;
+      for (const c of e.chunks) { const s = sparseDot(q, c.w); if (s > best) { best = s; start = c.start; } }
+      if (best > 0) out.push({ path, score: best, start });
+    }
+    return out.sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  /** MiniSearch query tree: every query phrase must match, as itself, a synonym, or a sound-alike. */
+  keywordQuery(query, combineWith = 'AND') {
+    const segs = this.vocab.segments(query).filter((s) => s.alts.length || !STOP.has(s.text));
+    if (!segs.length) return null;
+    const phrase = (p) => ({ queries: [p], combineWith: 'AND' });
+    const sounds = (w) => {
+      if (w.length < 4 || /\d/.test(w)) return [];
+      const codes = doubleMetaphone(w).filter((c) => c && c.length >= 2).map((c) => c.toLowerCase());
+      return codes.length ? [{ queries: [...new Set(codes)], fields: ['phon'], combineWith: 'OR', fuzzy: false, prefix: (t) => t.length >= 3, processTerm: (t) => t.toLowerCase() }] : [];
+    };
+    const queries = segs.map((s) => {
+      const alts = [phrase(s.text), ...s.alts.map(phrase)];
+      if (!s.text.includes(' ')) alts.push(...sounds(s.text));
+      return alts.length === 1 ? alts[0] : { queries: alts, combineWith: 'OR' };
+    });
+    return { queries, combineWith };
+  }
+
   keyword(query, limit = 50) {
-    let r = this.mini.search(query);
-    if (!r.length) r = this.mini.search(query, { combineWith: 'OR' });
-    return r.slice(0, limit).map((x) => ({ path: x.id, score: x.score, terms: x.terms }));
+    const q = this.keywordQuery(query);
+    if (!q) return [];
+    let r = this.mini.search(q), loose = false;
+    if (!r.length) {
+      const loose_ = this.keywordQuery(query, 'OR');
+      const need = Math.ceil(loose_.queries.length / 2);
+      r = this.mini.search(loose_).filter((x) => x.queryTerms.length >= need);
+      loose = true;
+    }
+    return r.slice(0, limit).map((x) => ({ path: x.id, score: x.score, loose, terms: Object.entries(x.match).filter(([, f]) => f.some((k) => k !== 'phon')).map(([t]) => t) }));
   }
 
   /** mode: 'hybrid' | 'keyword' | 'semantic' */
@@ -108,16 +212,15 @@ export class SearchEngine {
     query = query.trim();
     if (!query) return [];
     const kw = mode === 'semantic' ? [] : this.keyword(query);
-    const sem = mode === 'keyword' ? [] : this.semantic(query).filter((r) => r.score > 0.2);
+    const lex = mode === 'semantic' ? [] : this.lexical(query);
+    let sem = mode === 'keyword' ? [] : this.semantic(query);
+    if (sem.length) { const floor = Math.max(0.15, sem[0].score * 0.55); sem = sem.filter((r) => r.score >= floor); }
     const fused = new Map();
     const K = 60;
-    kw.forEach((r, i) => fused.set(r.path, { path: r.path, score: 1 / (K + i), kw: r, sem: null }));
-    sem.forEach((r, i) => {
-      const f = fused.get(r.path) || { path: r.path, score: 0, kw: null, sem: null };
-      f.score += (mode === 'semantic' ? 1 : 0.9) / (K + i);
-      f.sem = r;
-      fused.set(r.path, f);
-    });
+    const get = (path) => { if (!fused.has(path)) fused.set(path, { path, score: 0, kw: null, lex: null, sem: null }); return fused.get(path); };
+    kw.forEach((r, i) => { const f = get(r.path); f.score += (r.loose ? 0.5 : 1) / (K + i); f.kw = r; });
+    lex.forEach((r, i) => { const f = get(r.path); f.score += 0.8 / (K + i); f.lex = r; });
+    sem.forEach((r, i) => { const f = get(r.path); f.score += (mode === 'semantic' ? 1 : 0.9) / (K + i); f.sem = r; });
     return [...fused.values()].sort((a, b) => b.score - a.score).slice(0, limit);
   }
 
@@ -151,6 +254,7 @@ export class SearchEngine {
   /** Drop vectors for notes that no longer exist. */
   prune() {
     for (const p of this.vec.keys()) if (!this.index.notes.has(p)) { this.vec.delete(p); this.dirty = true; }
+    for (const p of this.sp.keys()) if (!this.index.notes.has(p)) this.sp.delete(p);
   }
 }
 

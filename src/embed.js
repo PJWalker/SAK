@@ -1,4 +1,4 @@
-// Offline sentence embeddings with a Model2Vec static model (potion-base-8M).
+// Offline sentence embeddings with a Model2Vec static model (blink-8M).
 // Embedding = mean of the token vectors from a BERT WordPiece tokenizer, then
 // L2-normalised. No network, no WASM, a few microseconds per sentence.
 
