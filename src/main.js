@@ -19,6 +19,7 @@ import { merge3 } from './merge.js';
 import { extractSection, mergeLinked, headingsOf } from './refactor.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
 import { Calc, parseInline, isMathLang, setRefResolver } from './calc.js';
+import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker } from './writing.js';
 
 // ---------------------------------------------------------------- utilities
 const $ = (s, r = document) => r.querySelector(s);
@@ -81,6 +82,13 @@ const IS_POPUP = !!popupParams;
 const PREF_DEFAULTS = { theme: 'system', fontSize: 16, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
 const prefs = { ...PREF_DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('sak.prefs') || '{}'); } catch { return {}; } })() };
 if (!localStorage.getItem('sak.prefs') && localStorage.getItem('sak.theme')) prefs.theme = localStorage.getItem('sak.theme');
+prefs.writing = { ...WRITING_DEFAULTS, ...(prefs.writing || {}) };
+const checkWriting = cachedChecker(() => prefs.writing);
+/** Change a writing-helper option and check the open note again. */
+function setWriting(k, v) {
+  setPref('writing', { ...prefs.writing, [k]: v });
+  editor?.recheckWriting(); rich?.recheckWriting();
+}
 function setPref(k, v) { prefs[k] = v; localStorage.setItem('sak.prefs', JSON.stringify(prefs)); applyPrefs(); }
 function applyPrefs() {
   const r = document.documentElement.style;
@@ -374,6 +382,8 @@ function initUi() {
     onDropFiles: handleDropFiles,
     onEditLink: () => editLink(),
     onContextMenu: (e, info) => editorMenu(e, info),
+    getWriting: () => prefs.writing,
+    checkWriting,
     getHeadings: (t) => headingsFor(t),
   });
   rich = createRichEditor($('#rich'), {
@@ -384,6 +394,8 @@ function initUi() {
     onOpenPath: (p, o) => openPath(p, o),
     onEditLink: () => editLink(),
     onContextMenu: (e, info) => editorMenu(e, info),
+    getWriting: () => prefs.writing,
+    checkWriting,
     getHeadings: (t) => headingsFor(t),
     onTag: (t) => showTag(t),
     onPaste: handlePaste,
@@ -2520,6 +2532,15 @@ function editorMenu(e, info) {
   const cur = state.current.path;
   const items = [];
   let linked = null;
+  const w = info.writing;
+  if (w) {
+    items.push({ label: w.label + ': ' + w.message, disabled: true });
+    for (const x of w.expected.slice(0, 4)) items.push({ label: `Change to “${x}”`, run: () => w.replace(x) });
+    if (!w.expected.length && /leave it out/.test(w.message)) items.push({ label: `Remove “${w.word}”`, run: () => w.replace('') });
+    const word = w.word.trim().toLowerCase();
+    if (w.rule !== 'readability' && word.length < 40) items.push({ label: `Ignore “${word}” from now on`, run: () => { setWriting('ignore', [...new Set([...prefs.writing.ignore, word])]); toast(`“${word}” won't be flagged again. Undo in Settings › Writing.`); } });
+    items.push({ label: `Turn off “${w.label}”`, run: () => setWriting(w.rule, false) }, { label: 'Writing settings…', run: () => openSettings('writing') }, null);
+  }
   if (l) {
     const internal = l.kind === 'wiki' || (l.url && !isExternalUrl(l.url));
     linked = l.kind === 'wiki' && l.target ? state.index.resolve(l.target, cur) : null;
@@ -3144,7 +3165,10 @@ function initSettings() {
     if (k) {
       setPref(k, val);
       if (k === 'theme') localStorage.removeItem('sak.theme');
+      if (k === 'formatBar' || k === 'statusBar') syncBars();
     }
+    const wk = el.dataset.writing;
+    if (wk) setWriting(wk, wk === 'ignore' ? [...new Set(el.value.split(/[,\n]/).map((x) => x.trim().toLowerCase()).filter(Boolean))] : val);
     if (v) {
       let value = val;
       if (typeof value === 'string') value = value.trim().replace(/^\/+|\/+$/g, '') || el.defaultValue;
@@ -3155,7 +3179,16 @@ function initSettings() {
     }
     syncSettingsLabels();
   });
-  d.addEventListener('input', (e) => { if (e.target.type === 'range') { setPref(e.target.dataset.pref, Number(e.target.value)); syncSettingsLabels(); } });
+  d.addEventListener('input', (e) => { if (e.target.type === 'range' && e.target.dataset.pref) { setPref(e.target.dataset.pref, Number(e.target.value)); syncSettingsLabels(); } if (e.target.id === 'set-wr-age') $('#set-wr-age-v').textContent = e.target.value; });
+  $('#set-wr-rules').replaceChildren(...WRITING_RULES.map((r) => h('label', { class: 'check', title: r.help }, h('input', { type: 'checkbox', dataset: { writing: r.id } }), ' ' + r.label, h('span', { class: 'muted' }, ' · ' + r.help))));
+  for (const b of d.querySelectorAll('.set-tabs [data-tab]')) b.onclick = () => settingsTab(b.dataset.tab);
+  d.querySelector('.set-tabs').addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const tabs = [...d.querySelectorAll('.set-tabs [data-tab]')];
+    const i = tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true');
+    const n = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+    settingsTab(n.dataset.tab); n.focus();
+  });
   const bm = $('#set-clipper');
   bm.addEventListener('click', (e) => { e.preventDefault(); toast('Drag the button to your favourites bar, then click it on any web page'); });
   $('#set-clipper-copy').onclick = async () => { try { await navigator.clipboard.writeText(bm.getAttribute('href')); toast('Copied. In Edge: Favourites › Add this page to favourites, then edit it and paste into the URL box.'); } catch { toast('Couldn’t copy', { bad: true }); } };
@@ -3166,10 +3199,21 @@ function openSettings(section) {
   const d = $('#settings-dialog');
   for (const el of d.querySelectorAll('[data-pref]')) { const v = prefs[el.dataset.pref]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v; }
   for (const el of d.querySelectorAll('[data-vault]')) { const v = state.settings[el.dataset.vault]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? ''; }
+  for (const el of d.querySelectorAll('[data-writing]')) { const v = prefs.writing[el.dataset.writing]; if (el.type === 'checkbox') el.checked = !!v; else el.value = Array.isArray(v) ? v.join(', ') : v; }
+  $('#set-wr-age-v').textContent = prefs.writing.age;
   $('#set-folder-name').textContent = state.vault?.name || 'this folder';
   syncSettingsLabels();
+  settingsTab(section || localStorage.getItem('sak.settingsTab') || 'general');
   d.showModal();
-  if (section) { const sec = d.querySelector(`[data-section="${section}"]`); sec?.scrollIntoView({ block: 'start' }); sec?.classList.add('flash'); }
+  d.querySelector('.set-tabs [aria-selected="true"]')?.focus({ focusVisible: false });
+}
+/** Show one settings tab (General, Writing, Clipping, Folder). */
+function settingsTab(tab) {
+  const d = $('#settings-dialog');
+  if (!d.querySelector(`section[data-tab="${tab}"]`)) tab = 'general';
+  for (const b of d.querySelectorAll('.set-tabs [data-tab]')) { const on = b.dataset.tab === tab; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; }
+  for (const sec of d.querySelectorAll('section[data-tab]')) sec.hidden = sec.dataset.tab !== tab;
+  localStorage.setItem('sak.settingsTab', tab);
 }
 function syncSettingsLabels() {
   $('#set-font-v').textContent = prefs.fontSize + ' px';
@@ -3359,4 +3403,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

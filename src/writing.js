@@ -1,0 +1,135 @@
+// Writing helper: plain-language suggestions from retext plugins, run locally.
+//
+//   syntax-urls   treats URLs and file paths as single words (no false hits on them)
+//   assuming      "just", "simply", "obviously"… words that assume the reader knows
+//   simplify      wordy phrases with simpler alternatives ("in order to" → "to")
+//   passive       passive voice ("was approved by")
+//   readability   sentences that are hard to read for the target age
+//   intensify     weak or hedging words ("very", "quite", "maybe")
+import { unified } from 'unified';
+import retextEnglish from 'retext-english';
+import retextSyntaxUrls from 'retext-syntax-urls';
+import retextAssuming from 'retext-assuming';
+import retextSimplify from 'retext-simplify';
+import retextPassive from 'retext-passive';
+import retextReadability from 'retext-readability';
+import retextIntensify from 'retext-intensify';
+import { VFile } from 'vfile';
+
+export const RULES = [
+  { id: 'assuming', label: 'Assumptions', help: '“just”, “simply”, “obviously”: words that assume the reader already knows' },
+  { id: 'simplify', label: 'Simpler words', help: 'Wordy phrases with a plainer alternative' },
+  { id: 'passive', label: 'Passive voice', help: '“was approved by”: say who does what' },
+  { id: 'readability', label: 'Hard sentences', help: 'Sentences that are hard to read for the reading age below' },
+  { id: 'intensify', label: 'Weak words', help: '“very”, “quite”, “maybe”: words that weaken or hedge' },
+];
+export const WRITING_DEFAULTS = { enabled: true, assuming: true, simplify: true, passive: true, readability: true, intensify: true, age: 16, ignore: ['must', 'may', 'should'] };
+// must / may / should carry meaning in policy notes, so they're ignored by default.
+
+let cache = { key: '', proc: null };
+function processor(opts) {
+  const key = JSON.stringify([RULES.map((r) => !!opts[r.id]), opts.age, opts.ignore]);
+  if (cache.key === key) return cache.proc;
+  const ignore = (opts.ignore || []).map((w) => String(w).toLowerCase());
+  let p = unified().use(retextEnglish).use(retextSyntaxUrls);
+  if (opts.assuming) p = p.use(retextAssuming, { ignore });
+  if (opts.simplify) p = p.use(retextSimplify, { ignore });
+  if (opts.passive) p = p.use(retextPassive, { ignore });
+  if (opts.readability) p = p.use(retextReadability, { age: Number(opts.age) || 16, minWords: 6 });
+  if (opts.intensify) p = p.use(retextIntensify, { ignore });
+  cache = { key, proc: p };
+  return p;
+}
+
+const LABEL = Object.fromEntries(RULES.map((r) => [r.id, r.label]));
+/** Short, plain message for a retext message. */
+function tidyMessage(m, word) {
+  const q = `“${word}”`;
+  switch (m.source) {
+    case 'retext-readability': return 'Hard to read: try shorter sentences or simpler words';
+    case 'retext-passive': return `${q} is passive: say who does it`;
+    case 'retext-assuming': return `${q} assumes the reader already knows: leave it out`;
+    case 'retext-simplify': return (m.expected || []).length ? `${q} has a plainer word` : `${q} adds little: leave it out`;
+    case 'retext-intensify': {
+      const kind = /^(weasel|hedge|filler)/.exec(String(m.reason))?.[1];
+      return `${q} ${kind === 'hedge' ? 'hedges' : kind === 'filler' ? 'is filler' : 'is vague'}: leave it out or be specific`;
+    }
+    default: return String(m.reason || '').replace(/`/g, '');
+  }
+}
+
+/**
+ * Check a piece of plain text. Returns [{from, to, message, rule, expected}] with
+ * offsets into `text`.
+ */
+export function checkText(text, opts = WRITING_DEFAULTS) {
+  if (!opts.enabled || !text || !text.trim()) return [];
+  const proc = processor(opts);
+  const file = new VFile({ value: text });
+  try { proc.runSync(proc.parse(text), file); } catch { return []; }
+  const ignore = new Set((opts.ignore || []).map((w) => String(w).toLowerCase()));
+  const out = [];
+  for (const m of file.messages) {
+    const from = m.place?.start?.offset ?? m.position?.start?.offset;
+    const to = m.place?.end?.offset ?? m.position?.end?.offset;
+    if (from == null || to == null || to <= from) continue;
+    if (ignore.has(text.slice(from, to).toLowerCase())) continue;
+    const rule = String(m.source || '').replace(/^retext-/, '');
+    const hit = { from, to, rule, label: LABEL[rule] || rule, message: tidyMessage(m, text.slice(from, to)), expected: (m.expected || []).filter(Boolean) };
+    // one hint per range: the first rule wins, a later one adds its suggestions
+    const same = out.find((x) => x.from === from && x.to === to);
+    if (same) { for (const e of hit.expected) if (!same.expected.includes(e)) same.expected.push(e); continue; }
+    out.push(hit);
+  }
+  return out.sort((x, y) => x.from - y.from);
+}
+
+/**
+ * Plain-text blocks of a Markdown note for checking, with their offsets.
+ * Skips front matter, code, tables, and masks links, URLs and inline code with spaces.
+ */
+export function markdownBlocks(md) {
+  const out = [];
+  const lines = md.split('\n');
+  let off = 0, i = 0;
+  const lineStart = [];
+  for (const l of lines) { lineStart.push(off); off += l.length + 1; }
+  if (lines[0] === '---') { i = 1; while (i < lines.length && lines[i] !== '---') i++; i++; }
+  let fence = false, cur = null;
+  const flush = () => { if (cur) { out.push(cur); cur = null; } };
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; flush(); continue; }
+    if (fence || !l.trim() || /^\s*\|/.test(l) || /^\s*\^[\w-]+\s*$/.test(l)) { flush(); continue; }
+    const masked = l
+      .replace(/`[^`]*`/g, (s) => ' '.repeat(s.length))
+      .replace(/!?\[\[[^\]]*\]\]/g, (s) => ' '.repeat(s.length))
+      .replace(/!?\[[^\]]*\]\([^)]*\)/g, (s) => ' '.repeat(s.length))
+      .replace(/\{\{[^}]*\}\}/g, (s) => ' '.repeat(s.length))
+      .replace(/https?:\/\/\S+/g, (s) => ' '.repeat(s.length))
+      .replace(/(^|[\s(,;])#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*/gu, (s) => s.replace(/\S/g, ' '))
+      .replace(/^(\s*)(#{1,6} |[-*+] (\[[ xX]\] )?|\d+[.)] |> ?)/, (s) => ' '.repeat(s.length))
+      .replace(/[*_~=#[\]]/g, ' ');
+    // a heading or list item is its own block
+    const own = /^\s*(#{1,6} |[-*+] |\d+[.)] )/.test(l);
+    if (own) flush();
+    if (!cur) cur = { start: lineStart[i], text: masked };
+    else cur.text += '\n' + masked;
+    if (own) flush();
+  }
+  flush();
+  return out;
+}
+
+/** checkText with a per-text cache (paragraphs that haven't changed aren't checked again). */
+export function cachedChecker(getOpts) {
+  let key = '', cache = new Map();
+  return (text) => {
+    const opts = getOpts();
+    const k = JSON.stringify(opts);
+    if (k !== key) { key = k; cache = new Map(); }
+    let r = cache.get(text);
+    if (!r) { r = checkText(text, opts); if (cache.size > 3000) cache.clear(); cache.set(text, r); }
+    return r;
+  };
+}

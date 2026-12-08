@@ -260,6 +260,7 @@
           <div><kbd>#</kbd></div><div>Add a tag (autocompletes)</div>
           <div>Paste</div><div>Rich text and web pages become Markdown; images are saved to <code>attachments/</code>. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> pastes plain text.</div>
           <div>Clip</div><div>Get the <b>Clip to SAK</b> button from Settings and drag it to Edge’s favourites bar. Click it on any web page to copy the page (or your selection) as clean Markdown: menus, ads, styling and web images are stripped; headings, lists, links and tables stay. Paste into a new note and the title, source and date fill in.</div>
+          <div>Dotted underlines</div><div>The writing helper suggests plainer writing: words that assume the reader knows (“just”), wordy phrases (“in order to”), passive voice, hard sentences and vague words. Hover for why; right-click to change it, ignore the word, or turn the check off. Settings › Writing tunes it.</div>
           <div>Folder notes</div><div>A note named like its folder (<code>Payments/Payments.md</code>) opens when you click the folder, and isn't listed separately. Right-click a folder to add or remove one.</div>
         </div>
       </section>
@@ -326,33 +327,50 @@
 
 <dialog id="settings-dialog" class="modal settings">
   <form method="dialog">
-    <h2>Settings</h2>
-    <section>
-      <h3>On this computer</h3>
+    <nav class="set-tabs" role="tablist" aria-label="Settings">
+      <button type="button" role="tab" data-tab="general" aria-selected="true"><svg viewBox="0 0 24 24" class="ic-tabler"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>General</span></button>
+      <button type="button" role="tab" data-tab="writing"><svg viewBox="0 0 24 24" class="ic-tabler"><path d="M4 20h4L18.5 9.5a2.83 2.83 0 0 0-4-4L4 16v4"/><path d="M13.5 6.5l4 4"/><path d="M16 19h5"/></svg><span>Writing</span></button>
+      <button type="button" role="tab" data-tab="clipper"><svg viewBox="0 0 24 24" class="ic-tabler"><circle cx="6" cy="7" r="3"/><circle cx="6" cy="17" r="3"/><path d="M8.6 8.6L19 19"/><path d="M8.6 15.4L19 5"/></svg><span>Clipping</span></button>
+      <button type="button" role="tab" data-tab="folder"><svg viewBox="0 0 24 24" class="ic-tabler"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg><span>Folder</span></button>
+    </nav>
+    <div class="set-body">
+    <section data-tab="general" role="tabpanel">
+      <h2>General <span class="muted set-scope">on this computer</span></h2>
       <div class="set-grid">
         <label for="set-theme">Theme</label><select id="set-theme" data-pref="theme"><option value="system">Match Windows</option><option value="light">Light</option><option value="dark">Dark</option></select>
         <label for="set-font">Text size</label><span class="row"><input type="range" id="set-font" data-pref="fontSize" min="13" max="21" step="1"><span id="set-font-v" class="muted"></span></span>
         <label for="set-width">Line width</label><select id="set-width" data-pref="lineWidth"><option value="narrow">Narrow</option><option value="normal">Normal</option><option value="wide">Wide</option><option value="full">Full window</option></select>
-        <label for="set-spell">Spell check</label><label class="check"><input type="checkbox" id="set-spell" data-pref="spellcheck"> Underline misspelled words</label>
         <label for="set-colw">Column width</label><span class="row"><input type="range" id="set-colw" data-pref="columnWidth" min="360" max="900" step="20"><span id="set-colw-v" class="muted"></span></span>
         <label for="set-hover">Link previews</label><label class="check"><input type="checkbox" id="set-hover" data-pref="hoverPreviews"> Show a preview when hovering a link</label>
+        <label>Bars</label><span class="set-col"><label class="check"><input type="checkbox" data-pref="formatBar"> Formatting bar</label><label class="check"><input type="checkbox" data-pref="statusBar"> Status bar</label></span>
       </div>
     </section>
-    <section data-section="clipper">
-      <h3>Clip web pages</h3>
+    <section data-tab="writing" role="tabpanel" hidden>
+      <h2>Writing <span class="muted set-scope">on this computer</span></h2>
+      <div class="set-grid">
+        <label for="set-spell">Spell check</label><label class="check"><input type="checkbox" id="set-spell" data-pref="spellcheck"> Underline misspelled words</label>
+        <label for="set-wr-on">Writing helper</label><span><label class="check"><input type="checkbox" id="set-wr-on" data-writing="enabled"> Suggest plainer writing</label><span class="muted set-help">Dotted underlines mark wordy or unclear writing. Hover one to see why, or right-click it for a fix. Checked on this computer; nothing is sent anywhere. Web addresses, links and code are skipped.</span></span>
+        <label>Look for</label><span class="set-col set-rules" id="set-wr-rules"></span>
+        <label for="set-wr-age">Reading age</label><span class="row"><input type="range" id="set-wr-age" data-writing="age" min="10" max="22" step="1"><span id="set-wr-age-v" class="muted"></span></span>
+        <label for="set-wr-ignore">Never flag</label><span><textarea id="set-wr-ignore" data-writing="ignore" rows="2" spellcheck="false" placeholder="words or phrases, separated by commas"></textarea><span class="muted set-help">Words that matter in your notes, like “must”. Right-click an underline › Ignore adds to this list.</span></span>
+      </div>
+    </section>
+    <section data-tab="clipper" role="tabpanel" hidden>
+      <h2>Clip web pages</h2>
       <div class="clipper-row">
         <a class="btn primary bookmarklet" id="set-clipper" href="__CLIPPER__" draggable="true" title="Drag me to your favourites bar">✂ Clip to SAK</a>
         <span class="muted set-help">Drag this button to your favourites bar (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>B</kbd> shows the bar). On any web page, click it: the page, or just the text you selected, is copied as clean Markdown with its menus, ads and styling stripped. Then make a new note (<kbd>Ctrl</kbd> <kbd>N</kbd>) and paste. The title, source link and date fill in by themselves. Nothing is sent anywhere. <button type="button" class="linkish" id="set-clipper-copy">Can’t drag? Copy it instead</button></span>
       </div>
     </section>
-    <section>
-      <h3>For “<span id="set-folder-name"></span>” <span class="muted">(shared with anyone using this folder)</span></h3>
+    <section data-tab="folder" role="tabpanel" hidden>
+      <h2>“<span id="set-folder-name"></span>” <span class="muted set-scope">shared with anyone using this folder</span></h2>
       <div class="set-grid">
         <label for="set-autolink">Mentions</label><label class="check"><input type="checkbox" id="set-autolink" data-vault="autolinkOnSave"> Write mention links into the files when saving</label>
         <label>Attachments</label><span class="row"><button type="button" class="btn small" id="set-orphans">Clean up unused attachments…</button><span class="muted set-help">Finds images and files in <code>attachments</code> folders that no note uses any more.</span></span>
         <label for="set-rates">Payment rates</label><span class="row"><input id="set-rates" data-vault="ratesFolder" value="Rates" spellcheck="false" title="Folder for rates notes"><button type="button" class="btn small" id="set-rates-go">Update rates…</button></span>
       </div>
     </section>
+    </div>
     <div class="actions"><button class="btn primary">Done</button></div>
   </form>
 </dialog>

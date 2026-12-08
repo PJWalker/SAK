@@ -441,10 +441,12 @@ await step('column view: links open to the right, click a column to edit it', as
 await step('settings dialog changes this computer and this folder', async () => {
   await page.keyboard.press('Control+,');
   await until(() => document.querySelector('#settings-dialog').open);
+  await page.click('.set-tabs [data-tab="general"]');
   await page.screenshot({ path: shots + '/e18-settings.png' });
   await page.fill('#set-font', '19');
   await page.locator('#set-font').dispatchEvent('change');
   if ((await ev(() => getComputedStyle(document.querySelector('.ProseMirror')).fontSize)) !== '19px') throw new Error('font size');
+  await page.click('.set-tabs [data-tab="folder"]');
   await page.click('#set-autolink');
   await page.waitForTimeout(300);
   const s = JSON.parse(await ev(async () => (await (await __sak.vault.readMeta('settings.json')).text())));
@@ -610,7 +612,7 @@ await step('attachments folders are hidden; unused ones can be cleaned up with u
   if (await ev(() => !!document.querySelector('#tree .tree-item.dir[data-path="Pics/attachments"]'))) throw new Error('attachments folder shown');
   const orphans = await ev(() => __sakTest.orphanAttachments().map((o) => o.path));
   if (orphans.join() !== 'Pics/attachments/unused.png') throw new Error('orphans: ' + orphans);
-  await page.keyboard.press('Control+,');
+  await ev(() => __sakTest.openSettings('folder'));
   await page.click('#set-orphans');
   await until(() => /Unused attachments \(1/.test(document.querySelector('#list-title').textContent));
   await page.screenshot({ path: shots + '/e23-orphans.png' });
@@ -723,6 +725,56 @@ await step('columns: resizable, no jump when switching, pop-out icon; bars can b
     await page.keyboard.press('Control+/'); await page.keyboard.type('hide the ' + cmd); await page.keyboard.press('Enter');
     await until((sel) => !document.querySelector(sel).hidden, sel);
   }
+});
+
+await step('settings tabs; writing helper underlines, explains and fixes', async () => {
+  // tabs along the top, one panel at a time, arrow keys move between them
+  await page.keyboard.press('Control+,');
+  await until(() => document.querySelector('#settings-dialog').open);
+  await page.click('.set-tabs [data-tab="general"]');
+  const shown = () => ev(() => [...document.querySelectorAll('#settings-dialog section[data-tab]')].filter((s) => !s.hidden).map((s) => s.dataset.tab).join());
+  if ((await shown()) !== 'general') throw new Error('panels: ' + (await shown()));
+  await page.keyboard.press('ArrowRight');
+  if ((await shown()) !== 'writing') throw new Error('arrow: ' + (await shown()));
+  if ((await ev(() => document.querySelectorAll('#set-wr-rules input').length)) !== 5) throw new Error('rules');
+  if (await ev(() => !document.querySelector('#set-wr-on').checked)) throw new Error('on by default');
+  if ((await page.inputValue('#set-wr-ignore')) !== 'must, may, should') throw new Error('ignore list');
+  await page.screenshot({ path: shots + '/e29-settings-writing.png' });
+  await page.keyboard.press('Escape');
+  // underlines in WYSIWYG
+  await write('Writing.md', '# Writing\n\nYou just need to utilise the form in order to claim. The claim was paid by the team. You must call us. See https://example.com/just/simply for more.\n\nTry `simply code` and [a link that is very obvious](https://example.com).\n');
+  await open('Writing.md');
+  await ev(() => __sakTest.setMode('rich'));
+  await until(() => document.querySelectorAll('.rich .write-hint').length >= 4);
+  const words = await ev(() => [...document.querySelectorAll('.rich .write-hint')].map((e) => e.textContent));
+  for (const w of ['just', 'utilise', 'in order to', 'paid']) if (!words.includes(w)) throw new Error('missing ' + w + ': ' + words);
+  for (const w of ['must', 'simply', 'very', 'obvious']) if (words.some((x) => x.includes(w))) throw new Error('false hit ' + w + ': ' + words);
+  const tip = await ev(() => [...document.querySelectorAll('.rich .write-hint')].find((e) => e.textContent === 'utilise').title);
+  if (!/plainer word → use/.test(tip)) throw new Error('tooltip: ' + tip);
+  await page.screenshot({ path: shots + '/e30-writing-rich.png' });
+  // right-click › change to the suggestion
+  await page.locator('.rich .write-hint', { hasText: 'utilise' }).click({ button: 'right' });
+  await menuClick('Change to “use”');
+  await until(() => /need to use the form/.test(__sakTest.docText()));
+  // ignore a word from now on
+  await page.locator('.rich .write-hint', { hasText: /^just$/ }).click({ button: 'right' });
+  await menuClick('Ignore “just” from now on');
+  await until(() => ![...document.querySelectorAll('.rich .write-hint')].some((e) => e.textContent === 'just'));
+  if (!(await ev(() => __sakTest.prefs.writing.ignore.includes('just')))) throw new Error('ignore not saved');
+  // code mode too
+  await ev(() => __sakTest.setMode('code'));
+  await until(() => [...document.querySelectorAll('.cm-content .write-hint')].some((e) => e.textContent === 'in order to'));
+  const cmWords = await ev(() => [...document.querySelectorAll('.cm-content .write-hint')].map((e) => e.textContent));
+  if (cmWords.some((x) => /just|simply|very|must|example/.test(x))) throw new Error('code mode false hits: ' + cmWords);
+  // turning a rule off in settings clears its underlines
+  await ev(() => __sakTest.setWriting('passive', false));
+  await until(() => ![...document.querySelectorAll('.cm-content .write-hint')].some((e) => e.textContent === 'paid'));
+  await ev(() => __sakTest.setWriting('enabled', false));
+  await until(() => !document.querySelector('.cm-content .write-hint'));
+  await ev(() => { __sakTest.setWriting('enabled', true); __sakTest.setWriting('passive', true); __sakTest.setWriting('ignore', ['must', 'may', 'should']); });
+  await ev(() => __sakTest.setMode('rich'));
+  // text-wrap: pretty on paragraphs
+  if ((await ev(() => getComputedStyle(document.querySelector('.rich p')).textWrap)) !== 'pretty') throw new Error('text-wrap');
 });
 
 await step('no unexpected network requests or errors', async () => { if (errors.length) throw new Error(errors.join(' | ')); });

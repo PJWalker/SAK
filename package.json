@@ -50,9 +50,17 @@
     "minisearch": "^7.2.0",
     "node-diff3": "^4.0.0",
     "playwright-core": "^1.65.2",
+    "retext-assuming": "^2.0.1",
+    "retext-english": "^5.0.0",
+    "retext-intensify": "^7.0.0",
+    "retext-passive": "^5.0.0",
+    "retext-readability": "^8.0.0",
+    "retext-simplify": "^8.0.0",
+    "retext-syntax-urls": "^4.0.0",
     "stemmer": "^2.0.1",
     "turndown": "^7.2.5",
-    "turndown-plugin-gfm": "^1.0.2"
+    "turndown-plugin-gfm": "^1.0.2",
+    "unified": "^11.0.5"
   },
   "type": "module"
 }

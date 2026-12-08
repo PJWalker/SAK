@@ -334,6 +334,57 @@ const SakFind = Extension.create({
   },
 });
 
+// ---------------------------------------------------------------- writing suggestions (retext, see writing.js)
+// Checked a moment after typing stops, one paragraph at a time; results are
+// cached by text so only changed paragraphs are checked again.
+export const writingKey = new PluginKey('sakWriting');
+function blockText(node) {
+  // code, links and atoms are masked with spaces so offsets stay 1:1 with positions
+  let s = '';
+  node.forEach((child) => {
+    if (child.isText) s += child.marks.some((m) => m.type.name === 'code' || m.type.name === 'link') ? ' '.repeat(child.text.length) : child.text;
+    else s += ' '.repeat(child.nodeSize);
+  });
+  return s.replace(/(^|[\s(,;])#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*/gu, (m) => m.replace(/\S/g, ' ')).replace(/\{\{[^}]*\}\}/g, (m) => ' '.repeat(m.length));
+}
+function buildWriting(doc, getCtx) {
+  const { opts, check } = getCtx();
+  if (!opts?.enabled || !check) return DecorationSet.empty;
+  const decos = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === 'codeBlock' || node.type.name === 'table') return false;
+    if (!node.isTextblock) return true;
+    const text = blockText(node);
+    for (const h of check(text)) decos.push(Decoration.inline(pos + 1 + h.from, pos + 1 + h.to, { class: 'write-hint write-' + h.rule, title: h.label + ': ' + h.message + (h.expected.length ? ' → ' + h.expected.slice(0, 3).join(', ') : '') }, { hint: h }));
+    return false;
+  });
+  return DecorationSet.create(doc, decos);
+}
+const SakWriting = Extension.create({
+  name: 'sakWriting',
+  addOptions: () => ({ getCtx: () => ({}) }),
+  addProseMirrorPlugins() {
+    const getCtx = this.options.getCtx;
+    let timer = null;
+    return [new Plugin({
+      key: writingKey,
+      view: (view) => ({
+        update(v, prev) {
+          if (v.state.doc === prev.doc) return;
+          clearTimeout(timer);
+          timer = setTimeout(() => { if (!v.isDestroyed) v.dispatch(v.state.tr.setMeta(writingKey, 'run')); }, 600);
+        },
+        destroy() { clearTimeout(timer); },
+      }),
+      state: {
+        init: () => DecorationSet.empty,
+        apply: (tr, old) => (tr.getMeta(writingKey) ? buildWriting(tr.doc, getCtx) : tr.docChanged ? old.map(tr.mapping, tr.doc) : old),
+      },
+      props: { decorations: (state) => writingKey.getState(state) },
+    })];
+  },
+});
+
 // ---------------------------------------------------------------- collapsible headings
 // A chevron beside each top-level heading folds everything under it, up to the
 // next heading of the same or a higher level. Folding is view-only: the Markdown
@@ -546,6 +597,7 @@ export function createRichEditor(parent, ctx) {
       TableKit.configure({ table: { resizable: false } }),
       WikiLink.configure({ resolve: (t) => ctx.getIndex().resolve(t, ctx.getPath()), loadAsset: (src) => ctx.loadAsset(src), onOpen: (l, o) => ctx.onOpenLink(l, o), renderEmbed: (t, h) => ctx.renderEmbed?.(t, h) }),
       SakFind,
+      SakWriting.configure({ getCtx: () => ({ opts: ctx.getWriting?.(), check: ctx.checkWriting }) }),
       SakFold,
       SakCalc,
       DataRef.configure({ resolveValue: (ref) => ctx.resolveValue?.(ref), onOpen: (ref) => ctx.onOpenValue?.(ref) }),
@@ -607,7 +659,7 @@ export function createRichEditor(parent, ctx) {
             else view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
           }
           const m = e.target.closest?.('.rich-mention');
-          ctx.onContextMenu?.(e, { pos, link: api.linkAtCursor(), mention: m ? { path: m.dataset.path, from: null } : null });
+          ctx.onContextMenu?.(e, { pos, link: api.linkAtCursor(), mention: m ? { path: m.dataset.path, from: null } : null, writing: api.writingAt(pos) });
           e.preventDefault();
           return true;
         },
@@ -673,6 +725,7 @@ export function createRichEditor(parent, ctx) {
       editor.commands.setContent(md || '', { contentType: 'markdown', emitUpdate: false });
       editor.commands.setTextSelection(1);
       suppress = false;
+      editor.view.dispatch(editor.state.tr.setMeta(writingKey, 'run'));
     },
     getMarkdown: serialize,
     /** Insert markdown at the cursor (or a position). */
@@ -785,6 +838,14 @@ export function createRichEditor(parent, ctx) {
     foldedCount: () => foldKey.getState(editor.state).size,
     undo: () => editor.chain().focus().undo().run(),
     redo: () => editor.chain().focus().redo().run(),
+    /** Check the writing again now (after settings change or a note loads). */
+    recheckWriting: () => editor.view.dispatch(editor.state.tr.setMeta(writingKey, 'run')),
+    /** The writing hint at a position, with a replace(text) helper. */
+    writingAt(pos) {
+      const d = writingKey.getState(editor.state).find(pos, pos).filter((x) => x.from <= pos && pos <= x.to).sort((a, b) => (a.to - a.from) - (b.to - b.from))[0];
+      if (!d) return null;
+      return { ...d.spec.hint, word: editor.state.doc.textBetween(d.from, d.to), replace: (t) => { const sp = !t && editor.state.doc.textBetween(d.to, Math.min(d.to + 1, editor.state.doc.content.size)) === ' '; editor.view.dispatch(t ? editor.state.tr.insertText(t, d.from, d.to) : editor.state.tr.delete(d.from, d.to + (sp ? 1 : 0))); } };
+    },
     findSet(re) { editor.view.dispatch(editor.state.tr.setMeta(findKey, re)); return findKey.getState(editor.state).matches.length; },
     findInfo() { const { matches } = findKey.getState(editor.state); const { from, to } = editor.state.selection; return { count: matches.length, index: matches.findIndex((m) => m.from === from && m.to === to) }; },
     findGo(dir = 1) {

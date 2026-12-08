@@ -12,6 +12,35 @@ import { tags as t } from '@lezer/highlight';
 import { findAll } from './findreplace.js';
 import { calcMarkdown } from './calc.js';
 import { WidgetType } from '@codemirror/view';
+import { markdownBlocks } from './writing.js';
+
+/** Writing suggestions (retext): checked a moment after typing stops. */
+const writingRun = StateEffect.define();
+function writingPlugin(getCtx) {
+  return ViewPlugin.fromClass(class {
+    constructor(v) { this.view = v; this.hints = []; this.decorations = Decoration.none; this.timer = setTimeout(() => this.run(), 50); }
+    update(u) {
+      if (u.transactions.some((t) => t.effects.some((e) => e.is(writingRun)))) { this.build(u.view); return; }
+      if (u.docChanged) {
+        this.decorations = this.decorations.map(u.changes);
+        clearTimeout(this.timer);
+        this.timer = setTimeout(() => this.run(), 600);
+      }
+    }
+    run() { this.view.dispatch({ effects: writingRun.of(null) }); }
+    build(view) {
+      const { opts, check } = getCtx();
+      this.hints = [];
+      if (!opts?.enabled || !check) { this.decorations = Decoration.none; return; }
+      const doc = view.state.doc.toString();
+      for (const b of markdownBlocks(doc)) for (const h of check(b.text)) this.hints.push({ ...h, from: b.start + h.from, to: b.start + h.to });
+      this.hints.sort((a, b) => a.from - b.from || a.to - b.to);
+      this.decorations = Decoration.set(this.hints.map((h) => Decoration.mark({ class: 'write-hint write-' + h.rule, attributes: { title: h.label + ': ' + h.message + (h.expected.length ? ' → ' + h.expected.slice(0, 3).join(', ') : '') }, hint: h }).range(h.from, h.to)), true);
+    }
+    destroy() { clearTimeout(this.timer); }
+  }, { decorations: (v) => v.decorations });
+}
+
 
 class CalcResult extends WidgetType {
   constructor(text, cls, title) { super(); this.text = text; this.cls = cls; this.title = title; }
@@ -235,6 +264,7 @@ export function createEditor(parent, ctx) {
     return true;
   };
 
+  const writing = writingPlugin(() => ({ opts: ctx.getWriting?.(), check: ctx.checkWriting }));
   const mentions = mentionPlugin(() => ({ index: ctx.getIndex(), path: ctx.getPath() }));
   const openLink = (l, opts) => ctx.onOpenLink(l, opts);
 
@@ -246,7 +276,7 @@ export function createEditor(parent, ctx) {
         foldGutter({ markerDOM: (open) => { const s = document.createElement('span'); s.className = 'cm-fold-marker' + (open ? '' : ' folded'); s.title = open ? 'Fold this section' : 'Show this section'; s.innerHTML = '<svg viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg>'; return s; } }),
         syntaxHighlighting(hl),
         autocompletion({ override: [completions], icons: false, activateOnTyping: true }),
-        mkPlugin(wikiDeco), mkPlugin(tagDeco), mentions, frontmatterPlugin, findField, curFindDeco, calcPlugin,
+        mkPlugin(wikiDeco), mkPlugin(tagDeco), mentions, frontmatterPlugin, findField, curFindDeco, calcPlugin, writing,
         wrapComp.of(EditorView.lineWrapping),
         readOnly.of(EditorState.readOnly.of(false)),
         placeholder('Start writing…  [[ links a note · # adds a tag · paste web pages to convert them'),
@@ -296,7 +326,7 @@ export function createEditor(parent, ctx) {
             const sel = v.state.selection.main;
             if (sel.empty || pos < sel.from || pos > sel.to) v.dispatch({ selection: { anchor: pos } });
             const m = e.target.closest?.('.cm-mention');
-            ctx.onContextMenu?.(e, { pos, link: linkAt(v.state, pos), mention: m ? { path: m.dataset.path } : null });
+            ctx.onContextMenu?.(e, { pos, link: linkAt(v.state, pos), mention: m ? { path: m.dataset.path } : null, writing: writingAt(v, pos) });
             return true;
           },
           paste(e, v) { return ctx.onPaste(e, v); },
@@ -310,6 +340,13 @@ export function createEditor(parent, ctx) {
         }),
       ];
   const view = new EditorView({ parent, state: EditorState.create({ doc: '', extensions }) });
+  function writingAt(v, pos) {
+    let hit = null;
+    v.plugin(writing)?.decorations.between(pos, pos, (from, to, d) => { if (from <= pos && pos <= to && (!hit || to - from < hit.to - hit.from)) hit = { from, to, d }; });
+    if (!hit) return null;
+    const { from, to } = hit;
+    return { ...hit.d.spec.hint, word: v.state.sliceDoc(from, to), replace: (t) => v.dispatch({ changes: { from, to: to + (!t && v.state.sliceDoc(to, to + 1) === ' ' ? 1 : 0), insert: t } }) };
+  }
 
   return {
     view,
@@ -318,6 +355,7 @@ export function createEditor(parent, ctx) {
       if (ro) view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(true)) });
     },
     getDoc: () => view.state.doc.toString(),
+    recheckWriting: () => view.dispatch({ effects: writingRun.of(null) }),
     insert(text, pos) {
       const at = pos ?? view.state.selection.main.from;
       const to = pos ?? view.state.selection.main.to;
