@@ -1177,8 +1177,6 @@ function onEditorChange(text) {
   if (!cur) return;
   cur.text = text;
   cur.dirty = true;
-  $('#save-state').textContent = 'Editing';
-  $('#save-state').classList.add('dirty');
   state.index.set(cur.path, text);
   embedCache = null;
   if (cur.path === state.settings.vocabulary) debouncedVocab();
@@ -1200,9 +1198,11 @@ async function saveNow() {
       let text = cur.text;
       if (state.settings.autolinkOnSave) text = autoLinkText(cur.path, text);
       cur.dirty = false;
-      await writeWithMerge(cur, text);
+      // no indicator while saving goes normally; "Saving…" only if the write is slow
+      const slow = setTimeout(() => { if (state.current === cur) { $('#save-state').textContent = 'Saving…'; $('#save-state').classList.add('dirty'); } }, 1500);
+      try { await writeWithMerge(cur, text); } finally { clearTimeout(slow); }
       recordHistorySoon(cur);
-      if (state.current === cur && !cur.dirty) { $('#save-state').textContent = 'Saved'; $('#save-state').classList.remove('dirty'); }
+      if (state.current === cur && !cur.dirty) { $('#save-state').textContent = ''; $('#save-state').classList.remove('dirty'); }
     } catch (e) {
       // the vault already retried for several seconds; keep the text and try again on the next save
       cur.dirty = true;
