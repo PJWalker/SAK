@@ -4,6 +4,8 @@
 
 const IGNORE = new Set(['.git', '.sak', '.trash', '.obsidian', 'node_modules', '.DS_Store']);
 export const META_DIR = '.sak';
+export const TRASH_DIR = '.sak/trash';
+const LEGACY_TRASH = '.trash';
 
 // ---- IndexedDB helpers (persist the folder handle between sessions) ----
 function idb() {
@@ -201,12 +203,78 @@ export class Vault {
     });
   }
 
-  /** Move to .trash/ (recoverable) rather than deleting. */
+  /**
+   * Move to the Trash (.sak/trash/<stamp>/<path>) rather than deleting. A small
+   * <stamp>.json beside it records where it came from, when and who.
+   */
   async trash(path) {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-') + '-' + this.userId;
-    const to = `.trash/${stamp}/${path}`;
+    let isDir = false;
+    try { await this.fileHandle(path); } catch { isDir = true; }
+    const t = Date.now();
+    const stamp = new Date(t).toISOString().replace(/[:.]/g, '-') + '-' + this.userId + '-' + Math.random().toString(36).slice(2, 6);
+    const to = `${TRASH_DIR}/${stamp}/${path}`;
     await this.move(path, to);
+    await this.write(`${TRASH_DIR}/${stamp}.json`, JSON.stringify({ path, kind: isDir ? 'dir' : 'file', t, user: this.userId })).catch(() => {});
     return to;
+  }
+  /**
+   * Everything in the Trash, newest first: [{id, root, path, kind, t, user, at}]
+   * where `at` is where the item is now. Older versions of SAK used .trash/; those
+   * items are listed file by file.
+   */
+  async listTrash() {
+    const out = [];
+    const entries = async (dirPath) => { const r = []; try { for await (const [name, h] of (await this.dir(dirPath)).entries()) r.push([name, h]); } catch { /* none */ } return r; };
+    const files = async (dirPath, prefix = '') => {
+      const r = [];
+      for (const [name, h] of await entries(dirPath)) {
+        if (h.kind === 'directory') r.push(...(await files(dirPath + '/' + name, prefix + name + '/')));
+        else r.push(prefix + name);
+      }
+      return r;
+    };
+    const stampTime = (s) => { const m = /^(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d+)Z/.exec(s); return m ? Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`) : 0; };
+    const ents = await entries(TRASH_DIR);
+    const metas = new Map();
+    for (const [name, h] of ents) if (h.kind === 'file' && name.endsWith('.json')) { try { metas.set(name.slice(0, -5), JSON.parse(await (await h.getFile()).text())); } catch { /* unreadable */ } }
+    for (const [name, h] of ents) {
+      if (h.kind !== 'directory') continue;
+      const root = `${TRASH_DIR}/${name}`;
+      const m = metas.get(name);
+      if (m?.path) out.push({ id: name, root, path: m.path, kind: m.kind, t: m.t || stampTime(name), user: m.user || '', at: `${root}/${m.path}` });
+      else for (const f of await files(root)) out.push({ id: name + '/' + f, root, path: f, kind: 'file', t: stampTime(name), user: '', at: `${root}/${f}` });
+    }
+    for (const [name, h] of await entries(LEGACY_TRASH)) {
+      if (h.kind !== 'directory') continue;
+      const root = `${LEGACY_TRASH}/${name}`;
+      for (const f of await files(root)) out.push({ id: 'legacy/' + name + '/' + f, root, path: f, kind: 'file', t: stampTime(name), user: '', at: `${root}/${f}` });
+    }
+    return out.sort((a, b) => b.t - a.t);
+  }
+  /** Put a Trash item back where it came from (or beside it, if that name is taken). Returns the new path. */
+  async restore(item) {
+    const back = await this.uniquePath(item.path);
+    await this.move(item.at, back);
+    await this._tidyTrash(item);
+    return back;
+  }
+  /** Delete a Trash item for good. */
+  async purge(item) {
+    await this.remove(item.at, true).catch(() => {});
+    await this._tidyTrash(item);
+  }
+  async _tidyTrash(item) {
+    // drop the record and any now-empty folders up to the stamp folder
+    if (item.root.startsWith(TRASH_DIR + '/')) await this.remove(item.root + '.json', false).catch(() => {});
+    let d = dirOf(item.at);
+    while (d.length >= item.root.length) {
+      let empty = true;
+      try { for await (const _ of (await this.dir(d)).keys()) { empty = false; break; } } catch { break; }
+      if (!empty) break;
+      await this.remove(d, false).catch(() => {});
+      if (d === item.root) break;
+      d = dirOf(d);
+    }
   }
 
   async copyTree(from, to) {
@@ -343,17 +411,20 @@ export class Vault {
     return next;
   }
 
+  /** Read .sak/<name> (name may include folders, e.g. history/x.json). */
   async readMeta(name) {
     try {
-      const d = await this.root.getDirectoryHandle(META_DIR);
-      const f = await (await d.getFileHandle(name)).getFile();
+      const d = await this.dir(joinPath(META_DIR, dirOf(name)));
+      const f = await (await d.getFileHandle(baseName(name))).getFile();
       return f;
     } catch { return null; }
   }
+  async removeMeta(name) { await this.remove(joinPath(META_DIR, name), false).catch(() => {}); }
+  async moveMeta(from, to) { if (await this.readMeta(from)) await this.move(joinPath(META_DIR, from), joinPath(META_DIR, to)); }
   async writeMeta(name, data) {
     await this._retry(async () => {
-      const d = await this.root.getDirectoryHandle(META_DIR, { create: true });
-      const h = await d.getFileHandle(name, { create: true });
+      const d = await this.dir(joinPath(META_DIR, dirOf(name)), true);
+      const h = await d.getFileHandle(baseName(name), { create: true });
       const w = await h.createWritable();
       try { await w.write(data); await w.close(); } catch (e) { await w.abort?.().catch(() => {}); throw e; }
     });

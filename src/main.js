@@ -19,6 +19,7 @@ import { merge3 } from './merge.js';
 import { extractSection, mergeLinked, headingsOf } from './refactor.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
 import { Calc, parseInline, isMathLang, setRefResolver } from './calc.js';
+import { HISTORY_DIR, historyName, addVersion, expand as expandHistory, makeDiff, changeSize } from './history.js';
 import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker } from './writing.js';
 
 // ---------------------------------------------------------------- utilities
@@ -241,6 +242,7 @@ async function openVault(vault, seed = false) {
   setStatus('Reading notes…', true);
   await scan(true);
   renderHome();
+  if (!IS_POPUP) setTimeout(purgeOldTrash, 5000);
   if (seed && state.index.notes.size === 0) await seedWelcome();
   renderTree();
   renderTags();
@@ -465,6 +467,7 @@ function initUi() {
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('focus', () => state.vault && scan().catch(() => {}));
   setInterval(() => { if (document.visibilityState === 'visible' && state.vault) scan().catch(() => {}); }, 20000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow().then(() => flushHistory()); });
   window.addEventListener('beforeunload', (e) => { if (state.current?.dirty) { saveNow(); e.preventDefault(); } });
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenus(); });
   window.addEventListener('blur', () => { saveNow(); closeMenus(); });
@@ -640,8 +643,10 @@ function wireTree(tree) {
     ];
     if (it && isDir && it.dataset.note) items.push(null, ['Open folder note', () => openNote(it.dataset.note)], ['Open in a window', () => openPopup(it.dataset.note)], ['Unlink folder note…', () => unlinkFolderNote(it)], ['Delete folder note', () => del(it.dataset.note, false)]);
     else if (it && isDir) items.push(null, ['Add folder note', () => addFolderNote(p)]);
-    if (it && !isDir && isNote(p)) items.push(null, [state.pins.includes(p) ? 'Unpin from start screen' : 'Pin to start screen', () => togglePin(p)], ['Open in a window', () => openPopup(p)], ['Turn into a folder note', () => makeFolderNote(p)]);
+    if (it && !isDir && isNote(p)) items.push(null, [state.pins.includes(p) ? 'Unpin from start screen' : 'Pin to start screen', () => togglePin(p)], ['Open in a window', () => openPopup(p)], ['Page history…', () => openPageHistory(p)], ['Turn into a folder note', () => makeFolderNote(p)]);
     if (it) items.push(null, ['Rename', () => inlineRename(it)], ['Duplicate', () => duplicate(p)], [isDir ? 'Delete folder' : 'Delete', () => del(p, isDir), 'danger']);
+    if (!it) items.push(null, ['Trash…', () => openTrash()]);
+    else if (isDir) items.push(null, ['Trash…', () => openTrash()]);
     showMenu(e, items);
   });
   // drag & drop moves
@@ -812,7 +817,8 @@ async function openNote(path, { heading, offset, noHistory, focusTitle, column, 
     return;
   }
   if (!noHistory && state.current) { state.history.push(state.current.path); state.future = []; }
-  state.current = { path, text, base: text, lastModified, dirty: false };
+  if (state.current) flushHistory(state.current.path);
+  state.current = { path, text, base: text, lastModified, dirty: false, original: text, openedLM: lastModified };
   if (state.miller.on) renderColumns();
   updateNavButtons();
   hideBanner();
@@ -896,6 +902,7 @@ async function saveNow() {
       if (state.settings.autolinkOnSave) text = autoLinkText(cur.path, text);
       cur.dirty = false;
       await writeWithMerge(cur, text);
+      recordHistorySoon(cur);
       if (state.current === cur && !cur.dirty) { $('#save-state').textContent = 'Saved'; $('#save-state').classList.remove('dirty'); }
     } catch (e) {
       // the vault already retried for several seconds; keep the text and try again on the next save
@@ -1069,11 +1076,10 @@ async function del(p, isDir) {
   if (state.current && (state.current.path === p || state.current.path.startsWith(p + '/'))) showEmpty();
   await scan();
   renderTree();
-  toast(isDir ? `Moved folder to .trash (${notes} notes)` : `Moved “${stem(p)}” to .trash`, {
+  toast(isDir ? `Moved folder to Trash (${notes} notes)` : `Moved “${stem(p)}” to Trash`, {
     action: 'Undo',
     onAction: async () => {
-      const back = await state.vault.uniquePath(p); // someone may have created it again meanwhile
-      await state.vault.move(trashed, back);
+      const back = await state.vault.restore(trashItem(p, trashed)); // beside it if someone made it again meanwhile
       await scan(); renderTree();
       if (isNote(back)) openNote(back);
     },
@@ -1087,7 +1093,9 @@ async function movePath(from, to) {
   if (await state.vault.exists(to)) { toast(`“${baseName(to)}” already exists there`, { bad: true }); renderTree(); return; }
   const moved = [...state.index.notes.keys()].filter((p) => p === from || p.startsWith(from + '/'));
   const mapping = new Map(moved.map((p) => [p, to + p.slice(from.length)]));
+  await flushHistory();
   await state.vault.move(from, to);
+  for (const [o, nw] of mapping) await state.vault.moveMeta(histFile(o), histFile(nw)).catch(() => {}); // history follows the note
   // update links in other notes
   let updated = 0;
   const relink = (text) => {
@@ -1484,6 +1492,8 @@ const COMMANDS = [
   ['unfold', 'Unfold all sections', '', () => ed()?.foldAll(false)],
   ['orphans', 'Clean up unused attachments', '', () => openOrphans()],
   ['missing', 'Missing pages: links to notes that don’t exist', '', () => openMissingPages()],
+  ['history', 'Page history: earlier versions of this note', '', () => openPageHistory()],
+  ['trash', 'Trash: restore deleted notes', '', () => openTrash()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
   ['dupes', 'Find duplicate notes', '', () => findAllDuplicates()],
   ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
@@ -2093,6 +2103,7 @@ function metaItems(path, live) {
     btn('Still right', 'Confirm the note is still correct (sets checked: to today)', () => markChecked()),
     !flagged ? btn('Needs update', 'Flag this note to fix later (adds #needs-review)', () => flagNeedsUpdate()) : null,
     u?.opens ? h('span', { class: 'muted' }, `Opened ${u.opens}×`) : null,
+    btn('History', 'Earlier versions of this note', () => openPageHistory(path)),
   ].filter(Boolean);
 }
 function renderNoteMeta() {
@@ -2182,12 +2193,12 @@ function openOrphans() {
     const moved = [];
     for (const p of picked) { try { moved.push([p, await state.vault.trash(p)]); } catch (e) { toast(`${baseName(p)}: ${e.message}`, { bad: true }); } }
     await scan(); renderTree();
-    toast(`Moved ${moved.length} unused attachment${moved.length === 1 ? '' : 's'} to .trash`, { action: 'Undo', ms: 12000, onAction: async () => {
-      for (const [p, t] of moved) await state.vault.move(t, await state.vault.uniquePath(p)).catch(() => {});
+    toast(`Moved ${moved.length} unused attachment${moved.length === 1 ? '' : 's'} to Trash`, { action: 'Undo', ms: 12000, onAction: async () => {
+      for (const [p, t] of moved) await state.vault.restore(trashItem(p, t)).catch(() => {});
       await scan(); renderTree(); toast('Attachments restored');
     } });
-  } }, 'Move to .trash'))));
-  listDialog(`Unused attachments (${list.length}${list.length ? `, ${kb(total)}` : ''})`, 'Files in attachments folders that no note refers to any more. They go to the .trash folder, and Undo brings them back.', rows);
+  } }, 'Move to Trash'))));
+  listDialog(`Unused attachments (${list.length}${list.length ? `, ${kb(total)}` : ''})`, 'Files in attachments folders that no note refers to any more. They go to the Trash, and Undo brings them back.', rows);
 }
 
 // ---------------------------------------------------------------- missing pages
@@ -2695,8 +2706,7 @@ async function mergeLinkedHere(l, pos) {
   toast(`Merged “${otherTitle}” into this note${changes.length ? ` and updated links in ${changes.length} note${changes.length > 1 ? 's' : ''}` : ''}`, {
     action: 'Undo', ms: 10000,
     onAction: async () => {
-      const back = await state.vault.uniquePath(p);
-      await state.vault.move(trashed, back);
+      await state.vault.restore(trashItem(p, trashed));
       if (state.current?.path === cur.path) { replaceDoc(text); await saveNow(); } else await state.vault.editNote(cur.path, (t) => (t === out ? text : t));
       await undoRelinks(changes);
       await scan(); renderTree();
@@ -3194,6 +3204,7 @@ function initSettings() {
   $('#set-clipper-copy').onclick = async () => { try { await navigator.clipboard.writeText(bm.getAttribute('href')); toast('Copied. In Edge: Favourites › Add this page to favourites, then edit it and paste into the URL box.'); } catch { toast('Couldn’t copy', { bad: true }); } };
   $('#set-rates-go').onclick = () => { d.close(); openRates(); };
   $('#set-orphans').onclick = () => { d.close(); openOrphans(); };
+  $('#set-trash').onclick = () => { d.close(); openTrash(); };
 }
 function openSettings(section) {
   const d = $('#settings-dialog');
@@ -3354,6 +3365,137 @@ async function applyRates() {
   } });
 }
 
+// ---------------------------------------------------------------- page history (.sak/history)
+// A version is recorded a minute after the last save of a note (a pause in
+// editing), when leaving the note, and when the window is hidden.
+const HIST_PAUSE = 60000;
+const histPending = new Map(); // path -> {timer, cur}
+function recordHistorySoon(cur) {
+  const p = histPending.get(cur.path);
+  clearTimeout(p?.timer);
+  histPending.set(cur.path, { cur, timer: setTimeout(() => flushHistory(cur.path), HIST_PAUSE) });
+}
+async function flushHistory(path) {
+  const paths = path ? [path] : [...histPending.keys()];
+  for (const p of paths) {
+    const e = histPending.get(p);
+    if (!e) continue;
+    clearTimeout(e.timer);
+    histPending.delete(p);
+    const cur = e.cur;
+    try {
+      await state.vault.updateMeta(histFile(cur.path), (json) => addVersion(json, { path: cur.path, text: cur.base, user: state.vault.userId, before: cur.original, beforeT: cur.openedLM }));
+      cur.original = null;
+    } catch (err) { console.warn('history', err); }
+  }
+}
+const histFile = (path) => `${HISTORY_DIR}/${historyName(path)}`;
+async function readHistory(path) {
+  await flushHistory(path);
+  const f = await state.vault.readMeta(histFile(path));
+  if (!f) return [];
+  try { return expandHistory(JSON.parse(await f.text())); } catch { return []; }
+}
+/** Line diff as rows: [{kind: ' '|'+'|'-'|'…', text}] with a little context around changes. */
+function diffRows(older, newer, context = 2) {
+  const a = older.split('\n');
+  const rows = [];
+  let at = 0;
+  const same = (from, to) => {
+    const n = to - from;
+    if (n <= context * 2 + 1) { for (let i = from; i < to; i++) rows.push({ kind: ' ', text: a[i] }); return; }
+    const first = rows.length === 0, last = to === a.length;
+    if (!first) for (let i = from; i < from + context; i++) rows.push({ kind: ' ', text: a[i] });
+    rows.push({ kind: '…', text: `${n - (first ? 0 : context) - (last ? 0 : context)} unchanged lines` });
+    if (!last) for (let i = to - context; i < to; i++) rows.push({ kind: ' ', text: a[i] });
+  };
+  for (const [off, del, ins] of makeDiff(older, newer)) {
+    same(at, off);
+    for (let i = off; i < off + del; i++) rows.push({ kind: '-', text: a[i] });
+    for (const l of ins) rows.push({ kind: '+', text: l });
+    at = off + del;
+  }
+  if (at < a.length) same(at, a.length);
+  return rows;
+}
+async function openPageHistory(path = state.current?.path) {
+  if (!path) return toast('Open a note first');
+  await saveNow();
+  const cur = state.current?.path === path ? state.current : null;
+  if (cur) { const p = histPending.get(path); if (!p) histPending.set(path, { cur, timer: 0 }); }
+  const versions = await readHistory(path);
+  const now = cur ? cur.text : (await state.vault.readTextOrNull(path)) ?? '';
+  const d = $('#history-dialog');
+  $('#hist-title').textContent = `History of “${titleOf(path)}”`;
+  const list = $('#hist-list'), view = $('#hist-view');
+  let sel = 0, mode = localStorage.getItem('sak.histMode') || 'changes';
+  const who = (u) => (!u ? '' : u === state.vault.userId ? 'you' : 'someone else');
+  const fmt = (t) => new Date(t).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  const render = () => {
+    for (const [i, el] of [...list.children].entries()) el.classList.toggle('on', i === sel);
+    for (const b of $$('#hist-modes button')) b.classList.toggle('on', b.dataset.mode === mode);
+    const v = versions[sel];
+    if (!v) { view.replaceChildren(h('div', { class: 'hint' }, 'No earlier versions yet. SAK saves one a minute after you stop editing a note.')); $('#hist-restore').disabled = true; return; }
+    $('#hist-restore').disabled = v.text === now;
+    if (mode === 'text') { view.replaceChildren(h('pre', { class: 'hist-text' }, v.text)); return; }
+    const older = mode === 'changes' ? versions[sel + 1]?.text ?? '' : v.text;
+    const newer = mode === 'changes' ? v.text : now;
+    const rows = diffRows(older, newer);
+    view.replaceChildren(...(rows.length ? rows.map((r) => h('div', { class: 'hist-line ' + ({ '+': 'add', '-': 'del', '…': 'gap', ' ': '' })[r.kind] }, h('span', { class: 'hist-sign' }, r.kind === '…' ? '' : r.kind), r.text || ' ')) : [h('div', { class: 'hint' }, mode === 'now' ? 'This version is the same as the note now.' : 'No changes.')]));
+  };
+  list.replaceChildren(...versions.map((v, i) => {
+    const c = changeSize(versions[i + 1]?.text ?? '', v.text);
+    return h('button', { type: 'button', class: 'hist-item', onclick: () => { sel = i; render(); } },
+      h('div', { class: 't' }, i === 0 && v.text === now ? 'Latest' : relTime(v.t)),
+      h('div', { class: 'p' }, fmt(v.t), who(v.user) ? ' · ' + who(v.user) : ''),
+      h('div', { class: 'hist-size' }, h('span', { class: 'add' }, '+' + c.add), ' ', h('span', { class: 'del' }, '−' + c.del)));
+  }));
+  for (const b of $$('#hist-modes button')) b.onclick = () => { mode = b.dataset.mode; localStorage.setItem('sak.histMode', mode); render(); };
+  $('#hist-restore').onclick = async () => {
+    const v = versions[sel];
+    if (!v) return;
+    d.close();
+    if (state.current?.path !== path) await openNote(path);
+    const before = docText();
+    replaceDoc(v.text);
+    await saveNow();
+    toast(`Restored the version from ${fmt(v.t)}`, { action: 'Undo', ms: 10000, onAction: async () => { if (state.current?.path === path) { replaceDoc(before); await saveNow(); } } });
+  };
+  $('#hist-copy').onclick = () => { const v = versions[sel]; if (v) copyText(v.text); };
+  render();
+  if (!d.open) d.showModal();
+}
+
+// ---------------------------------------------------------------- Trash (.sak/trash)
+const TRASH_DAYS = 30;
+/** The Trash item for something just moved there by vault.trash(). */
+const trashItem = (path, at) => ({ path, at, root: at.slice(0, at.length - path.length - 1) });
+async function openTrash() {
+  const items = await state.vault.listTrash();
+  const rows = items.map((it) => {
+    const row = h('div', { class: 'lrow' },
+      h('div', { class: 'l-main' }, h('div', { class: 't' }, (it.kind === 'dir' ? '📁 ' : '') + (isNote(it.path) ? stem(it.path) : baseName(it.path))), h('div', { class: 'p' }, `${dirOf(it.path) || 'Top folder'} · deleted ${relTime(it.t)}${it.user && it.user !== state.vault.userId ? ' by someone else' : ''}`)),
+      h('div', { class: 'l-act' },
+        isNote(it.path) ? h('button', { type: 'button', class: 'btn ghost', title: 'Show what was in it', onclick: async () => { const t = await state.vault.readTextOrNull(it.at); listDialog(stem(it.path), 'In the Trash. Restore it to edit.', [h('pre', { class: 'hist-text' }, t ?? ''), h('div', { class: 'lrow' }, h('div', { class: 'l-main' }), h('div', { class: 'l-act' }, h('button', { type: 'button', class: 'btn', onclick: () => openTrash() }, 'Back')))]); } }, 'Preview') : null,
+        h('button', { type: 'button', class: 'btn', onclick: async () => { const back = await state.vault.restore(it); row.remove(); await scan(); renderTree(); toast(`Restored “${stem(back)}”`, isNote(back) ? { action: 'Open', onAction: () => { $('#list-dialog').close(); openNote(back); } } : {}); } }, 'Restore'),
+        h('button', { type: 'button', class: 'btn ghost danger-text', onclick: async () => { await state.vault.purge(it); row.remove(); } }, 'Delete for good')));
+    return row;
+  });
+  if (items.length) rows.push(h('div', { class: 'lrow' }, h('div', { class: 'l-main' }), h('div', { class: 'l-act' }, h('button', { type: 'button', class: 'btn danger-text', id: 'trash-empty', onclick: async (e) => {
+    if (e.target.dataset.sure !== '1') { e.target.dataset.sure = '1'; e.target.textContent = `Delete ${items.length} item${items.length > 1 ? 's' : ''} for good?`; return; }
+    for (const it of items) await state.vault.purge(it);
+    openTrash();
+  } }, 'Empty Trash'))));
+  listDialog(`Trash (${items.length})`, `Deleted notes, folders and attachments, kept in this folder's .sak folder for ${TRASH_DAYS} days. Restore puts them back where they were.`, rows);
+}
+/** Delete Trash items older than TRASH_DAYS (runs quietly after a folder opens). */
+async function purgeOldTrash() {
+  try {
+    const old = (await state.vault.listTrash()).filter((it) => it.t && Date.now() - it.t > TRASH_DAYS * 864e5);
+    for (const it of old) await state.vault.purge(it);
+  } catch (e) { console.warn('trash', e); }
+}
+
 // ---------------------------------------------------------------- formatting bar and status bar visibility
 function syncBars() {
   $('#fmt-bar').hidden = !(state.mode === 'rich' && prefs.formatBar && state.current);
@@ -3403,4 +3545,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

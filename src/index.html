@@ -261,6 +261,7 @@
           <div>Paste</div><div>Rich text and web pages become Markdown; images are saved to <code>attachments/</code>. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> pastes plain text.</div>
           <div>Clip</div><div>Get the <b>Clip to SAK</b> button from Settings and drag it to Edge’s favourites bar. Click it on any web page to copy the page (or your selection) as clean Markdown: menus, ads, styling and web images are stripped; headings, lists, links and tables stay. Paste into a new note and the title, source and date fill in.</div>
           <div>Dotted underlines</div><div>The writing helper suggests plainer writing: words that assume the reader knows (“just”), wordy phrases (“in order to”), passive voice, hard sentences and vague words. Hover for why; right-click to change it, ignore the word, or turn the check off. Settings › Writing tunes it.</div>
+          <div>History</div><div>Click <b>History</b> under a note's title to see earlier versions and restore one. Deleted notes go to the <b>Trash</b> (palette › Trash) for 30 days.</div>
           <div>Folder notes</div><div>A note named like its folder (<code>Payments/Payments.md</code>) opens when you click the folder, and isn't listed separately. Right-click a folder to add or remove one.</div>
         </div>
       </section>
@@ -297,6 +298,20 @@
   </form>
 </dialog>
 
+<dialog id="history-dialog" class="modal wide history">
+  <form method="dialog">
+    <h2 id="hist-title">History</h2>
+    <p class="muted">Earlier versions of this note, saved in the folder's <code>.sak</code> folder a minute after editing stops. Older versions are thinned to one an hour, then one a day, then one a week.</p>
+    <div class="hist-body">
+      <div id="hist-list" class="hist-list"></div>
+      <div class="hist-right">
+        <div class="seg" id="hist-modes"><button type="button" data-mode="changes">Changes in this version</button><button type="button" data-mode="now">Compared with now</button><button type="button" data-mode="text">Whole text</button></div>
+        <div id="hist-view" class="hist-view"></div>
+      </div>
+    </div>
+    <div class="actions"><button type="button" class="btn" id="hist-copy">Copy text</button><span class="spacer"></span><button class="btn">Close</button><button type="button" class="btn primary" id="hist-restore">Restore this version</button></div>
+  </form>
+</dialog>
 <dialog id="list-dialog" class="modal wide">
   <form method="dialog">
     <h2 id="list-title"></h2>
@@ -367,6 +382,7 @@
       <div class="set-grid">
         <label for="set-autolink">Mentions</label><label class="check"><input type="checkbox" id="set-autolink" data-vault="autolinkOnSave"> Write mention links into the files when saving</label>
         <label>Attachments</label><span class="row"><button type="button" class="btn small" id="set-orphans">Clean up unused attachments…</button><span class="muted set-help">Finds images and files in <code>attachments</code> folders that no note uses any more.</span></span>
+        <label>Trash</label><span class="row"><button type="button" class="btn small" id="set-trash">Open Trash…</button><span class="muted set-help">Deleted notes stay in <code>.sak/trash</code> for 30 days. Page history is kept in <code>.sak/history</code>.</span></span>
         <label for="set-rates">Payment rates</label><span class="row"><input id="set-rates" data-vault="ratesFolder" value="Rates" spellcheck="false" title="Folder for rates notes"><button type="button" class="btn small" id="set-rates-go">Update rates…</button></span>
       </div>
     </section>

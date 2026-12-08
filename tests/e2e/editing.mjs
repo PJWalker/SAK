@@ -202,8 +202,8 @@ await step('merge a linked note into this one', async () => {
   const e = await read('Elsewhere.md');
   if (!e.includes('[[Hub#Contact centre|Contact centre]]')) throw new Error('relink: ' + e);
   await page.waitForTimeout(500);
-  // the merged-away note is in .trash (recoverable)
-  const trashed = await ev(async () => { const d = await __sak.vault.root.getDirectoryHandle('.trash'); let n = 0; for await (const x of d.keys()) n++; return n; });
+  // the merged-away note is in the Trash (recoverable)
+  const trashed = await ev(async () => (await __sak.vault.listTrash()).length);
   if (!trashed) throw new Error('not in trash');
 });
 
@@ -775,6 +775,66 @@ await step('settings tabs; writing helper underlines, explains and fixes', async
   await ev(() => __sakTest.setMode('rich'));
   // text-wrap: pretty on paragraphs
   if ((await ev(() => getComputedStyle(document.querySelector('.rich p')).textWrap)) !== 'pretty') throw new Error('text-wrap');
+});
+
+await step('page history: versions after a pause, diff view, restore', async () => {
+  await write('History.md', '# History\n\nFirst line.\n');
+  await open('History.md');
+  await ev(() => __sakTest.setMode('code'));
+  await ev(() => { __sakTest.replaceDoc('# History\n\nFirst line.\nSecond line.\n'); });
+  await ev(() => __sakTest.saveNow());
+  await ev(() => __sakTest.flushHistory());
+  await ev(() => { __sakTest.replaceDoc('# History\n\nFirst line, changed.\nSecond line.\n'); });
+  await ev(() => __sakTest.saveNow());
+  // stored in .sak/history, not in the note's folder
+  const v = await ev(async () => (await __sakTest.readHistory('History.md')).map((x) => x.text));
+  if (v.length !== 3 || v[2] !== '# History\n\nFirst line.\n' || !v[0].includes('changed')) throw new Error('versions: ' + JSON.stringify(v));
+  if (!(await ev(async () => { const d = await (await __sak.vault.root.getDirectoryHandle('.sak')).getDirectoryHandle('history'); for await (const n of d.keys()) if (/^History\./.test(n)) return true; return false; }))) throw new Error('not in .sak/history');
+  await page.click('#note-meta button:text-is("History")');
+  await until(() => document.querySelector('#history-dialog').open && document.querySelectorAll('#hist-list .hist-item').length === 3);
+  await page.click('#hist-modes [data-mode="changes"]');
+  const lines = await ev(() => [...document.querySelectorAll('#hist-view .hist-line')].map((l) => l.className.replace('hist-line', '').trim() + ':' + l.textContent));
+  if (!lines.some((l) => l === 'del:-First line.') || !lines.some((l) => l === 'add:+First line, changed.')) throw new Error('diff: ' + lines);
+  await page.screenshot({ path: shots + '/e31-history.png' });
+  // restore the first version
+  await page.click('#hist-list .hist-item:nth-child(3)');
+  await page.click('#hist-restore');
+  await until(() => !document.querySelector('#history-dialog').open);
+  await until(() => __sakTest.docText() === '# History\n\nFirst line.\n');
+  if ((await read('History.md')) !== '# History\n\nFirst line.\n') throw new Error('not saved');
+  // renaming the note keeps its history
+  await ev(() => __sakTest.renameCurrent('History renamed'));
+  await until(() => __sak.current?.path === 'History renamed.md');
+  const n = await ev(async () => (await __sakTest.readHistory('History renamed.md')).length);
+  if (n < 3) throw new Error('history lost on rename: ' + n);
+});
+
+await step('Trash: deleted notes go to .sak/trash, restore, delete for good, old items purged', async () => {
+  await write('Bin/Gone.md', 'Gone note.\n');
+  await write('Bin/Also gone.md', 'Also gone.\n');
+  await ev(async () => { const it = document.querySelector('#tree .tree-item[data-path="Bin/Gone.md"]'); });
+  await ev(() => __sak.vault.trash('Bin/Gone.md'));
+  await ev(() => __sak.vault.trash('Bin/Also gone.md'));
+  await ev(() => __sakTest.scan());
+  if (await ev(() => __sak.index.notes.has('Bin/Gone.md'))) throw new Error('still listed');
+  if (await ev(async () => { try { await __sak.vault.root.getDirectoryHandle('.trash'); return true; } catch { return false; } }) && (await ev(async () => (await __sak.vault.listTrash()).some((x) => x.root.startsWith('.trash'))))) throw new Error('used .trash');
+  await ev(() => __sakTest.openTrash());
+  await until(() => /Trash \(\d+\)/.test(document.querySelector('#list-title').textContent));
+  await page.screenshot({ path: shots + '/e32-trash.png' });
+  const row = page.locator('#list-body .lrow', { hasText: 'Gone' }).filter({ hasNotText: 'Also' });
+  await row.locator('button:text-is("Restore")').click();
+  await until(() => __sak.index.notes.has('Bin/Gone.md'));
+  await page.locator('#list-body .lrow', { hasText: 'Also gone' }).locator('button:text-is("Delete for good")').click();
+  await page.waitForTimeout(300);
+  const left = await ev(async () => (await __sak.vault.listTrash()).map((x) => x.path));
+  if (left.includes('Bin/Also gone.md') || left.includes('Bin/Gone.md')) throw new Error('trash: ' + left);
+  await page.keyboard.press('Escape');
+  // items older than 30 days go by themselves
+  await write('Bin/Old.md', 'Old.\n');
+  const at = await ev(() => __sak.vault.trash('Bin/Old.md'));
+  await ev(async (at) => { const stamp = at.split('/')[2]; await __sak.vault.write(`.sak/trash/${stamp}.json`, JSON.stringify({ path: 'Bin/Old.md', kind: 'file', t: Date.now() - 40 * 864e5, user: 'x' })); }, at);
+  await ev(() => __sakTest.purgeOldTrash());
+  if ((await ev(async () => (await __sak.vault.listTrash()).map((x) => x.path))).includes('Bin/Old.md')) throw new Error('old item kept');
 });
 
 await step('no unexpected network requests or errors', async () => { if (errors.length) throw new Error(errors.join(' | ')); });
