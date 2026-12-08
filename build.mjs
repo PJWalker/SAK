@@ -6,10 +6,8 @@ import * as esbuild from 'esbuild';
 
 const run = (cmd) => execSync(cmd, { stdio: 'inherit' });
 if (!fs.existsSync('build/model.bin') || !fs.existsSync('build/sparse.bin')) run('node scripts/prepare-model.mjs');
-if (!fs.existsSync('build/onenote/renderer_bg.wasm')) run('npm run build:onenote');
 
 const common = { loader: { '.dic': 'text', '.aff': 'text' }, bundle: true, minify: !process.env.DEV, sourcemap: process.env.DEV ? 'inline' : false, format: 'iife', target: ['chrome120'], legalComments: 'none', write: false, logLevel: 'warning', logOverride: { 'empty-import-meta': 'silent' }, define: { 'process.env.NODE_ENV': '"production"' } };
-const worker = await esbuild.build({ ...common, entryPoints: ['src/importers/onenote-worker.js'] });
 const main = await esbuild.build({ ...common, entryPoints: ['src/main.js'] });
 const js = main.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 // the "Clip to SAK" bookmarklet: a javascript: URL the user drags to the favourites bar
@@ -22,8 +20,6 @@ const payload = (id, buf, gzip) => `<script type="application/octet-stream" id="
 const payloads = [
   payload('sak-model', fs.readFileSync('build/model.bin'), false),
   payload('sak-sparse', fs.readFileSync('build/sparse.bin'), true),
-  payload('sak-onenote-wasm', fs.readFileSync('build/onenote/renderer_bg.wasm'), true),
-  payload('sak-onenote-worker', Buffer.from(worker.outputFiles[0].text), true),
 ].join('\n');
 
 let html = fs.readFileSync('src/index.html', 'utf8');

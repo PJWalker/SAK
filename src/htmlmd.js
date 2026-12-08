@@ -15,7 +15,7 @@ function makeTurndown() {
   td.use(gfm);
   td.remove(['script', 'style', 'noscript', 'template', 'iframe', 'object', 'embed', 'meta', 'link', 'head', 'button', 'input', 'select', 'textarea']);
 
-  // Inline-styled emphasis (Word, OneNote, Google Docs)
+  // Inline-styled emphasis (Word, Google Docs)
   td.addRule('styledSpan', {
     filter: (n) => n.nodeName === 'SPAN' && n.getAttribute('style') && !n.hasAttribute('data-wikilink'),
     replacement(content, node) {
