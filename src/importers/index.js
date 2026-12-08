@@ -1,7 +1,5 @@
-// Importers: OneNote (.one, .onepkg, notebook folders, OneDrive zip downloads),
-// MHT/MHTML, HTML (+ local assets), Word .docx, Markdown/text, and zips of any
-// of these. Everything runs locally.
-import { unzipSync } from 'fflate';
+// Importers: MHT/MHTML, HTML (+ local assets), Word .docx and Markdown/text.
+// Everything runs locally.
 import { distillHtml, htmlToMarkdown, tidy } from '../htmlmd.js';
 import { joinFrontmatter } from '../notes.js';
 import { safeName, joinPath, dirOf, baseName, stem, extOf } from '../vault.js';
@@ -11,26 +9,15 @@ import { blobFromDataTag } from '../assets.js';
 const IMG = /^(png|jpe?g|gif|webp|svg|bmp|avif|tiff?|emf|wmf)$/;
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', avif: 'image/avif' };
 
-/** Expand zips; return [{path, bytes:Uint8Array}] with "/" paths. */
+/** Read the chosen files; return [{path, bytes:Uint8Array}] with "/" paths. */
 async function expand(entries) {
   const out = [];
   for (const e of entries) {
     const bytes = e.bytes || new Uint8Array(await e.file.arrayBuffer());
-    const path = e.path.replace(/\\/g, '/').replace(/^\/+/, '');
-    if (extOf(path) === 'zip') {
-      const files = unzipSync(bytes);
-      const names = Object.keys(files).filter((n) => !n.endsWith('/') && !n.startsWith('__MACOSX/')).map(fixZipName);
-      // "Notebook.zip" containing "Notebook/…" shouldn't become "Notebook/Notebook/…"
-      const selfNamed = names.length && names.every((n) => n.startsWith(stem(path) + '/'));
-      const prefix = selfNamed ? dirOf(path) : dirOf(path) ? dirOf(path) + '/' + stem(path) : stem(path);
-      const inner = Object.entries(files).filter(([n]) => !n.endsWith('/') && !n.startsWith('__MACOSX/')).map(([n, b]) => ({ path: (prefix ? prefix + '/' : '') + fixZipName(n), bytes: b }));
-      out.push(...(await expand(inner)));
-    } else out.push({ path, bytes });
+    out.push({ path: e.path.replace(/\\/g, '/').replace(/^\/+/, ''), bytes });
   }
   return out;
 }
-// Zip names are often CP437; if it decoded as mojibake there's not much we can do, keep as is.
-const fixZipName = (n) => n.replace(/\\/g, '/');
 
 /** Strip a single shared top-level folder so imports don't nest needlessly. */
 function commonRoot(files) {
@@ -40,14 +27,9 @@ function commonRoot(files) {
 }
 
 export class Importer {
-  /**
-   * @param {import('../vault.js').Vault} vault
-   * @param {{oneNoteWasm: () => Promise<ArrayBuffer>, oneNoteWorkerUrl: () => string}} deps
-   */
-  constructor(vault, deps) {
+  /** @param {import('../vault.js').Vault} vault */
+  constructor(vault) {
     this.vault = vault;
-    this.deps = deps;
-    this.worker = null;
   }
 
   /**
@@ -61,24 +43,13 @@ export class Importer {
     const report = { notes: [], assets: 0, warnings: [], skipped: [] };
     const used = new Set(); // assets referenced from html/mht (don't import twice)
 
-    const oneFiles = files.filter((f) => ['one', 'onepkg'].includes(extOf(f.path)) && !/OneNote_RecycleBin/i.test(f.path));
-    const others = files.filter((f) => !['one', 'onepkg', 'onetoc2'].includes(extOf(f.path)));
-    const total = oneFiles.length + others.length || 1;
+    const others = files;
+    const total = others.length || 1;
     let done = 0;
     const tick = (msg) => onProgress(msg, ++done / total);
 
     // Relative destination folder for a source path (keeps notebook/section structure)
     const destDirFor = (p) => joinPath(dest, ...dirOf(p.slice(root.length)).split('/').filter(Boolean).map((s) => safeName(s)));
-
-    for (const f of oneFiles) {
-      onProgress(`OneNote: ${baseName(f.path)}`, done / total);
-      try {
-        await this.importOneNote(f, destDirFor(f.path), report);
-      } catch (e) {
-        report.warnings.push(`${f.path}: ${e.message || e}`);
-      }
-      tick(`OneNote: ${baseName(f.path)}`);
-    }
 
     // HTML/MHT first so referenced assets are claimed
     const order = (f) => ({ html: 0, htm: 0, mht: 0, mhtml: 0, docx: 1, md: 2, markdown: 2, txt: 2 })[extOf(f.path)] ?? 3;
@@ -123,8 +94,6 @@ export class Importer {
       }
       tick(baseName(f.path));
     }
-    this.worker?.terminate();
-    this.worker = null;
     return report;
   }
 
@@ -136,7 +105,7 @@ export class Importer {
   }
 
   /**
-   * Convert HTML (from a file, MHT, OneNote page or docx) to a markdown note.
+   * Convert HTML (from a file, MHT or docx) to a markdown note.
    * Local images/files are copied into attachments/.
    */
   async writeHtmlNote({ html, title, dir, resolveLocal, distill, report, meta = {}, prepare }) {
@@ -198,121 +167,6 @@ export class Importer {
     await this.vault.write(p, joinFrontmatter({ source: baseName(f.path) }, htmlToMarkdown(res.value)));
     report.notes.push(p);
   }
-
-  // ---------------- OneNote ----------------
-  async convertOne(files, input) {
-    const wasm = await this.deps.oneNoteWasm();
-    if (!this.worker) {
-      this.worker = new Worker(await this.deps.oneNoteWorkerUrl());
-      this.workerFresh = true;
-    }
-    const w = this.worker;
-    return new Promise((resolve) => {
-      w.onmessage = (e) => resolve(e.data);
-      w.onerror = (e) => { resolve({ ok: false, error: e.message || 'OneNote converter crashed', files: [] }); };
-      w.postMessage({ wasm: this.workerFresh ? wasm : null, files, input });
-      this.workerFresh = false;
-    }).then((r) => {
-      if (!r.ok) { w.terminate(); if (this.worker === w) this.worker = null; } // fresh instance after a failure
-      return r;
-    });
-  }
-
-  async importOneNote(f, dir, report) {
-    const input = baseName(f.path);
-    const r = await this.convertOne([{ path: input, bytes: f.bytes }], input);
-    if (r.error) report.warnings.push(`${f.path}: ${r.error.split('\n')[0].slice(0, 300)}`);
-    const out = new Map(r.files.map((x) => [x.path, x.bytes]));
-    const pages = [];
-    for (const [p, bytes] of out) {
-      if (extOf(p) !== 'html') continue;
-      const html = new TextDecoder().decode(bytes);
-      if (!/X-Original-Page-Id/.test(html)) continue; // section index page
-      pages.push({ p, html });
-    }
-    const orderOf = (h) => Number(h.match(/X-OneNote-Order" content="(\d+)/)?.[1] ?? 0);
-    pages.sort((a, b) => dirOf(a.p).localeCompare(dirOf(b.p)) || orderOf(a.html) - orderOf(b.html));
-    for (const { p, html } of pages) {
-      // p is like "<section>/<page>.html" (or deeper for .onepkg notebooks)
-      const noteDir = joinPath(dir, ...dirOf(p).split('/').filter(Boolean).map((s) => safeName(s)));
-      const meta = (n) => html.match(new RegExp(`name="${n}" content="([^"]*)"`))?.[1];
-      const ts = (v) => (v && Number(v) > 0 ? new Date(Number(v) * 1000).toISOString() : undefined);
-      const title = decodeEntities(html.match(/<title>([\s\S]*?)<\/title>/)?.[1] || stem(p)).trim() || 'Untitled Page';
-      await this.writeHtmlNote({
-        html,
-        title,
-        dir: noteDir,
-        distill: false,
-        report,
-        meta: { title, created: ts(meta('X-Created-Time')), updated: ts(meta('X-Updated-Time')), source: 'onenote', onenote_order: orderOf(html) || undefined },
-        resolveLocal: (src) => {
-          const key = joinPath(dirOf(p), decodeURIComponent(src));
-          const b = out.get(key);
-          return b ? { bytes: b, name: baseName(key) } : null;
-        },
-        prepare: (doc) => prepareOneNoteDoc(doc, title),
-      });
-    }
-    if (!pages.length && !r.error) report.warnings.push(`${f.path}: no pages found`);
-  }
-}
-
-/** Clean OneNote renderer HTML so it converts to tidy markdown. */
-function prepareOneNoteDoc(doc, title) {
-  doc.querySelectorAll('script, style').forEach((n) => n.remove());
-  doc.querySelector('body > .title')?.remove(); // title + date/time block; title goes to frontmatter
-  // Ink drawings: keep them as SVG images
-  doc.querySelectorAll('svg').forEach((svg, i) => {
-    if (svg.closest('.note-tag-icon')) return;
-    if (!svg.getAttribute('xmlns')) svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-    const img = doc.createElement('img');
-    img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svg.outerHTML)));
-    img.alt = 'ink drawing';
-    svg.replaceWith(img);
-  });
-  // To-do note tags → task list items
-  doc.querySelectorAll('[role=checkbox]').forEach((cb) => {
-    const el = cb.closest('.outline-element, li') || cb.parentElement;
-    const checked = cb.getAttribute('aria-checked') === 'true';
-    cb.remove();
-    if (el.tagName === 'LI') {
-      const input = doc.createElement('input');
-      input.type = 'checkbox';
-      if (checked) input.setAttribute('checked', '');
-      el.prepend(input);
-    } else {
-      const ul = doc.createElement('ul');
-      const li = doc.createElement('li');
-      const input = doc.createElement('input');
-      input.type = 'checkbox';
-      if (checked) input.setAttribute('checked', '');
-      li.append(input, ...el.childNodes);
-      ul.append(li);
-      el.replaceChildren(ul);
-    }
-  });
-  // Other note tags (stars, questions, …): keep the emoji
-  doc.querySelectorAll('.note-tag-icon').forEach((t) => t.replaceWith(t.textContent.trim() + ' '));
-  // Outline indentation → nested blockquote-free paragraphs; keep simple
-  doc.querySelectorAll('.outline-element').forEach((el) => {
-    const m = Number((el.getAttribute('style') || '').match(/margin-left:\s*(\d+)/)?.[1] || 0);
-    el.removeAttribute('style');
-    if (m >= 20 && !el.querySelector('ul,ol,table,img')) el.dataset.indent = String(Math.round(m / 20));
-  });
-  // Links between OneNote pages (onenote:…) become [[wiki links]] by page title
-  doc.querySelectorAll('a[href^="onenote:" i]').forEach((a) => {
-    const text = a.textContent.trim();
-    if (!text) return a.remove();
-    const span = doc.createElement('span');
-    span.dataset.wikilink = text.replace(/[\[\]|#]/g, ' ').trim();
-    span.textContent = text;
-    a.replaceWith(span);
-  });
-  // Empty paragraphs with &nbsp;
-  doc.querySelectorAll('p').forEach((p) => { if (!p.textContent.trim() && !p.querySelector('img,input')) p.remove(); });
-  // Absolute-positioned containers become separate blocks
-  doc.querySelectorAll('.container-outline').forEach((c) => c.removeAttribute('style'));
-  void title;
 }
 
 function decodeText(bytes) {

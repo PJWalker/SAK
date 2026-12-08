@@ -1,6 +1,6 @@
 # SAK — a local Markdown knowledge base
 
-A personal knowledge base editor that lives in **one HTML file**. Open it in Microsoft Edge, point it at a folder of Markdown files, and it reads and writes them in place. It works fully offline: a Content Security Policy blocks every network request, and the semantic search model and the OneNote converter are built into the file.
+A personal knowledge base editor that lives in **one HTML file**. Open it in Microsoft Edge, point it at a folder of Markdown files, and it reads and writes them in place. It works fully offline: a Content Security Policy blocks every network request, and the semantic search models are built into the file.
 
 **To use it:** download [`dist/sak.html`](dist/sak.html), double-click it to open in Edge, then choose **Open a folder…**.
 
@@ -18,7 +18,7 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Duplicates and tags.** New or imported notes that repeat most of an existing note's wording are flagged, with one-click merge (the old title becomes an alias, so links keep working). The Info panel suggests tags from vocabulary terms in the note and from similar notes.
 - **Shared folders.** Per-person data (usage, search log, dismissals, semantic cache) goes in `.sak/<name>.<userId>.json`, so people never overwrite each other's files; SAK reads and merges everyone's.
 - **HTML → Markdown distillation.** Pasting rich text or a web page converts it to clean Markdown, and pasted images are saved as attachments. Importing `.html`/`.mht` runs Mozilla Readability first to keep only the main article.
-- **Import.** OneNote `.one` sections, `.onepkg` packages, notebook folders, and OneDrive `.zip` downloads, plus `.mht`/`.mhtml`, `.html` (with local images), Word `.docx`, Markdown and text. Zips are unpacked. Notebook/section structure becomes folders, and page dates go into front matter. To-do tags become task lists, ink becomes SVG images, embedded files and images become attachments, and links between OneNote pages become `[[wiki links]]`.
+- **Import.** `.mht`/`.mhtml`, `.html` (with local images), Word `.docx`, Markdown and text. A chosen folder keeps its subfolders.
 - **Organise.** File tree with drag-and-drop, inline rename and context menus. Also tags with counts, a quick switcher (Ctrl+P), a command palette (Ctrl+/), a graph view, back/forward buttons (Ctrl+[ / Ctrl+]), light and dark themes, and an outline and properties panel.
 
 - **Links.** Clicking a link opens it in both modes: notes in the same pane, web links in a new browser tab. Middle-click opens a note in a small window with no sidebars. Ctrl+K (or right-click › *Edit link*) creates, edits or removes a link. Hovering a link shows a preview card. `[[Note#Heading]]` autocompletes headings.
@@ -66,7 +66,6 @@ Edge (or another Chromium browser) is required for the File System Access API. W
 
 ```sh
 npm install
-npm run build:onenote   # needs Rust + wasm-pack; builds the OneNote converter to build/onenote
 npm run build           # writes dist/sak.html (first run downloads the models from Hugging Face)
 npm test                # unit tests
 node tests/e2e/smoke.mjs   # end-to-end test in headless Chrome (CHROME=/path/to/chrome)
@@ -96,15 +95,13 @@ node tests/e2e/editing.mjs  # links, menus, refactoring, folder notes, find/repl
 | `src/clipper.js` | Clip to SAK bookmarklet (built into a `javascript:` link) |
 | `src/refactor.js` | Extract section / merge linked note |
 | `src/findreplace.js` | Find and replace matching |
-| `src/importers/` | OneNote (worker + WASM), MHT, HTML, DOCX, zip |
-| `third_party/onenote-converter/` | Joplin's OneNote parser/renderer (Rust, MPL-2.0), patched to use an in-memory file system in the browser |
+| `src/importers/` | MHT, HTML, DOCX |
 | `scripts/prepare-model.mjs` | Downloads (pinned, SHA-256 checked), verifies and packs the two models |
 
 ## Licences
 
 The app code is yours to license. Bundled third-party components:
 
-- OneNote converter: `@joplin/onenote-converter`, based on `onenote.rs` / `one2html` by Markus Siemens. MPL-2.0. The source, including the SAK patch in `parser-utils/node_functions.js` and `wasm_driver.rs`, is in `third_party/onenote-converter/`.
 - blink-8M and shimmer models, MinishLab. MIT.
 - stemmer, double-metaphone (Titus Wormer): MIT.
 - Tiptap, ProseMirror, CodeMirror, marked, turndown, turndown-plugin-gfm, fflate, MiniSearch, js-yaml: MIT. @mozilla/readability, mathjs: Apache-2.0. Tabler Icons (a few icons, inline): MIT. unified, retext and its plugins, nspell: MIT. dictionary-en-au: MIT AND BSD (SCOWL). mammoth: BSD-2-Clause.

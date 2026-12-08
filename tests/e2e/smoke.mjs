@@ -1,10 +1,9 @@
 // End-to-end smoke test: serves dist/ over localhost (so browser storage works),
-// creates notes, links, searches, imports OneNote/MHT/HTML/DOCX samples.
+// creates notes, links, searches, imports MHT/HTML/DOCX samples.
 import { chromium } from 'playwright-core';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { zipSync } from 'fflate';
 
 const root = path.resolve('dist');
 const srv = http.createServer((req, res) => { const f = path.join(root, decodeURIComponent(req.url.split('?')[0])); fs.existsSync(f) ? (res.writeHead(200, { 'content-type': 'text/html' }), fs.createReadStream(f).pipe(res)) : (res.writeHead(404), res.end()); }).listen(0);
@@ -129,19 +128,14 @@ await step('paste HTML converts to markdown (WYSIWYG)', async () => {
   const t = await ev(() => __sak.current.text);
   if (!t.includes('## Pasted') || !t.includes('**strong**') || !/\| A +\| B +\|/.test(t)) throw new Error('paste: ' + t.slice(-400));
 });
-await step('import OneNote + MHT + HTML + DOCX', async () => {
-  const td = 'third_party/onenote-converter/test-data';
+await step('import MHT + HTML + DOCX + folder', async () => {
   const files = [
-    [`${td}/onenote-2016/OneWithFileData.one`, 'Notebook/OneWithFileData.one'],
-    [`${td}/Printout.one`, 'Notebook/Printout.one'],
-    [`${td}/ink.one`, 'Notebook/Sub group/ink.one'],
     ['tests/fixtures/article.html', 'article.html'],
     ['tests/fixtures/page.mht', 'page.mht'],
     ['tests/fixtures/doc.docx', 'doc.docx'],
   ].filter(([f]) => fs.existsSync(f)).map(([f, name]) => ({ name, b64: fs.readFileSync(f).toString('base64') }));
-  // A OneDrive-style notebook download: a zip of section files
-  const zip = zipSync({ 'Work Notebook/Meetings.one': fs.readFileSync(`${td}/Page versions.one`), 'Work Notebook/Open Notebook.onetoc2': fs.readFileSync(`${td}/single-page/Open Notebook.onetoc2`) });
-  files.push({ name: 'Work Notebook.zip', b64: Buffer.from(zip).toString('base64') });
+  // a folder of notes keeps its subfolders
+  files.push({ name: 'Work Notebook/Meetings/Agenda.md', b64: Buffer.from('# Agenda\n\nMade-up items.\n').toString('base64') });
   await page.click('#btn-import');
   await ev((files) => {
     const entries = files.map((f) => ({ path: f.name, bytes: Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0)) }));
@@ -157,8 +151,7 @@ await step('import OneNote + MHT + HTML + DOCX', async () => {
   await page.waitForTimeout(1200);
   const notes = await ev(() => [...__sak.index.notes.keys()].filter((p) => p.startsWith('Imported/')));
   console.log('      imported:', notes);
-  if (!notes.some((p) => p.includes('OneWithFileData'))) throw new Error('OneNote section missing');
-  if (!notes.some((p) => p.startsWith('Imported/Work Notebook/Meetings/'))) throw new Error('zipped notebook missing');
+  if (!notes.some((p) => p.startsWith('Imported/Work Notebook/Meetings/'))) throw new Error('folder structure missing');
   for (const want of ['Field Guide', 'VPN Runbook', 'doc.md']) {
     const p = notes.find((x) => x.includes(want));
     if (!p) throw new Error('missing import ' + want);
@@ -168,13 +161,6 @@ await step('import OneNote + MHT + HTML + DOCX', async () => {
     if (want === 'VPN Runbook' && !/!\[diagram\]\(attachments\//.test(t)) throw new Error('mht image not saved:\n' + t);
     if (want === 'doc.md' && !/\*\*laptop\*\*/.test(t)) throw new Error('docx:\n' + t);
   }
-});
-await step('open imported OneNote page', async () => {
-  const p = await ev(() => [...__sak.index.notes.keys()].find((p) => p.includes('Printout')));
-  await ev((p) => window.__sakTest.openNote(p), p);
-  await page.waitForTimeout(600);
-  console.log('      ', (await ev(() => __sak.current.text)).slice(0, 400).replace(/\n/g, '⏎'));
-  await page.screenshot({ path: shots + '/08-onenote-page.png' });
 });
 await step('WYSIWYG round-trip of every note', async () => {
   const r = await ev(() => [...__sak.index.text].map(([p, t]) => { const fm = t.match(/^---\n[\s\S]*?\n---\n?/)?.[0] || ''; const body = t.slice(fm.length); const ed = __sakTest.rich(); ed.setMarkdown(body); const out = ed.getMarkdown(); const norm = (x) => x.replace(/[ \t]+/g, ' ').replace(/\| *-+ *(?=\|)/g, '|-').replace(/\s+$/g, '').trim(); return [p, norm(body) === norm(out), body, out]; }));

@@ -392,7 +392,7 @@ async function scan(initial = false) {
 
 async function seedWelcome() {
   const files = {
-    'Welcome.md': `---\ntags: [guide]\naliases: [Start here]\n---\nThis is a **plain Markdown** knowledge base. Every note is a \`.md\` file in the folder you opened, so you can use it with any other tool too.\n\n## Try these\n\n- [ ] Press **Ctrl+P** and type *Linking* to jump to a note\n- [ ] Open [[Linking and mentions]] to see automatic cross-links\n- [ ] Search by meaning: press **Ctrl+Shift+F**, choose *Meaning*, and type “how do I connect ideas”\n- [ ] Paste a web page into a note: it becomes clean Markdown\n- [ ] Import a OneNote notebook from **Import** at the bottom left\n\n> [!tip] Keyboard first\n> Press **F1** for every shortcut.\n\n#guide #getting-started\n`,
+    'Welcome.md': `---\ntags: [guide]\naliases: [Start here]\n---\nThis is a **plain Markdown** knowledge base. Every note is a \`.md\` file in the folder you opened, so you can use it with any other tool too.\n\n## Try these\n\n- [ ] Press **Ctrl+P** and type *Linking* to jump to a note\n- [ ] Open [[Linking and mentions]] to see automatic cross-links\n- [ ] Search by meaning: press **Ctrl+Shift+F**, choose *Meaning*, and type “how do I connect ideas”\n- [ ] Paste a web page into a note: it becomes clean Markdown\n- [ ] Import web pages or Word documents from **Import** at the bottom left\n\n> [!tip] Keyboard first\n> Press **F1** for every shortcut.\n\n#guide #getting-started\n`,
     'Linking and mentions.md': `---\ntags: [guide]\n---\nType \`[[\` to link to another note, like [[Welcome]].\n\nYou don't even have to: whenever a note's title or alias appears in your text, such as Tags and search, it is underlined automatically. Ctrl+click it to open that note. Press **Alt+Enter** on an underlined mention to turn it into a real link.\n\nThe **Links** panel on the right shows backlinks and *unlinked mentions*, with one-click linking.\n`,
     'Tags and search.md': `---\ntags: [guide, search]\n---\nAdd tags with \`#hashtags\` in the text or a \`tags:\` list in the front matter. Browse them in the **Tags** tab.\n\nSearch has three modes:\n\n| Mode | Finds |\n| --- | --- |\n| Smart | Keywords and meaning together |\n| Exact | Words, with typo tolerance |\n| Meaning | Related ideas even with different wording |\n\nThe semantic model runs entirely on this computer. The **Related** panel uses it to suggest notes similar to the one you're reading.\n`,
   };
@@ -1751,7 +1751,7 @@ const COMMANDS = [
   ['sidebar', 'Show or hide the sidebar', 'Ctrl+\\', () => $('#app').classList.toggle('no-side')],
   ['inspector', 'Show or hide the info panel', 'Ctrl+Shift+\\', () => { $('#app').classList.toggle('no-insp'); $('#app').classList.add('force-insp'); }],
   ['search', 'Search notes', 'Ctrl+Shift+F', () => { sideTab('search'); $('#app').classList.remove('no-side'); $('#search-input').focus(); $('#search-input').select(); }],
-  ['import', 'Import OneNote, web pages, Word…', '', () => openImport()],
+  ['import', 'Import web pages, Word and Markdown…', '', () => openImport()],
   ['clipper', 'Clip web pages: get the Clip to SAK bookmarklet', '', () => openSettings('clipper')],
   ['rates', 'Update payment rates from saved DSS Guide pages', '', () => openRates()],
   ['graph', 'Open graph view', '', () => openGraph()],
@@ -1961,7 +1961,7 @@ async function handleDropFiles(files, view, pos) {
   const cur = state.current;
   if (!cur) return;
   const dir = dirOf(cur.path);
-  const notesLike = files.filter((f) => /\.(one|onepkg|zip|mht|mhtml|html?|docx)$/i.test(f.name));
+  const notesLike = files.filter((f) => /\.(mht|mhtml|html?|docx)$/i.test(f.name));
   if (notesLike.length) { openImport(dir, notesLike.map((f) => ({ path: f.name, file: f }))); return; }
   const parts = [];
   for (const f of files) {
@@ -2040,10 +2040,7 @@ async function runImport() {
   prog.hidden = false;
   $('#import-go').disabled = true;
   const bar = prog.firstElementChild, label = prog.lastElementChild;
-  const importer = new Importer(state.vault, {
-    oneNoteWasm: () => embedded('sak-onenote-wasm').then((b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)),
-    oneNoteWorkerUrl: () => workerUrlAsync(),
-  });
+  const importer = new Importer(state.vault);
   try {
     const report = await importer.run(importEntries, { dest, distill: $('#import-distill').checked, onProgress: (msg, f) => { bar.style.width = Math.round(f * 100) + '%'; label.textContent = msg; } });
     bar.style.width = '100%';
@@ -2065,12 +2062,6 @@ async function runImport() {
     label.textContent = 'Import failed: ' + e.message;
   }
   importEntries = [];
-}
-
-let _workerUrl;
-async function workerUrlAsync() {
-  if (!_workerUrl) _workerUrl = URL.createObjectURL(new Blob([await embeddedText('sak-onenote-worker')], { type: 'text/javascript' }));
-  return _workerUrl;
 }
 
 // ---------------------------------------------------------------- pasted clips (from the Clip to SAK bookmarklet)

@@ -5,8 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "node --test tests/*.test.js",
-    "build": "node build.mjs",
-    "build:onenote": "cd third_party/onenote-converter && wasm-pack build --target web --release --no-pack --out-dir ../../../build/onenote ./renderer"
+    "build": "node build.mjs"
   },
   "repository": {
     "type": "git",

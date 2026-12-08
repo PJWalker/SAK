@@ -25,7 +25,7 @@
     <ul class="feature-list">
       <li><b>Auto-linking</b> — mentions of other notes become links automatically</li>
       <li><b>Semantic search</b> — find notes by meaning, fully offline</li>
-      <li><b>Import</b> — OneNote, web pages, MHT, Word and Markdown</li>
+      <li><b>Import</b> — web pages, MHT, Word and Markdown</li>
     </ul>
   </div>
 </div>
@@ -66,7 +66,7 @@
       </div>
     </div>
     <footer class="side-foot">
-      <button class="icon-btn" id="btn-import" title="Import OneNote, web pages, Word…"><svg viewBox="0 0 20 20"><path d="M10 3v10M6 9l4 4 4-4M4 16h12"/></svg></button>
+      <button class="icon-btn" id="btn-import" title="Import web pages, Word and Markdown…"><svg viewBox="0 0 20 20"><path d="M10 3v10M6 9l4 4 4-4M4 16h12"/></svg></button>
       <button class="icon-btn" id="btn-graph" title="Graph view"><svg viewBox="0 0 20 20"><circle cx="5" cy="6" r="2"/><circle cx="15" cy="5" r="2"/><circle cx="11" cy="15" r="2"/><path d="M7 6.3l6-1M6 7.7l4 5.6M14.3 6.8l-2.6 6.4"/></svg></button>
       <button class="icon-btn" id="btn-palette" title="Commands (Ctrl+/)"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M6 8l2.5 2L6 12M10.5 12.5h3.5"/></svg></button>
       <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)"><svg viewBox="0 0 20 20"><g transform="scale(.8333)" style="stroke-width:1.8"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g></svg></button>
@@ -198,7 +198,7 @@
 <dialog id="import-dialog" class="modal">
   <form method="dialog">
     <h2>Import</h2>
-    <p class="muted">OneNote (<code>.one</code>, <code>.onepkg</code>, a notebook folder or a OneDrive <code>.zip</code> download), web pages (<code>.html</code>, <code>.mht</code>), Word (<code>.docx</code>), Markdown and text. Zips are unpacked.</p>
+    <p class="muted">Web pages (<code>.html</code>, <code>.mht</code>), Word (<code>.docx</code>), Markdown and text. Choose a folder to bring in its subfolders too.</p>
     <div class="drop" id="import-drop">
       <svg viewBox="0 0 48 48" width="40"><path d="M24 8v22M15 21l9 9 9-9M8 36v4h32v-4"/></svg>
       <div>Drop files or folders here</div>
@@ -366,7 +366,7 @@
           <h3>Clipping and importing</h3>
           <div class="help-grid">
             <div>Clip to SAK</div><div>Settings › Clipping has a button to drag to Edge's favourites bar. Click it on any web page to copy the page (or your selection) as clean Markdown. Paste into a new note and the title, source and date fill in.</div>
-            <div>Import</div><div>The <svg class="inline-ic" viewBox="0 0 20 20"><path d="M10 3v10M6 9l4 4 4-4M4 16h12"/></svg> button imports OneNote, Word and web pages.</div>
+            <div>Import</div><div>The <svg class="inline-ic" viewBox="0 0 20 20"><path d="M10 3v10M6 9l4 4 4-4M4 16h12"/></svg> button imports Word documents, web pages and Markdown.</div>
           </div>
         </section>
         <section id="help-keys">
