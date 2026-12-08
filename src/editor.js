@@ -1,11 +1,11 @@
 // CodeMirror 6 markdown editor with wiki-link/tag autocomplete, mention
 // highlighting, smart paste (HTML → Markdown, images → attachments) and
 // formatting shortcuts.
-import { EditorView, keymap, lineNumbers, drawSelection, highlightActiveLine, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars, Decoration, ViewPlugin, MatchDecorator, placeholder } from '@codemirror/view';
-import { EditorState, Compartment, EditorSelection, StateField, StateEffect } from '@codemirror/state';
+import { EditorView, keymap, lineNumbers, gutterLineClass, GutterMarker, drawSelection, highlightActiveLine, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars, Decoration, ViewPlugin, MatchDecorator, placeholder } from '@codemirror/view';
+import { EditorState, Compartment, EditorSelection, StateField, StateEffect, RangeSet } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo as cmUndo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldGutter, foldKeymap, codeFolding, foldAll, unfoldAll, foldEffect, unfoldEffect, foldedRanges, foldable, ensureSyntaxTree } from '@codemirror/language';
+import { syntaxTree, syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldGutter, foldKeymap, codeFolding, foldAll, unfoldAll, foldEffect, unfoldEffect, foldedRanges, foldable, ensureSyntaxTree } from '@codemirror/language';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { tags as t } from '@lezer/highlight';
@@ -223,6 +223,26 @@ const curFindDeco = StateField.define({
  * @param {HTMLElement} parent
  * @param {{getIndex, getPath, onChange, onOpenLink, onPaste, onDropFiles, onLinkMention, getTags}} ctx
  */
+
+// Line numbers sit on the baseline of their line: heading lines are taller, so their
+// gutter cells get a class that gives them the same strut as the heading text.
+class HeadingGutterClass extends GutterMarker { constructor(n) { super(); this.elementClass = 'cm-gutter-h' + n; } }
+const headingGutterMarks = [1, 2, 3, 4, 5, 6].map((n) => new HeadingGutterClass(n));
+const headingGutterField = StateField.define({
+  create: (st) => headingGutterSet(st),
+  update: (v, tr) => (tr.docChanged || syntaxTree(tr.state) !== syntaxTree(tr.startState) ? headingGutterSet(tr.state) : v),
+  provide: (f) => gutterLineClass.from(f),
+});
+function headingGutterSet(state) {
+  const out = [];
+  syntaxTree(state).iterate({ enter: (n) => {
+    const m = /^(?:ATX|Setext)Heading(\d)$/.exec(n.name);
+    if (m) { out.push(headingGutterMarks[m[1] - 1].range(state.doc.lineAt(n.from).from)); return false; }
+    if (n.name === 'FencedCode' || n.name === 'CodeBlock' || n.name === 'FrontMatter') return false;
+  } });
+  return RangeSet.of(out, true);
+}
+
 export function createEditor(parent, ctx) {
   let quietFolds = false;
   const lineNums = new Compartment();
@@ -287,7 +307,7 @@ export function createEditor(parent, ctx) {
         highlightSpecialChars(), history(), drawSelection(), dropCursor(), EditorState.allowMultipleSelections.of(true),
         indentOnInput(), bracketMatching(), closeBrackets(), rectangularSelection(), crosshairCursor(), highlightActiveLine(), highlightSelectionMatches(),
         markdown({ base: markdownLanguage, addKeymap: true }),
-        lineNums.of(showLines ? lineNumbers() : []),
+        lineNums.of(showLines ? lineNumbers() : []), headingGutterField,
         codeFolding({ placeholderText: '…' }),
         foldGutter({ markerDOM: (open) => { const s = document.createElement('span'); s.className = 'cm-fold-marker' + (open ? '' : ' folded'); s.title = open ? 'Fold this section' : 'Show this section'; s.innerHTML = '<svg viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg>'; return s; } }),
         syntaxHighlighting(hl),
