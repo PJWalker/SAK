@@ -244,6 +244,7 @@
         <a href="#help-search">Search and vocabulary</a>
         <a href="#help-tables">Data tables and rates</a>
         <a href="#help-calc">Calculations</a>
+        <a href="#help-follow">Following a note</a>
         <a href="#help-current">Keeping notes current</a>
         <a href="#help-clip">Clipping and importing</a>
         <a href="#help-keys">All shortcuts</a>
@@ -312,8 +313,8 @@
           <p class="muted">Palette › <b>Edit vocabulary</b> opens <code>Vocabulary.md</code>, one line per group of words that search treats as the same:</p>
           <ul class="help-list">
             <li><code>JobSeeker Payment = JSP, Newstart</code>: names for the same thing. Searching any of them finds notes that use any other.</li>
-            <li><code>dole, unemployment benefit -> JobSeeker Payment</code>: lay terms that lead to the official name (one way only).</li>
-            <li>Each note can list client phrasings in its <code>says:</code> front matter (Info panel › Client phrasings). When a search takes a few tries, SAK offers to add the words you used. <b>Search gaps</b> lists searches that found nothing.</li>
+            <li><code>dole, unemployment benefit → JobSeeker Payment</code> (or <code>-&gt;</code>): lay terms that lead to the official name (one way only).</li>
+            <li>Each note can list client phrasings in its <code>phrasings:</code> front matter (Info panel › Client phrasings). When a search takes a few tries, SAK offers to add the words you used. <b>Search gaps</b> lists searches that found nothing.</li>
           </ul>
         </section>
         <section id="help-tables">
@@ -330,13 +331,26 @@
         </section>
         <section id="help-calc">
           <h3>Calculations</h3>
-          <p class="muted">Write a sum as inline code and the note shows the answer. Units and dollars work; nothing goes online. Click a result to edit it.</p>
+          <p class="muted">Anything live goes between <code>{{</code> and <code>}}</code>. Start with <code>=</code> to calculate, as in a spreadsheet. Units and dollars work; nothing goes online. Click a result to edit it.</p>
           <ul class="help-list">
-            <li><code>`#: 3ft * 4ft`</code> shows <b>12 ft^2</b>. <code>`#=: 2 * (3ft + 4ft)`</code> shows the working: <b>2 * (3 ft + 4 ft) = 14 ft</b>.</li>
-            <li><code>`$rate = $150/hr`</code> sets a variable for the rest of the note, so <code>`#: $rate * 40hr`</code> shows <b>$6,000.00</b>.</li>
-            <li>Use a data table value: <code>`#: {{Payment rates#Single}} * 2`</code>. The answer updates when the table changes.</li>
-            <li>A code block marked <code>```math</code> calculates every line; lines starting with <code>#</code> or <code>//</code> are comments.</li>
-            <li>Conversions and functions: <code>`#: 5 km to mi`</code>, <code>`#: 15% * $80`</code>, <code>`#: round($1000 / 7, 2)`</code>.</li>
+            <li><code>{{= 3ft * 4ft}}</code> shows <b>12 ft^2</b>. End with <code>=</code> to show the working: <code>{{= 2 * (3ft + 4ft) =}}</code> shows <b>2 * (3 ft + 4 ft) = 14 ft</b>.</li>
+            <li><code>{{$rate = $150/hr}}</code> sets a variable for the rest of the note (and shows it), so <code>{{= $rate * 40hr}}</code> shows <b>$6,000.00</b>. <code>{{$rate}}</code> shows it again. <code>$150</code> is dollars; <code>$rate</code> is a variable.</li>
+            <li>Use a data table value inside a sum: <code>{{= {{Payment rates#Single}} * 2}}</code>. The answer updates when the table changes.</li>
+            <li><code>{{$income = ?}}</code> is a question you answer while following the note; <code>{{$status = ? single | partnered}}</code> gives a list to pick from. Later sums use the answer.</li>
+            <li>A code block marked <code>```calc</code> calculates every line; <code>//</code> starts a comment.</li>
+            <li>Conversions and functions: <code>{{= 5 km to mi}}</code>, <code>{{= 15% * $80}}</code>, <code>{{= round($1000 / 7, 2)}}</code>.</li>
+          </ul>
+        </section>
+        <section id="help-follow">
+          <h3>Following a note</h3>
+          <p class="muted">Any note with a question or a task list can be followed step by step during a call: click <b>Follow</b> under its title, or palette › <b>Follow this note</b>. Each heading is a step; new steps are added below and earlier ones stay where they are. Ticks and answers are never saved to the note. <kbd>Esc</kbd> goes back to editing.</p>
+          <ul class="help-list">
+            <li>A question is a callout whose bullets are the answers. Each answer's link is where it goes:<br><code>&gt; [!question] Relationship status {{$status = ?}}</code><br><code>&gt; - Single → [[#Single test]]</code><br><code>&gt; - Partnered → [[#Partnered test]]</code></li>
+            <li>An answer without a link goes to the next heading. A link to another note, like <code>[[Rent Assistance#Start]]</code>, runs that note's steps and then comes back.</li>
+            <li>Bullets that start with a comparison make a number question: <code>- 0</code>, <code>- 1–2</code>, <code>- &gt;= 3</code>, or <code>- &gt; {{Rates#Income test &gt; Single}}</code>. Type the number and the first matching bullet is picked.</li>
+            <li>A sum in the question line suggests the answer: <code>&gt; [!question] Over the limit? {{= $income &gt; {{Rates#Limit}}}}</code> suggests <b>Yes</b> when it's true. You can still pick the other.</li>
+            <li><code>&gt; [!success] Payable</code> and <code>&gt; [!failure] Not payable</code> are outcomes. At the end, <b>Summary</b> lists the answers, ready to copy into your notes.</li>
+            <li>Changing an earlier answer clears the steps after it and carries on from there.</li>
           </ul>
         </section>
         <section id="help-current">

@@ -461,7 +461,7 @@ await step('settings dialog changes this computer and this folder', async () => 
 await step('help describes vocabulary, data tables and calculations', async () => {
   await page.keyboard.press('F1');
   const t = await ev(() => document.querySelector('#help-dialog').textContent);
-  for (const w of ['Edit vocabulary', 'JobSeeker Payment = JSP', 'Insert a data table', '{{Payment rates#Single}}', '#: 3ft * 4ft', '$rate = $150/hr', '```math']) if (!t.includes(w)) throw new Error('help missing ' + w);
+  for (const w of ['Edit vocabulary', 'JobSeeker Payment = JSP', 'Insert a data table', '{{Payment rates#Single}}', '{{= 3ft * 4ft}}', '{{$rate = $150/hr}}', '```calc', '[!question]']) if (!t.includes(w)) throw new Error('help missing ' + w);
   await page.screenshot({ path: shots + '/e12-help.png' });
   await page.keyboard.press('Escape');
 });
