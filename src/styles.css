@@ -910,3 +910,12 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .follow-sum-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .follow-summary pre { margin: 0; white-space: pre-wrap; font-family: var(--mono); font-size: .85em; background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
 body.following #fmt-bar { display: none !important; }
+
+/* ---------------------------------------------------------------- diagrams (Mermaid) */
+.mermaid-diagram { display: flex; justify-content: center; margin: .6em 0 1em; overflow-x: auto; }
+.mermaid-diagram svg { max-width: 100%; height: auto; }
+.mermaid-wait { color: var(--ink-3); font-size: 13px; padding: 12px; }
+.mermaid-error { color: var(--bad); font-size: 13px; padding: 8px 12px; border: 1px dashed color-mix(in srgb, var(--bad) 50%, transparent); border-radius: 8px; }
+.follow-chart { margin: 0; flex: none; }
+.follow-chart g.node { cursor: pointer; }
+.follow-chart g.node:hover > :is(rect, polygon, path, circle) { filter: brightness(.96); stroke-width: 2px; }

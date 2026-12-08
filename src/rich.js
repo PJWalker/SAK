@@ -12,6 +12,7 @@ import { Plugin, PluginKey, TextSelection, NodeSelection } from '@tiptap/pm/stat
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { findAll } from './findreplace.js';
 import { Calc, isMathLang, scanValues, isRefValue } from './calc.js';
+import { drawInto } from './flowchart.js';
 
 const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 
@@ -328,6 +329,26 @@ function closeValue(view, from, to, text) {
   view.dispatch(tr.setStoredMarks([]));
   return true;
 }
+// ```mermaid blocks: the diagram is drawn under the source
+const mermaidKey = new PluginKey('sakMermaid');
+function buildMermaid(doc) {
+  const decos = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name !== 'codeBlock') return true;
+    if (/^mermaid$/i.test(node.attrs.language || '') && node.textContent.trim()) {
+      const code = node.textContent;
+      decos.push(Decoration.widget(pos + node.nodeSize, () => { const d = document.createElement('div'); d.contentEditable = 'false'; drawInto(d, code); return d; }, { side: -1, key: 'mm' + code.length + ':' + code.slice(0, 40) + code.slice(-40), ignoreSelection: true }));
+    }
+    return false;
+  });
+  return DecorationSet.create(doc, decos);
+}
+const SakMermaid = Extension.create({
+  name: 'sakMermaid',
+  addProseMirrorPlugins() {
+    return [new Plugin({ key: mermaidKey, state: { init: (_, st) => buildMermaid(st.doc), apply: (tr, old, _o, st) => (tr.docChanged ? buildMermaid(st.doc) : old) }, props: { decorations: (st) => mermaidKey.getState(st) } })];
+  },
+});
 const SakCalc = Extension.create({
   name: 'sakCalc',
   addProseMirrorPlugins() {
@@ -692,6 +713,7 @@ export function createRichEditor(parent, ctx) {
       SakFold.configure({ onChange: (keys) => { if (!suppress) ctx.onFoldChange?.(keys); } }),
       SakCalc,
       SakExpr,
+      SakMermaid,
       DataRef.configure({ resolveValue: (ref) => ctx.resolveValue?.(ref), onOpen: (ref) => ctx.onOpenValue?.(ref) }),
       SakDecorations.configure({ getCtx: () => ({ index: ctx.getIndex(), path: ctx.getPath() }) }),
       SakSuggest.configure({

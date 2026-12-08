@@ -10,6 +10,8 @@ if (!fs.existsSync('build/model.bin') || !fs.existsSync('build/sparse.bin')) run
 const common = { loader: { '.dic': 'text', '.aff': 'text' }, bundle: true, minify: !process.env.DEV, sourcemap: process.env.DEV ? 'inline' : false, format: 'iife', target: ['chrome120'], legalComments: 'none', write: false, logLevel: 'warning', logOverride: { 'empty-import-meta': 'silent' }, define: { 'process.env.NODE_ENV': '"production"' } };
 const main = await esbuild.build({ ...common, entryPoints: ['src/main.js'] });
 const js = main.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
+// Mermaid (diagrams and flowcharts): its own bundle, gzipped, loaded the first time a diagram is drawn
+const mermaidJs = (await esbuild.build({ ...common, entryPoints: ['src/mermaid-entry.js'] })).outputFiles[0].text;
 // the "Clip to SAK" bookmarklet: a javascript: URL the user drags to the favourites bar
 const clip = (await esbuild.build({ ...common, minify: true, sourcemap: false, entryPoints: ['src/clipper.js'] })).outputFiles[0].text.trim();
 const bookmarklet = 'javascript:' + encodeURIComponent(clip).replace(/'/g, '%27');
@@ -20,6 +22,7 @@ const payload = (id, buf, gzip) => `<script type="application/octet-stream" id="
 const payloads = [
   payload('sak-model', fs.readFileSync('build/model.bin'), false),
   payload('sak-sparse', fs.readFileSync('build/sparse.bin'), true),
+  payload('sak-mermaid', Buffer.from(mermaidJs), true),
 ].join('\n');
 
 let html = fs.readFileSync('src/index.html', 'utf8');

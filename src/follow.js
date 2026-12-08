@@ -134,10 +134,11 @@ export function suggestAnswer(q, r, calc) {
  * The Follow view. `deps`:
  *   getText(path) → note text · resolve(target, from) → path · titleOf(path)
  *   render(md, from, ctx) → DocumentFragment of rendered Markdown, where ctx = {calc, inputs, ask(name, choices, label) → element}
- *   setRefs(from) / resetRefs() · onClose() · copy(text) · openNote(path)
+ *   setRefs(from) / resetRefs() · onClose() · copy(text)
+ *   chart(el, path, trail, pick(key)) draws the flowchart (optional)
  */
-export function createFollow(root, startPath, deps) {
-  const st = { path: [], answers: {}, inputs: {}, ticks: {}, nexts: {} };
+export function createFollow(root, startPath, deps, { view = 'steps' } = {}) {
+  const st = { path: [], answers: {}, inputs: {}, ticks: {}, nexts: {}, view };
   const flows = new Map();
   const flowOf = (p) => { if (!flows.has(p)) flows.set(p, parseFlow(deps.getText(p) || '')); return flows.get(p); };
   const sectionAt = (step) => flowOf(step.path).find((s) => s.key === step.key) || flowOf(step.path)[0];
@@ -205,8 +206,34 @@ export function createFollow(root, startPath, deps) {
   const body = el('div', { class: 'follow-body' });
   root.replaceChildren(head, body);
 
+  /** From the flowchart: go back to a step already taken, or start from that step. */
+  function pickStep(key) {
+    st.view = 'steps';
+    let i = -1;
+    st.path.forEach((s, k) => { if (s.path === startPath && s.key === key) i = k; });
+    if (i >= 0) { cut(i); for (const k of Object.keys(st.answers)) if (k.startsWith(i + ':')) delete st.answers[k]; delete st.nexts[i]; }
+    else { st.path = [{ path: startPath, key, stack: [] }]; st.answers = {}; st.ticks = {}; st.nexts = {}; }
+    draw(true);
+  }
+  function drawHead() {
+    head.replaceChildren(
+      el('strong', { class: 'follow-title' }, (st.view === 'chart' ? 'Flowchart: ' : 'Following: ') + deps.titleOf(startPath)),
+      deps.chart ? el('button', { type: 'button', class: 'btn small', 'aria-pressed': String(st.view === 'chart'), title: st.view === 'chart' ? 'Back to the steps' : 'See the whole workflow as a flowchart', onclick: () => { st.view = st.view === 'chart' ? 'steps' : 'chart'; draw(); } }, st.view === 'chart' ? 'Steps' : 'Flowchart') : null,
+      el('button', { type: 'button', class: 'btn small', disabled: st.view === 'chart' || st.path.length < 2, onclick: () => { const i = st.path.length - 2; cut(i); for (const k of Object.keys(st.answers)) if (k.startsWith(i + ':')) delete st.answers[k]; delete st.nexts[i]; draw(); } }, 'Back'),
+      el('button', { type: 'button', class: 'btn small', onclick: () => { st.path = first ? [first] : []; st.answers = {}; st.inputs = {}; st.ticks = {}; st.nexts = {}; flows.clear(); draw(); } }, 'Start again'),
+      el('button', { type: 'button', class: 'btn small', title: 'Back to editing (Esc)', onclick: () => deps.onClose() }, 'Close'),
+    );
+  }
+
   let summaryText = '';
   function draw(scrollToEnd) {
+    if (st.view === 'chart' && deps.chart) {
+      drawHead();
+      const box = el('div', { class: 'follow-chart' });
+      body.replaceChildren(box);
+      deps.chart(box, startPath, { steps: st.path.map((s) => (s.path === startPath ? s : { key: '\u0000' })), answers: st.answers }, pickStep);
+      return;
+    }
     const focused = root.querySelector(':focus')?.dataset.key;
     const calc = new Calc();
     const cards = [];
@@ -293,12 +320,7 @@ export function createFollow(root, startPath, deps) {
     body.replaceChildren(...cards);
     body.scrollTop = y;
     if (focused) root.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
-    head.replaceChildren(
-      el('strong', { class: 'follow-title' }, 'Following: ' + deps.titleOf(startPath)),
-      el('button', { type: 'button', class: 'btn small', disabled: st.path.length < 2, onclick: () => { const i = st.path.length - 2; cut(i); for (const k of Object.keys(st.answers)) if (k.startsWith(i + ':')) delete st.answers[k]; delete st.nexts[i]; draw(); } }, 'Back'),
-      el('button', { type: 'button', class: 'btn small', onclick: () => { st.path = first ? [first] : []; st.answers = {}; st.inputs = {}; st.ticks = {}; st.nexts = {}; flows.clear(); draw(); } }, 'Start again'),
-      el('button', { type: 'button', class: 'btn small', title: 'Back to editing (Esc)', onclick: () => deps.onClose() }, 'Close'),
-    );
+    drawHead();
     if (scrollToEnd) {
       const lastCard = body.querySelector('.follow-step:last-of-type');
       const target = body.querySelector('.follow-summary') || lastCard;

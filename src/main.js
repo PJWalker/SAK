@@ -4,6 +4,7 @@ import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, pl
 import { createEditor } from './editor.js';
 import { createRichEditor, valueLook } from './rich.js';
 import { createFollow, isFollowable } from './follow.js';
+import { flowchartOf, drawInto, nodeIdAt } from './flowchart.js';
 import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
@@ -1774,6 +1775,7 @@ const COMMANDS = [
   ['fixsafe', 'Fix safe issues in this note (spelling and deletions are left to you)', '', () => fixSafe()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
   ['follow', 'Follow this note step by step (during a call)', '', () => followNote()],
+  ['flowchart', 'Show this workflow as a flowchart', '', () => followNote(undefined, 'chart')],
   ['dupes', 'Find duplicate notes', '', () => findAllDuplicates()],
   ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
   ['table', 'Insert a data table', '', () => insertDataTable()],
@@ -2379,7 +2381,7 @@ function followRender(md, from, ctx) {
   });
   return frag;
 }
-function followNote(path = state.current?.path) {
+function followNote(path = state.current?.path, view = 'steps') {
   if (!path) return;
   closeFollow();
   const box = $('#follow');
@@ -2395,7 +2397,13 @@ function followNote(path = state.current?.path) {
     resetRefs: () => setRefResolver((ref) => resolveValue(ref)?.value ?? null),
     onClose: () => closeFollow(true),
     copy: copyText,
-  });
+    chart: (el, p, trail, pick) => {
+      const text = p === state.current?.path ? state.current.text : state.index.text.get(p) || '';
+      const { code, nodes } = flowchartOf(text, titleOf(p), trail);
+      el.onclick = (e) => { const id = nodeIdAt(e.target); if (id && nodes.has(id)) pick(nodes.get(id)); };
+      drawInto(el, code);
+    },
+  }, { view });
   box.onclick = (e) => {
     const a = e.target.closest('a');
     if (!a) return;
@@ -2426,6 +2434,7 @@ function metaItems(path, live) {
     u?.opens ? h('span', { class: 'muted' }, `Opened ${u.opens}×`) : null,
     btn('History', 'Earlier versions of this note', () => openPageHistory(path)),
     live && isFollowable(state.index.text.get(path) || '') ? btn('Follow', 'Step through this note during a call', () => followNote(path)) : null,
+    live && /^>\s*\[!question\]/mi.test(state.index.text.get(path) || '') ? btn('Flowchart', 'See this workflow as a flowchart', () => followNote(path, 'chart')) : null,
   ].filter(Boolean);
 }
 const THUMB_UP = 'M7 11v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3a4 4 0 0 0 4-4V6a2 2 0 0 1 4 0v5h3a2 2 0 0 1 2 2l-1 5a2 3 0 0 1-2 2h-7a3 3 0 0 1-3-3';
@@ -2760,6 +2769,7 @@ function embedHtml(md, from, depth, ctx = null) {
     });
   const frag = sanitize(marked.parse(markValues(md, store), { gfm: true }));
   renderCalcs(frag, from, store, ctx);
+  frag.querySelectorAll('pre > code.language-mermaid').forEach((c) => { const d = h('div'); c.parentElement.replaceWith(d); drawInto(d, c.textContent); });
   return frag;
 }
 function renderEmbed(target, heading) {

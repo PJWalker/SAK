@@ -129,6 +129,32 @@ await step('the note view shows inputs as placeholders', async () => {
   await page.screenshot({ path: shots + '/f3-note.png' });
 });
 
+await step('flowchart: drawn from the questions, path highlighted, click a step to follow from it', async () => {
+  await ev(() => __sakTest.openNote('Income change.md'));
+  await page.locator('#note-meta button:text-is("Follow")').click();
+  await page.locator('#follow input.follow-input').first().fill('500');
+  await page.locator('#follow input.follow-input').first().press('Enter');
+  await page.locator('#follow .follow-a:text-is("Single")').click();
+  await page.locator('#follow .follow-head button:text-is("Flowchart")').click();
+  await until(() => document.querySelectorAll('#follow .follow-chart svg g.node').length >= 7, null, 20000);
+  const labels = await ev(() => [...document.querySelectorAll('#follow .follow-chart g.node')].map((g) => g.textContent.trim()));
+  for (const w of ['Start', 'Relationship status', 'Over the income limit?', '✓ Under the limit: Payable', '✕ Over the limit: Not payable']) if (!labels.includes(w)) throw new Error(JSON.stringify(labels));
+  const seen = await ev(() => [...document.querySelectorAll('#follow .follow-chart g.node.seen')].length);
+  if (seen < 3) throw new Error('highlight ' + seen);
+  await page.screenshot({ path: shots + '/f4-chart.png' });
+  await page.locator('#follow .follow-chart g.node', { hasText: 'Partnered test' }).click();
+  await until(() => [...document.querySelectorAll('#follow .follow-step h3')].map((x) => x.textContent).join('|') === 'Partnered test');
+  await page.keyboard.press('Escape');
+});
+
+await step('```mermaid blocks draw in the editor', async () => {
+  await ev(() => __sak.vault.write('Diagram.md', 'A diagram:\n\n```mermaid\nflowchart LR\n  A[Call] --> B{ID ok?}\n  B -->|Yes| C[Help]\n```\n'));
+  await ev(() => __sakTest.scan());
+  await ev(() => __sakTest.openNote('Diagram.md'));
+  await until(() => document.querySelectorAll('.rich .mermaid-diagram svg g.node').length === 3, null, 20000);
+  await page.screenshot({ path: shots + '/f5-mermaid.png' });
+});
+
 console.log(errors.length ? 'ERRORS:\n' + errors.join('\n') : '\nno errors');
 await b.close(); srv.close();
 process.exit(errors.length ? 1 : 0);
