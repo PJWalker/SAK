@@ -295,23 +295,31 @@ export class Vault {
    */
   async move(from, to) {
     if (from === to) return;
+    // A change of case only: go through a temporary name, as Windows sees both as one file
+    if (from.toLowerCase() === to.toLowerCase()) {
+      const tmp = joinPath(dirOf(to), `.sak-rename-${Date.now().toString(36)}-${baseName(to)}`);
+      await this.move(from, tmp);
+      await this.move(tmp, to);
+      return;
+    }
     let fh = null, dh = null;
     try { fh = await this._retry(() => this.fileHandle(from), from); } catch (e) { if (e.name !== 'TypeMismatchError' && e.name !== 'NotFoundError') throw e; }
     if (!fh) dh = await this._retry(() => this.dir(from), from);
     const h = fh || dh;
-    if (typeof h.move === 'function') {
+    // Native rename where Edge supports it. On a real folder Edge may refuse it
+    // (it only promises move() inside its own storage), so one failed try is
+    // remembered and later moves copy instead.
+    if (typeof h.move === 'function' && !this.noNativeMove) {
       try {
-        await this._retry(async () => {
-          const dest = await this.dir(dirOf(to), true);
-          if (dirOf(from) === dirOf(to)) await h.move(baseName(to)); else await h.move(dest, baseName(to));
-        });
+        const dest = await this.dir(dirOf(to), true);
+        if (dirOf(from) === dirOf(to)) await h.move(baseName(to)); else await h.move(dest, baseName(to));
         this._moved(from, to);
         return;
       } catch (e) {
         // a slow rename may have gone through after all
         if (await this.exists(to) && !(await this.exists(from))) { this._moved(from, to); return; }
-        if (fh) throw e;
-        // some versions can't move folders: copy instead (below)
+        if (await this.exists(to)) throw e; // something is in the way: don't overwrite it
+        if (e?.name !== 'NotFoundError') this.noNativeMove = true;
       }
     }
     await this.copyTree(from, to);

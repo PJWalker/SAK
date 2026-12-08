@@ -1,9 +1,10 @@
-// Payment rates import: turn saved DSS Social Security Guide pages (or pasted
-// tables) into rates notes made of data tables, so {{Rates note#Row > Column}}
-// and calculations always quote the current figures.
+// Payment rates import: turn "A guide to Australian Government payments" (the
+// Word version), saved web pages or pasted tables into rates notes made of data
+// tables, so {{Rates note#Row > Column}} and calculations always quote the
+// current figures.
 //
-// Everything is local: the user saves the page in Edge (Ctrl+S) or copies the
-// table, and SAK reads that. Nothing is fetched.
+// Everything is local: the user downloads the guide or copies a table, and SAK
+// reads that. Nothing is fetched.
 //
 // A rates note keeps the imported tables between two marker comments. Text the
 // user writes outside the markers is kept on every update.
@@ -137,6 +138,58 @@ export function ratesFromHtml(html) {
   return { title, url, asAt: findAsAt(doc.body?.textContent || ''), tables };
 }
 
+export const GUIDE_URL = 'https://www.servicesaustralia.gov.au/guide-to-australian-government-payments';
+export const GUIDE_NAME = 'A guide to Australian Government payments';
+
+/**
+ * Rates from "A guide to Australian Government payments" (the Word version,
+ * converted to HTML by mammoth). The guide is one long document, so it is split
+ * into one rates note per payment: at the highest heading level that is used
+ * for many sections. Sections without rates tables are skipped.
+ */
+export function guideSections(html, { url = GUIDE_URL, asAt = null } = {}) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const body = doc.body;
+  const text = body?.textContent || '';
+  asAt ||= findAsAt(text);
+  const heads = [...body.querySelectorAll('h1,h2,h3,h4')];
+  const count = (l) => heads.filter((h) => h.tagName === 'H' + l).length;
+  const level = [1, 2, 3, 4].find((l) => count(l) >= 5) || [1, 2, 3, 4].find((l) => count(l) > 0) || 0;
+  const sections = [];
+  let cur = { title: '', tables: [] };
+  let sub = '';
+  // walk top-level blocks in order (mammoth output is flat)
+  for (const el of body.querySelectorAll('h1,h2,h3,h4,h5,h6,table,p')) {
+    if (el.closest('table') && el.tagName !== 'TABLE') continue;
+    if (/^H\d$/.test(el.tagName)) {
+      const l = Number(el.tagName[1]);
+      const t = clean(el.textContent);
+      if (!t) continue;
+      if (l <= level) { if (cur.tables.length) sections.push(cur); cur = { title: t, tables: [] }; sub = ''; }
+      else sub = t;
+      continue;
+    }
+    if (el.tagName === 'P') {
+      // short bold paragraphs work as headings in some Word files
+      const b = el.querySelector('strong,b');
+      const t = clean(el.textContent);
+      if (b && t && t.length < 90 && clean(b.textContent) === t) sub = t;
+      continue;
+    }
+    if (el.querySelector('table')) continue;
+    const grid = gridOf(el);
+    if (isRateTable(grid)) cur.tables.push({ heading: sub || cur.title, grid });
+  }
+  if (cur.tables.length) sections.push(cur);
+  return sections.map((sec) => ({
+    title: pageTitle(sec.title || GUIDE_NAME),
+    url: `${url}#${slugId(sec.title || 'rates')}`,
+    asAt,
+    tables: sec.tables,
+    sourceName: GUIDE_NAME,
+  }));
+}
+
 /** Markdown for the imported tables, each with a ^id from its heading. */
 export function tablesMarkdown(tables) {
   const ids = new Set();
@@ -159,12 +212,12 @@ const yamlStr = (s) => (/^[\w .,/()-]+$/.test(s) && !/^\d/.test(s) ? s : JSON.st
  * The rates note text: new, or `existing` with only its marked block and
  * rate fields in front matter replaced.
  */
-export function buildRatesNote({ title, url, asAt, tables, today }, existing = null) {
+export function buildRatesNote({ title, url, asAt, tables, today, sourceName }, existing = null) {
   const block = `${START}\n\n${tablesMarkdown(tables)}\n\n${END}`;
   const fields = { source: url || null, 'rates-as-at': asAt || null, imported: today, checked: today };
   if (existing == null) {
     const fm = ['---', `title: ${yamlStr(title)}`, 'tags: [rates]', ...Object.entries(fields).filter(([, v]) => v).map(([k, v]) => `${k}: ${yamlStr(v)}`), '---'].join('\n');
-    return `${fm}\n\nImported from ${url ? `[the DSS Social Security Guide](${url})` : 'a saved page'}. Use a figure elsewhere with \`{{${title}#Row > Column}}\`, or in a calculation: \`#: {{${title}#Row > Column}} * 2\`.\n\n${block}\n\nYour own notes go here, outside the imported part, and are kept when the rates are updated.\n`;
+    return `${fm}\n\nImported from ${url ? `[${sourceName ? `“${sourceName}”` : 'a saved page'}](${url})` : 'a saved page'}. Use a figure elsewhere with \`{{${title}#Row > Column}}\`, or in a calculation: \`#: {{${title}#Row > Column}} * 2\`.\n\n${block}\n\nYour own notes go here, outside the imported part, and are kept when the rates are updated.\n`;
   }
   let { raw, body } = splitFrontmatter(existing);
   // front matter: replace or add our fields, keep everything else as written

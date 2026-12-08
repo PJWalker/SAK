@@ -159,7 +159,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .doc .pane-edit { flex: 1; overflow: auto; min-width: 0; }
 .title-input { display: block; width: 100%; max-width: var(--doc-w); margin: 34px auto 4px; padding: 0 36px; border: 0; outline: 0; background: transparent; font: 700 30px/1.2 var(--font-display); letter-spacing: -.015em; color: var(--ink); }
 .title-input::placeholder { color: var(--ink-3); }
-.editor { max-width: var(--doc-w); margin: 0 auto; padding: 0 30px 40vh; }
+.editor { max-width: var(--doc-w); margin: 0 auto; padding: 0 30px 24px; }
 .empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; color: var(--ink-2); gap: 6px; justify-items: center; animation: fade .3s; }
 .empty h2 { margin: 12px 0 0; font: 600 20px var(--font-display); color: var(--ink); }
 .empty .e1 { fill: var(--bg-3); stroke: none; } .empty .e2 { fill: var(--bg); stroke: var(--line-2); } .empty .e3 { stroke: var(--line-2); stroke-width: 3; }
@@ -338,7 +338,7 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .rich-wrap { max-width: var(--doc-w); margin: 0 auto; }
 .rich.prose { font-size: var(--doc-font); }
 .cm-editor { font-size: calc(var(--doc-font) - .5px) !important; }
-.rich.prose { padding: 8px 36px 40vh; max-width: none; outline: none; min-height: 50vh; caret-color: var(--accent); }
+.rich.prose { padding: 8px 36px 24px; max-width: none; outline: none; min-height: 12em; caret-color: var(--accent); }
 .rich.prose > :first-child { margin-top: .4em; }
 .rich p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--ink-3); float: left; height: 0; pointer-events: none; }
 .rich .wikilink { color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 4px; padding: 0 3px; cursor: pointer; }
@@ -500,7 +500,7 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .hint.bad { color: var(--bad); }
 
 /* ---------------------------------------------------------------- settings */
-.modal.settings { width: min(720px, 94vw); }
+.modal.settings { width: min(720px, 94vw); margin-bottom: auto; max-height: calc(100vh - 16px); }
 .modal.settings form { padding: 0; gap: 0; }
 .set-tabs { display: flex; justify-content: center; gap: 4px; padding: 10px 12px 8px; border-bottom: 1px solid var(--line); background: var(--bg-2); border-radius: var(--radius) var(--radius) 0 0; }
 .set-tabs button { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 76px; padding: 6px 10px 5px; border: 0; border-radius: 8px; background: none; color: var(--ink-2); font-size: 12px; cursor: pointer; }
@@ -630,7 +630,7 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .fmt-bar button:disabled { opacity: .35; cursor: default; }
 .fmt-bar svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .fmt-bar svg .fill { fill: currentColor; opacity: .25; stroke: none; }
-.fmt-bar select { height: 28px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); color: var(--ink); padding: 0 6px; font-size: 13px; }
+.fmt-bar select { height: 28px; border: 1px solid var(--line-2); border-radius: 6px; color: var(--ink); padding: 0 28px 0 8px; font-size: 13px; appearance: none; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2385858f' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 8l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 8px center / 14px; }
 .fmt-sep { width: 1px; height: 18px; background: var(--line-2); margin: 0 4px; }
 .fmt-table { display: inline-flex; align-items: center; gap: 2px; }
 .fmt-label { font-size: 12px; color: var(--ink-3); margin-right: 2px; }
@@ -733,3 +733,29 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+/* ---------------------------------------------------------------- end-of-note feedback */
+.note-feedback { max-width: var(--doc-w); margin: 20px auto 40vh; padding: 0 36px; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.nf-q { margin-right: 6px; }
+.nf-btn { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); color: var(--ink-3); cursor: pointer; }
+.nf-btn svg { width: 18px; height: 18px; }
+.nf-btn:hover { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--line-2)); }
+.nf-btn.down:hover { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, var(--line-2)); }
+.nf-btn.on { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, var(--bg)); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.nf-btn.down.on { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, var(--bg)); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+.nf-age { margin-left: 6px; font-size: 12px; }
+@media print { .note-feedback { display: none !important; } }
+
+/* ---------------------------------------------------------------- Pinned pane (bottom of Files) */
+#pane-files.on { display: flex; flex-direction: column; overflow: hidden; }
+#pane-files > .tree { flex: 1; min-height: 0; overflow: auto; }
+.pins-pane { flex: none; max-height: 40%; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.pins-head { display: flex; align-items: center; gap: 4px; width: 100%; padding: 7px 10px 5px; border: 0; background: none; color: var(--ink-3); font: 600 11.5px var(--font); text-transform: uppercase; letter-spacing: .05em; cursor: pointer; text-align: left; }
+.pins-head:hover { color: var(--ink-2); }
+.pins-head .chev { width: 14px; height: 14px; transform: rotate(90deg); transition: transform .15s; }
+.pins-pane.closed .pins-head .chev { transform: none; }
+.pins-pane.closed .pins-list { display: none; }
+.pins-list { overflow: auto; padding: 0 0 6px; }
+.pin-item .pin-x { margin-left: auto; width: 22px; height: 22px; opacity: 0; }
+.pin-item:hover .pin-x, .pin-item:focus-within .pin-x { opacity: .7; }
+.pin-item .pin-x svg { width: 12px; height: 12px; }

@@ -190,7 +190,7 @@ await step('graph', async () => {
   await page.click('#graph-close');
 });
 await step('dark theme', async () => {
-  await page.click('#btn-theme');
+  await ev(() => window.__sakTest.setPref('theme', 'dark'));
   await ev(() => window.__sakTest.openNote('Project Apollo.md'));
   await page.waitForTimeout(400);
   await page.screenshot({ path: shots + '/10-dark.png' });

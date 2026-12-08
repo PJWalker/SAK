@@ -13,7 +13,7 @@ import { htmlToMarkdown, distillHtml, isRichHtml } from './htmlmd.js';
 import { embedded, embeddedText } from './assets.js';
 import { Importer } from './importers/index.js';
 import { parseMht } from './importers/mht.js';
-import { ratesFromHtml, tablesFromText, buildRatesNote, diffRates, pageTitle } from './rates.js';
+import { ratesFromHtml, tablesFromText, buildRatesNote, diffRates, pageTitle, guideSections } from './rates.js';
 import { drawGraph } from './graph.js';
 import { merge3 } from './merge.js';
 import { extractSection, mergeLinked, headingsOf } from './refactor.js';
@@ -80,7 +80,7 @@ function toast(msg, { action, onAction, bad, ms = 3800 } = {}) {
 const popupParams = (() => { const m = /^#popup=([^&]*)(?:&h=(.*))?$/.exec(location.hash); return m ? { path: decodeURIComponent(m[1]), heading: m[2] ? decodeURIComponent(m[2]) : null } : null; })();
 const IS_POPUP = !!popupParams;
 /** Settings that belong to this computer (the folder's settings live in .sak/settings.json). */
-const PREF_DEFAULTS = { theme: 'system', fontSize: 16, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
+const PREF_DEFAULTS = { pinsOpen: true, theme: 'system', fontSize: 16, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
 const prefs = { ...PREF_DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('sak.prefs') || '{}'); } catch { return {}; } })() };
 if (!localStorage.getItem('sak.prefs') && localStorage.getItem('sak.theme')) prefs.theme = localStorage.getItem('sak.theme');
 prefs.writing = { ...WRITING_DEFAULTS, ...(prefs.writing || {}) };
@@ -410,6 +410,7 @@ function initUi() {
     onSelection: () => syncFormatBar(),
   });
   initFormatBar();
+  $('#pins-head').onclick = () => { setPref('pinsOpen', !prefs.pinsOpen); renderPins(); };
 
   // side tabs
   $$('#side-tabs button').forEach((b) => (b.onclick = () => sideTab(b.dataset.tab)));
@@ -424,7 +425,6 @@ function initUi() {
   $('#btn-graph').onclick = openGraph;
   $('#btn-help').onclick = () => $('#help-dialog').showModal();
   $('#btn-palette').onclick = () => openPalette('>');
-  $('#btn-theme').onclick = () => setPref('theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   $('#btn-settings').onclick = () => openSettings();
   $('#btn-back').onclick = () => goBack();
   $('#btn-forward').onclick = () => goForward();
@@ -470,6 +470,10 @@ function initUi() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow().then(() => flushHistory()); });
   window.addEventListener('beforeunload', (e) => { if (state.current?.dirty) { saveNow(); e.preventDefault(); } });
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenus(); });
+  // A second right-click while SAK's menu is open shows Edge's own menu instead
+  let nativeNext = false;
+  window.addEventListener('pointerdown', (e) => { nativeNext = e.button === 2 && !$('#ctx-menu').hidden && !e.target.closest('.menu'); }, true);
+  window.addEventListener('contextmenu', (e) => { if (nativeNext) { nativeNext = false; closeMenus(); e.stopImmediatePropagation(); } }, true);
   window.addEventListener('blur', () => { saveNow(); closeMenus(); });
   // mouse back/forward buttons
   window.addEventListener('mouseup', (e) => { if (e.button === 3) { e.preventDefault(); goBack(); } else if (e.button === 4) { e.preventDefault(); goForward(); } });
@@ -551,6 +555,7 @@ function onKey(e) {
   else if (mod && !e.shiftKey && k === 'h' && state.current && !e.target.closest?.('dialog')) { stop(); openFind(true); }
   else if (mod && e.key === ',') { stop(); openSettings(); }
   else if (mod && !e.shiftKey && k === 'n') { e.preventDefault(); newNote(); }
+  else if (mod && e.shiftKey && !e.altKey && k === 'n') { stop(); newFolder(state.current ? dirOf(state.current.path) : ''); }
   else if (mod && !e.shiftKey && k === 's') { e.preventDefault(); saveNow().then(() => toast('Saved')); }
   else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); sideTab('search'); $('#app').classList.remove('no-side'); $('#search-input').focus(); $('#search-input').select(); }
   else if (mod && !e.shiftKey && k === 'e' && !e.target.closest?.('.cm-editor, .ProseMirror')) { e.preventDefault(); cycleMode(); }
@@ -582,7 +587,7 @@ function countNotes(node) { let n = node.files.filter(isNote).length; for (const
 
 function renderTree() {
   const tree = $('#tree');
-  const scrollTop = tree.parentElement.scrollTop;
+  const scrollTop = tree.scrollTop;
   tree.replaceChildren();
   const coll = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
   const render = (node, parent) => {
@@ -605,7 +610,8 @@ function renderTree() {
     }
   };
   render(buildTree(), tree);
-  tree.parentElement.scrollTop = scrollTop;
+  tree.scrollTop = scrollTop;
+  renderPins();
   if (!tree._wired) wireTree(tree);
 }
 
@@ -643,7 +649,7 @@ function wireTree(tree) {
     ];
     if (it && isDir && it.dataset.note) items.push(null, ['Open folder note', () => openNote(it.dataset.note)], ['Open in a window', () => openPopup(it.dataset.note)], ['Unlink folder note…', () => unlinkFolderNote(it)], ['Delete folder note', () => del(it.dataset.note, false)]);
     else if (it && isDir) items.push(null, ['Add folder note', () => addFolderNote(p)]);
-    if (it && !isDir && isNote(p)) items.push(null, [state.pins.includes(p) ? 'Unpin from start screen' : 'Pin to start screen', () => togglePin(p)], ['Open in a window', () => openPopup(p)], ['Page history…', () => openPageHistory(p)], ['Turn into a folder note', () => makeFolderNote(p)]);
+    if (it && !isDir && isNote(p)) items.push(null, [state.pins.includes(p) ? 'Unpin' : 'Pin', () => togglePin(p)], ['Open in a window', () => openPopup(p)], ['Page history…', () => openPageHistory(p)], ['Turn into a folder note', () => makeFolderNote(p)]);
     if (it) items.push(null, ['Rename', () => inlineRename(it)], ['Duplicate', () => duplicate(p)], [isDir ? 'Delete folder' : 'Delete', () => del(p, isDir), 'danger']);
     if (!it) items.push(null, ['Trash…', () => openTrash()]);
     else if (isDir) items.push(null, ['Trash…', () => openTrash()]);
@@ -708,11 +714,14 @@ function inlineRename(item, { unchanged } = {}) {
   const finish = async (ok) => {
     if (done) return; done = true;
     const v = input.value.trim();
-    if (ok && v && v !== (isNote(p) ? stem(p) : baseName(p))) {
-      if (isDir) await renameFolder(p, safeName(v));
-      else await movePath(p, joinPath(dirOf(p), safeName(v) + (isNote(p) ? '.' + extOf(p) : '')));
-    } else if (ok && unchanged) unchanged();
-    else renderTree();
+    input.disabled = true;
+    try {
+      if (ok && v && v !== (isNote(p) ? stem(p) : baseName(p))) {
+        if (isDir) await renameFolder(p, safeName(v));
+        else await movePath(p, joinPath(dirOf(p), safeName(v) + (isNote(p) ? '.' + extOf(p) : '')));
+      } else if (ok && unchanged) unchanged();
+    } catch (e) { toast(`Couldn’t rename: ${e.message || e.name}`, { bad: true }); }
+    if (input.isConnected) renderTree();
   };
   input.onkeydown = (e) => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); e.stopPropagation(); };
   input.onblur = () => finish(!unchanged);
@@ -821,6 +830,7 @@ async function openNote(path, { heading, offset, noHistory, focusTitle, column, 
   state.current = { path, text, base: text, lastModified, dirty: false, original: text, openedLM: lastModified };
   if (state.miller.on) renderColumns();
   updateNavButtons();
+  renderPins();
   hideBanner();
   if (!IS_POPUP) localStorage.setItem('sak.last.' + state.vault.name, path);
   else document.title = `${stem(path)} — SAK`;
@@ -1090,11 +1100,18 @@ async function del(p, isDir) {
 async function movePath(from, to) {
   if (from === to) return;
   await saveNow();
-  if (await state.vault.exists(to)) { toast(`“${baseName(to)}” already exists there`, { bad: true }); renderTree(); return; }
+  // Windows folders ignore case: "jobseeker" → "JobSeeker" is the same file, not a clash
+  const caseOnly = from.toLowerCase() === to.toLowerCase();
+  if (!caseOnly && await state.vault.exists(to)) { toast(`“${baseName(to)}” already exists there`, { bad: true }); renderTree(); return; }
   const moved = [...state.index.notes.keys()].filter((p) => p === from || p.startsWith(from + '/'));
   const mapping = new Map(moved.map((p) => [p, to + p.slice(from.length)]));
   await flushHistory();
-  await state.vault.move(from, to);
+  try { await state.vault.move(from, to); } catch (e) {
+    toast(`Couldn’t rename “${baseName(from)}”: ${e.message || e.name}`, { bad: true });
+    renderTree();
+    if (state.current) $('#title-input').value = stem(state.current.path);
+    return;
+  }
   for (const [o, nw] of mapping) await state.vault.moveMeta(histFile(o), histFile(nw)).catch(() => {}); // history follows the note
   // update links in other notes
   let updated = 0;
@@ -1487,7 +1504,7 @@ const COMMANDS = [
   ['formatbar', 'Show or hide the formatting bar', '', () => toggleBar('formatBar', 'Formatting bar')],
   ['statusbar', 'Show or hide the status bar', '', () => toggleBar('statusBar', 'Status bar')],
   ['print', 'Print this note', '', () => window.print()],
-  ['pin', 'Pin or unpin this note on the start screen', '', () => state.current && togglePin(state.current.path)],
+  ['pin', 'Pin or unpin this note (Pinned, under Files)', '', () => state.current && togglePin(state.current.path)],
   ['fold', 'Fold all sections', '', () => ed()?.foldAll(true)],
   ['unfold', 'Unfold all sections', '', () => ed()?.foldAll(false)],
   ['orphans', 'Clean up unused attachments', '', () => openOrphans()],
@@ -1501,7 +1518,7 @@ const COMMANDS = [
   ['rich', 'Mode: WYSIWYG', 'Ctrl+Shift+E', () => setMode('rich')],
   // shortcuts listed for discoverability
   ['code', 'Mode: code (Markdown source)', 'Ctrl+Shift+E', () => setMode('code')],
-  ['theme', 'Toggle dark / light theme', '', () => $('#btn-theme').click()],
+  ['theme', 'Toggle dark / light theme', '', () => { setPref('theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); localStorage.removeItem('sak.theme'); }],
   ['autolink-save', 'Toggle: write mention links into files on save', '', async () => { state.settings.autolinkOnSave = !state.settings.autolinkOnSave; await saveSetting('autolinkOnSave', state.settings.autolinkOnSave); toast(`Write mention links on save: ${state.settings.autolinkOnSave ? 'on' : 'off'}`); }],
   ['delete', 'Delete this note', '', () => state.current && del(state.current.path, false)],
   ['reveal', 'Show this note in the file tree', '', () => { $('#app').classList.remove('no-side'); sideTab('files'); state.current && revealInTree(state.current.path); }],
@@ -2081,10 +2098,13 @@ function checkedAge(path) {
 }
 const ageLabel = (days) => (days == null ? 'Not checked yet' : days < 1 ? 'Checked today' : days < 45 ? `Checked ${Math.round(days)} day${Math.round(days) === 1 ? '' : 's'} ago` : days < 600 ? `Checked ${Math.round(days / 30.4)} months ago` : `Checked ${(days / 365).toFixed(1)} years ago`);
 const ageClass = (days) => (days == null ? 'unknown' : days < 183 ? 'fresh' : days < 365 ? 'aging' : 'stale');
+const VISIT_GAP = 30 * 60e3;
 function countOpen(path) {
   if (state.current?.path !== path || (state.current.openedAt && state.usage[path]?.lastOpen === state.current.openedAt)) return;
   state.current.openedAt = Date.now();
   const u = (state.usage[path] ||= { opens: 0, since: 0 });
+  // visits within 30 minutes of the last one count once
+  if (u.last && Date.now() - u.last < VISIT_GAP) { u.last = Date.now(); u.lastOpen = state.current.openedAt; if (state.myUsage[path]) state.myUsage[path].last = u.last; saveMetaSoon(); return; }
   const m = (state.myUsage[path] ||= { opens: 0, since: 0 });
   u.opens++; u.since = (u.since || 0) + 1; u.last = Date.now(); u.lastOpen = state.current.openedAt;
   m.opens++; m.since = u.since; m.last = u.last;
@@ -2100,11 +2120,26 @@ function metaItems(path, live) {
   const btn = (label, title, fn) => (live ? h('button', { class: 'linkish', title, onclick: fn }, label) : h('span', { class: 'linkish' }, label));
   return [
     h('span', { class: 'age ' + (flagged ? 'stale' : ageClass(age)), title: 'When this note was last confirmed as correct' }, flagged ? 'Needs update' : ageLabel(age)),
-    btn('Still right', 'Confirm the note is still correct (sets checked: to today)', () => markChecked()),
-    !flagged ? btn('Needs update', 'Flag this note to fix later (adds #needs-review)', () => flagNeedsUpdate()) : null,
     u?.opens ? h('span', { class: 'muted' }, `Opened ${u.opens}×`) : null,
     btn('History', 'Earlier versions of this note', () => openPageHistory(path)),
   ].filter(Boolean);
+}
+const THUMB_UP = 'M7 11v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3a4 4 0 0 0 4-4V6a2 2 0 0 1 4 0v5h3a2 2 0 0 1 2 2l-1 5a2 3 0 0 1-2 2h-7a3 3 0 0 1-3-3';
+const THUMB_DOWN = 'M7 13V5a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h3a4 4 0 0 1 4 4v1a2 2 0 0 0 4 0v-5h3a2 2 0 0 0 2-2l-1-5a2 3 0 0 0-2-2h-7a3 3 0 0 0-3 3';
+const thumb = (d) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'ic-tabler'); s.innerHTML = `<path d="${d}"/>`; return s; };
+/** "Is this note still right?" with thumbs up / down, at the end of the note. */
+function renderFeedback(path, age, flagged) {
+  const box = $('#note-feedback');
+  if (!box) return;
+  if (!path || path === state.settings.vocabulary || !state.index.notes.has(path)) { box.replaceChildren(); box.hidden = true; return; }
+  box.hidden = false;
+  const up = !flagged && age != null && age < 1;
+  box.replaceChildren(
+    h('span', { class: 'nf-q' }, 'Is this note still right?'),
+    h('button', { type: 'button', class: 'nf-btn' + (up ? ' on' : ''), title: 'Still right: sets checked to today', 'aria-pressed': String(up), onclick: () => markChecked() }, thumb(THUMB_UP)),
+    h('button', { type: 'button', class: 'nf-btn down' + (flagged ? ' on' : ''), title: flagged ? 'Flagged as needing an update' : 'Needs update: adds #needs-review so it shows in the review queue', 'aria-pressed': String(flagged), onclick: () => (flagged ? null : flagNeedsUpdate()) }, thumb(THUMB_DOWN)),
+    h('span', { class: 'nf-age muted' }, flagged ? 'Flagged for an update' : ageLabel(age)),
+  );
 }
 function renderNoteMeta() {
   const box = $('#note-meta');
@@ -2116,13 +2151,9 @@ function renderNoteMeta() {
   const u = state.usage[cur.path];
   const flagged = n.tags.includes('needs-review');
   box.replaceChildren(...metaItems(cur.path, true));
+  renderFeedback(cur.path, age, flagged);
+  void u;
   const banners = $('#note-banner');
-  banners.querySelector('[data-kind="review"]')?.remove();
-  if (!flagged && u?.since >= 5 && (age == null || age > 183)) {
-    banner('review', [h('b', {}, 'You use this note a lot. '), `Opened ${u.since} times since it was last checked. Is it still right?`], [
-      ['Still right', () => markChecked(), true], ['Needs update', () => flagNeedsUpdate()], ['Later', () => { u.since = 0; if (state.myUsage[cur.path]) state.myUsage[cur.path].since = 0; saveMetaSoon(); }],
-    ]);
-  }
   const dupe = state.dupes.find((d) => (d.a === cur.path || d.b === cur.path) && state.index.notes.has(d.a) && state.index.notes.has(d.b) && !isDupeDismissed(d));
   banners.querySelector('[data-kind="dupe"]')?.remove();
   if (dupe) {
@@ -2775,8 +2806,28 @@ function togglePin(p) {
   const i = state.pins.indexOf(p);
   if (i >= 0) state.pins.splice(i, 1); else state.pins.unshift(p);
   saveMetaSoon();
-  toast(i >= 0 ? `Unpinned “${titleOf(p)}”` : `Pinned “${titleOf(p)}” to the start screen`);
+  toast(i >= 0 ? `Unpinned “${titleOf(p)}”` : `Pinned “${titleOf(p)}”`);
   renderHome();
+  renderPins();
+}
+/** The Pinned pane at the bottom of Files: collapsible, drag to reorder. */
+function renderPins() {
+  const pane = $('#pins-pane');
+  if (!pane) return;
+  const pins = state.pins.filter((p) => state.index.notes.has(p));
+  pane.hidden = !pins.length;
+  pane.classList.toggle('closed', !prefs.pinsOpen);
+  $('#pins-count').textContent = pins.length;
+  const cur = state.current?.path;
+  $('#pins-list').replaceChildren(...pins.map((p) => h('div', { class: 'tree-item pin-item' + (p === cur ? ' active' : ''), title: p, draggable: 'true', dataset: { path: p },
+    onclick: (e) => { if (!e.target.closest('.pin-x')) openNote(p); },
+    onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); openPopup(p); } },
+    oncontextmenu: (e) => showMenu(e, [['Open', () => openNote(p)], ['Open in a window', () => openPopup(p)], null, ['Unpin', () => togglePin(p)]]),
+    ondragstart: (e) => { e.dataTransfer.setData('text/x-sak-pin', p); e.dataTransfer.effectAllowed = 'move'; },
+    ondragover: (e) => { if (e.dataTransfer.types.includes('text/x-sak-pin')) e.preventDefault(); },
+    ondrop: (e) => { const from = e.dataTransfer.getData('text/x-sak-pin'); if (!from || from === p) return; e.preventDefault(); state.pins.splice(state.pins.indexOf(from), 1); state.pins.splice(state.pins.indexOf(p), 0, from); saveMetaSoon(); renderPins(); renderHome(); },
+  }, h('span', { style: 'width:14px;flex:none' }), h('span', { html: ICON.note }), h('span', { class: 'name' }, titleOf(p)),
+    h('button', { type: 'button', class: 'icon-btn pin-x', title: 'Unpin', onclick: () => togglePin(p), html: '<svg viewBox="0 0 20 20"><path d="M6 6l8 8M14 6l-8 8"/></svg>' }))));
 }
 function renderHome() {
   if ($('#empty-state').hidden) return;
@@ -3214,17 +3265,29 @@ function openSettings(section) {
   $('#set-wr-age-v').textContent = prefs.writing.age;
   $('#set-folder-name').textContent = state.vault?.name || 'this folder';
   syncSettingsLabels();
-  settingsTab(section || localStorage.getItem('sak.settingsTab') || 'general');
+  const tab = section || localStorage.getItem('sak.settingsTab') || 'general';
+  d.style.marginTop = '0px';
   d.showModal();
+  // Sit a third of the way down, measured for the tallest tab, so the tab bar
+  // stays put when switching tabs (it only moves up if a tab wouldn't fit)
+  let tallest = 0;
+  for (const sec of d.querySelectorAll('section[data-tab]')) { settingsTab(sec.dataset.tab, false); tallest = Math.max(tallest, d.offsetHeight); }
+  d.dataset.top = String(Math.max(16, Math.round((innerHeight - tallest) / 3)));
+  settingsTab(tab);
   d.querySelector('.set-tabs [aria-selected="true"]')?.focus({ focusVisible: false });
 }
 /** Show one settings tab (General, Writing, Clipping, Folder). */
-function settingsTab(tab) {
+function settingsTab(tab, remember = true) {
   const d = $('#settings-dialog');
   if (!d.querySelector(`section[data-tab="${tab}"]`)) tab = 'general';
   for (const b of d.querySelectorAll('.set-tabs [data-tab]')) { const on = b.dataset.tab === tab; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; }
   for (const sec of d.querySelectorAll('section[data-tab]')) sec.hidden = sec.dataset.tab !== tab;
+  if (!remember) return;
   localStorage.setItem('sak.settingsTab', tab);
+  if (d.open && d.dataset.top) {
+    const top = Number(d.dataset.top);
+    d.style.marginTop = Math.max(8, Math.min(top, innerHeight - d.offsetHeight - 16)) + 'px';
+  }
 }
 function syncSettingsLabels() {
   $('#set-font-v').textContent = prefs.fontSize + ' px';
@@ -3253,17 +3316,25 @@ function initRates() {
   $('#rates-name').addEventListener('change', () => { const p = ratesPlan.filter((x) => x.page.pasted).map((x) => x.page); if (p.length) planRates(p); });
   $('#rates-file').onclick = async () => {
     let handles;
-    try { handles = await showOpenFilePicker({ multiple: true, types: [{ description: 'Saved web pages', accept: { 'text/html': ['.html', '.htm'], 'multipart/related': ['.mht', '.mhtml'] } }] }); } catch { return; }
+    try { handles = await showOpenFilePicker({ multiple: true, types: [{ description: 'Guide to Australian Government payments (Word), or saved web pages', accept: { 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'], 'text/html': ['.html', '.htm'], 'multipart/related': ['.mht', '.mhtml'] } }] }); } catch { return; }
     const pages = [];
-    for (const fh of handles) {
-      const f = await fh.getFile();
-      pages.push(await readRatesFile(f));
-    }
+    setStatus('Reading rates…', true);
+    try {
+      for (const fh of handles) pages.push(...[].concat(await readRatesFile(await fh.getFile())));
+    } catch (e) { toast(`Couldn't read that file: ${e.message}`, { bad: true }); } finally { setStatus(`${state.index.notes.size} notes`); }
     await planRates(pages);
   };
   $('#rates-go').onclick = applyRates;
 }
 async function readRatesFile(f) {
+  if (/\.docx$/i.test(f.name)) {
+    // A guide to Australian Government payments: one rates note per payment
+    const mammoth = (await import('mammoth/mammoth.browser.js')).default;
+    const { value: html } = await mammoth.convertToHtml({ arrayBuffer: await f.arrayBuffer() }, { convertImage: mammoth.images.imgElement(async () => ({ src: '' })) });
+    const pages = guideSections(html);
+    for (const p of pages) p.file = f.name + ' › ' + p.title;
+    return pages.length ? pages : [{ title: stem(f.name), tables: [], file: f.name }];
+  }
   let html, url = '';
   if (/\.mht(ml)?$/i.test(f.name)) { const r = parseMht(new Uint8Array(await f.arrayBuffer())); html = r.html || ''; url = r.url || ''; }
   else html = await f.text();
@@ -3289,7 +3360,8 @@ function openRates() {
 function ratesTarget(page) {
   const folder = (state.settings.ratesFolder || 'Rates').replace(/^\/+|\/+$/g, '');
   const title = page.pasted ? $('#rates-name').value.trim() || page.title || 'Payment rates' : page.title || 'Payment rates';
-  const norm = (u) => String(u || '').replace(/^https?:\/\/(www\.)?/, '').replace(/[#?].*$/, '').replace(/\/+$/, '').toLowerCase();
+  // the guide's sections share one address and differ by #section
+  const norm = (u) => { const [a, frag = ''] = String(u || '').split('#'); return a.replace(/^https?:\/\/(www\.)?/, '').replace(/\?.*$/, '').replace(/\/+$/, '').toLowerCase() + (frag ? '#' + frag.toLowerCase() : ''); };
   if (page.url) for (const [p, n] of state.index.notes) if (n.data?.source && norm(n.data.source) === norm(page.url)) return { path: p, title: n.title };
   const path = joinPath(folder, safeName(title) + '.md');
   return { path, title };
@@ -3313,7 +3385,7 @@ function renderRatesPlan() {
   let notes = 0, changed = 0;
   for (const it of ratesPlan) {
     const src = it.page.file || 'Pasted table';
-    if (it.empty) { box.append(h('div', { class: 'rp-page bad' }, h('b', {}, src), h('div', { class: 'muted' }, 'No rates tables found. Save the page itself (Ctrl+S in Edge), not a search result or print preview.'))); continue; }
+    if (it.empty) { box.append(h('div', { class: 'rp-page bad' }, h('b', {}, src), h('div', { class: 'muted' }, /\.docx/i.test(src) ? 'No rates tables found in this Word file. Use the Word version of “A guide to Australian Government payments”.' : 'No rates tables found. Save the page itself (Ctrl+S in Edge), not a search result or print preview.'))); continue; }
     notes++;
     const d = it.diff;
     const tables = it.page.tables.length;

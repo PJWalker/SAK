@@ -123,9 +123,9 @@ await step('use-based review', async () => {
   await open('Payments/JobSeeker Payment.md');
   const label = await ev(() => document.querySelector('#note-meta .age').textContent);
   if (!/months ago|years ago/.test(label)) throw new Error(label);
-  await ev(() => [...document.querySelectorAll('#note-meta button')].find((b) => b.textContent === 'Still right').click());
+  await page.click('#note-feedback .nf-btn:not(.down)');
   await page.waitForFunction(() => /checked: '?\d{4}-\d\d-\d\d/.test(__sak.index.text.get('Payments/JobSeeker Payment.md')) && /today/.test(document.querySelector('#note-meta .age').textContent));
-  await ev(() => [...document.querySelectorAll('#note-meta button')].find((b) => b.textContent === 'Needs update').click());
+  await page.click('#note-feedback .nf-btn.down');
   await page.waitForFunction(() => /needs-review/.test(__sak.index.text.get('Payments/JobSeeker Payment.md')));
   await ev(() => __sakTest.openReviewQueue());
   const first = await ev(() => document.querySelector('#list-body .lrow .t').textContent);

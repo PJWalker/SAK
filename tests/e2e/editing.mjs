@@ -5,6 +5,7 @@ import { chromium } from 'playwright-core';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { makeDocx } from './docx.mjs';
 
 const root = path.resolve('dist');
 const srv = http.createServer((req, res) => { const f = path.join(root, decodeURIComponent(req.url.split('?')[0])); fs.existsSync(f) ? (res.writeHead(200, { 'content-type': 'text/html' }), fs.createReadStream(f).pipe(res)) : (res.writeHead(404), res.end()); }).listen(0);
@@ -527,6 +528,31 @@ await step('update rates from a saved Guide page: preview changes, keep own text
   await until((p) => /\$100\.00/.test(__sak.index.text.get(p) || ''), p);
 });
 
+await step('update rates from the Word version of the payments guide: one note per payment', async () => {
+  // shaped like "A guide to Australian Government payments"; all figures made up
+  const pay = (name, single) => [{ h1: name }, { p: 'Who can get it and what it pays.' }, { h3: 'Maximum rates' }, { table: [['Situation', 'Per fortnight'], ['Single, no children', single], ['Partnered (each)', '$80.00']] }];
+  const blocks = [{ h1: 'A guide to Australian Government payments' }, { p: 'Payment rates from 20 September 2026 to 31 December 2026.' },
+    ...pay('Example Seeker Payment', '$100.00'), ...pay('Example Pension', '$200.00'), ...pay('Example Allowance', '$50.00'),
+    { h1: 'Contacts' }, { table: [['Line', 'Number'], ['Example line', 'Call us']] }, { h1: 'Glossary' }, { p: 'Words.' }, { h1: 'Index' }];
+  const bytes = [...makeDocx(blocks)];
+  const pv = await ev(async (bytes) => {
+    __sakTest.openRates();
+    const pages = await __sakTest.readRatesFile(new File([new Uint8Array(bytes)], 'co029-2609.docx'));
+    await __sakTest.planRates(pages);
+    return [pages.map((p) => p.title), document.querySelector('#rates-preview').innerText];
+  }, bytes);
+  if (pv[0].join() !== 'Example Seeker Payment,Example Pension,Example Allowance') throw new Error('sections: ' + pv[0]);
+  if (!/2026-09-20/.test(pv[1])) throw new Error('as-at date: ' + pv[1]);
+  await page.click('#rates-go');
+  await until(() => __sak.index.notes.has('Rates/Example Pension.md'));
+  const t = await read('Rates/Example Pension.md');
+  if (!/\| Single, no children \| \$200\.00 \|/.test(t) || !/^source: .*guide-to-australian-government-payments#example-pension/m.test(t) || !/A guide to Australian Government payments/.test(t)) throw new Error('note: ' + t);
+  // a second import updates the same notes rather than making new ones
+  const pv2 = await ev(async (bytes) => { __sakTest.openRates(); const pages = await __sakTest.readRatesFile(new File([new Uint8Array(bytes)], 'co029-2612.docx')); await __sakTest.planRates(pages); return document.querySelector('#rates-preview').innerText; }, bytes);
+  if (/New note/.test(pv2) || !/No figures changed/.test(pv2)) throw new Error('second import: ' + pv2);
+  await page.keyboard.press('Escape');
+});
+
 await step('layout: sidebar hide/show, footer icons, top bar order, full-width find bar', async () => {
   const vis = (sel) => ev((sel) => { const e = document.querySelector(sel); return !!e && e.getClientRects().length > 0 && getComputedStyle(e).display !== 'none'; }, sel);
   if (await vis('#btn-toggle-side')) throw new Error('show-sidebar button visible while sidebar is open');
@@ -792,6 +818,35 @@ await step('presentation: table numbers line up, header row sticks, hyphens only
   await until(() => getComputedStyle(document.querySelector('#columns .rich p')).hyphens === 'auto');
   await ev(() => __sakTest.setPref('columnWidth', 520));
   await page.click('#btn-columns');
+});
+
+await step('renaming works where Edge refuses move() (real folders), from the title and from Files', async () => {
+  await write('Ren/Old name.md', '# Old\n\nBody.\n');
+  await write('Ren/Links here.md', 'See [[Old name]].\n');
+  // what Edge does on a real folder: move() exists but fails
+  await ev(() => { window.__realMove = FileSystemHandle.prototype.move; FileSystemHandle.prototype.move = function () { return Promise.reject(new DOMException('The operation was aborted.', 'AbortError')); }; __sak.vault.noNativeMove = false; });
+  await open('Ren/Old name.md');
+  await page.click('#title-input'); await page.keyboard.press('Control+a'); await page.keyboard.type('New name'); await page.keyboard.press('Enter');
+  await until(() => __sak.current?.path === 'Ren/New name.md', null, 6000);
+  await open('Ren/Links here.md');
+  if (await ev(() => __sak.index.notes.has('Ren/Old name.md'))) throw new Error('old file still there');
+  if ((await read('Ren/New name.md')) !== '# Old\n\nBody.\n') throw new Error('content');
+  if (!/\[\[New name\]\]/.test(await read('Ren/Links here.md'))) throw new Error('link not updated');
+  // right-click › Rename in Files: the box goes away and the name changes
+  await ev(() => { __sakTest.scan(); });
+  await page.waitForTimeout(300);
+  await ev(() => { document.querySelector('#app').classList.remove('no-side'); document.querySelector('#side-tabs [data-tab="files"]').click(); });
+  await page.waitForTimeout(300);
+  if (!(await page.locator('#tree .tree-item[data-path="Ren/New name.md"]').isVisible())) await page.click('#tree .tree-item[data-path="Ren"]');
+  await page.locator('#tree .tree-item[data-path="Ren/New name.md"]').click({ button: 'right' });
+  await menuClick('Rename');
+  await page.keyboard.press('Control+a'); await page.keyboard.type('Third name'); await page.keyboard.press('Enter');
+  await until(() => __sak.index.notes.has('Ren/Third name.md') && !document.querySelector('#tree input.rename'), null, 6000);
+  // a change of capitals only
+  await open('Ren/Third name.md');
+  await page.click('#title-input'); await page.keyboard.press('Control+a'); await page.keyboard.type('Third Name'); await page.keyboard.press('Enter');
+  await until(() => __sak.current?.path === 'Ren/Third Name.md', null, 6000);
+  await ev(() => { FileSystemHandle.prototype.move = window.__realMove; __sak.vault.noNativeMove = false; });
 });
 
 await step('page history: versions after a pause, diff view, restore', async () => {
