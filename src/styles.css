@@ -1,3 +1,4 @@
+@import "../node_modules/pdfjs-dist/web/pdf_viewer.css";
 :root {
   --accent: #5b5bd6; --accent-2: #4747c2; --accent-soft: #ededfc; --accent-ink: #3e3ea8;
   --bg: #ffffff; --bg-2: #f7f7f8; --bg-3: #efeff1; --bg-hover: #ececef;
@@ -919,3 +920,26 @@ body.following #fmt-bar { display: none !important; }
 .follow-chart { margin: 0; flex: none; }
 .follow-chart g.node { cursor: pointer; }
 .follow-chart g.node:hover > :is(rect, polygon, path, circle) { filter: brightness(.96); stroke-width: 2px; }
+/* ---------------------------------------------------------------- inline PDFs */
+.pdf-view { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg-3); }
+.pdf-bar { flex: none; display: flex; align-items: center; gap: 4px; min-height: var(--bar-h); padding: 0 var(--inset); border-bottom: 1px solid var(--line); background: var(--bg); zoom: var(--ui-zoom); }
+.pdf-name { font-weight: 600; font-size: 13px; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: var(--s2); }
+.pdf-find { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line-2); border-radius: 8px; padding: 0 2px 0 8px; background: var(--bg); }
+.pdf-find:focus-within { border-color: var(--accent); }
+.pdf-find > svg { width: 15px; height: 15px; color: var(--ink-3); }
+.pdf-find input { border: 0; outline: 0; background: transparent; width: 200px; padding: 4px 0; }
+.pdf-find .icon-btn { width: 26px; height: 26px; }
+#pdf-count { font-size: 12px; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+.pdf-page { font-size: 12px; font-variant-numeric: tabular-nums; margin-right: var(--s2); }
+.pdf-scroll { position: absolute; inset: 0; overflow: auto; }
+.pdf-view .pdf-body { position: relative; flex: 1; min-height: 0; }
+.pdf-view .pdfViewer .page { border: 0; box-shadow: var(--shadow); margin: 12px auto; }
+.pdf-view .textLayer .highlight { background-color: color-mix(in srgb, var(--mark) 85%, transparent); }
+.pdf-view .textLayer .highlight.selected { background-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+/* ![[file.pdf]] in a note */
+.pdf-embed { display: flex; gap: 14px; align-items: center; padding: 10px 12px; margin: .4em 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-2); cursor: pointer; max-width: 520px; user-select: none; }
+.pdf-embed:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); box-shadow: var(--shadow); }
+.pdf-embed img { width: 84px; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,.15); background: white; }
+.pdf-embed .pe-ph { width: 84px; height: 108px; border-radius: 4px; background: var(--bg-3); display: grid; place-items: center; color: var(--ink-3); font: 600 12px var(--font); }
+.pdf-embed .pe-t { font-weight: 600; font-size: 14px; color: var(--ink); }
+.pdf-embed .pe-s { font-size: 12.5px; color: var(--ink-3); }

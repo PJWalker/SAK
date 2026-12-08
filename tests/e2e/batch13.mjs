@@ -5,6 +5,7 @@ import { chromium } from 'playwright-core';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { makePdf } from './pdf.mjs';
 
 const root = path.resolve('dist');
 const srv = http.createServer((req, res) => { const f = path.join(root, decodeURIComponent(req.url.split('?')[0])); fs.existsSync(f) ? (res.writeHead(200, { 'content-type': 'text/html' }), fs.createReadStream(f).pipe(res)) : (res.writeHead(404), res.end()); }).listen(0);
@@ -206,6 +207,43 @@ await step('shortcuts can be changed', async () => {
   await until(() => document.querySelector('#palette').open);
   await page.keyboard.press('Escape');
   await ev(() => __sakTest.setPref('keys', {}));
+});
+
+await step('search: the reranker reorders the best matches', async () => {
+  await write('Rerank/Concession card.md', '# Concession card\n\nA card that gives cheaper medicines and other discounts. People on some payments get it automatically.\n');
+  await write('Rerank/Card colours.md', '# Card colours\n\nThe card design uses blue and gold. Cards were redesigned in 2020 with a new logo and colour scheme for the card.\n');
+  await write('Rerank/Lost card.md', '# Lost card\n\nIf a card is lost or stolen, ask for a replacement card online or by phone.\n');
+  const scores = await ev(() => __sakTest.reranker().score('my card was stolen what do I do', ['Lost card. If a card is lost or stolen, ask for a replacement card online or by phone.', 'Card colours. The card design uses blue and gold.']));
+  if (!scores || !(scores[0] > scores[1])) throw new Error('scores ' + scores);
+  await ev(() => { document.querySelector('#side-tabs [data-tab="search"]').click(); });
+  await page.fill('#search-input', 'card stolen what now');
+  await until(() => document.querySelector('#search-results').dataset.reranked === 'card stolen what now', null, 20000);
+  await page.waitForTimeout(100);
+  const top = await ev(() => document.querySelector('#search-results .result')?.dataset.path);
+  if (top !== 'Rerank/Lost card.md') throw new Error('top ' + top);
+  await page.screenshot({ path: shots + '/b05-rerank.png' });
+  await page.fill('#search-input', '');
+});
+
+await step('PDFs open inline, with find and highlighted matches; ![[x.pdf]] shows a card', async () => {
+  const pdf = [...makePdf([['Example Payment guide', 'You must meet the income test.', 'Made-up content.'], ['Page two', 'The income test is checked every fortnight.']])];
+  await ev(async (bytes) => { await __sak.vault.write('Docs/Guide.pdf', new Uint8Array(bytes)); await __sakTest.scan(); }, pdf);
+  await ev(() => __sakTest.openPdf('Docs/Guide.pdf'));
+  await until(() => !!document.querySelector('#pdf-view:not([hidden]) .textLayer span'), null, 15000);
+  await page.fill('#pdf-find', 'income test');
+  await until(() => /of 2/.test(document.querySelector('#pdf-count').textContent), null, 10000);
+  await until(() => document.querySelectorAll('#pdf-view .textLayer .highlight').length >= 1);
+  await page.screenshot({ path: shots + '/b06-pdf.png' });
+  await page.press('#pdf-find', 'Escape');
+  await page.press('#pdf-find', 'Escape');
+  await until(() => document.querySelector('#pdf-view').hidden);
+  await write('Docs/Guide notes.md', 'See the guide:\n\n![[Guide.pdf]]\n');
+  await open('Docs/Guide notes.md');
+  await ev(() => __sakTest.setMode('rich'));
+  await until(() => !!document.querySelector('.rich .pdf-embed img'), null, 15000);
+  await page.click('.rich .pdf-embed');
+  await until(() => !document.querySelector('#pdf-view').hidden);
+  await ev(() => __sakTest.closePdf());
 });
 
 await step('no unexpected network requests or errors', async () => { if (errors.length) throw new Error(errors.join(' | ')); });
