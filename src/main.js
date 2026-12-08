@@ -18,7 +18,6 @@ import { drawGraph } from './graph.js';
 import { merge3 } from './merge.js';
 import { extractSection, mergeLinked, headingsOf } from './refactor.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
-import { clipToMarkdown } from './htmlmd.js';
 import { Calc, parseInline, isMathLang, setRefResolver } from './calc.js';
 
 // ---------------------------------------------------------------- utilities
@@ -402,7 +401,6 @@ function initUi() {
   $('#empty-new').onclick = () => newNote();
   $('#empty-daily').onclick = () => dailyNote();
   $('#btn-import').onclick = openImport;
-  $('#btn-clip').onclick = openClip;
   $('#btn-graph').onclick = openGraph;
   $('#btn-help').onclick = () => $('#help-dialog').showModal();
   $('#btn-palette').onclick = () => openPalette('>');
@@ -462,7 +460,6 @@ function initUi() {
 
   initPalette();
   initImport();
-  initClip();
   initHoverCards();
   initFind();
   initSettings();
@@ -1436,7 +1433,7 @@ const COMMANDS = [
   ['daily', "Open today's journal", 'Ctrl+Shift+D', () => dailyNote()],
   ['search', 'Search notes', 'Ctrl+Shift+F', () => { sideTab('search'); $('#search-input').focus(); }],
   ['import', 'Import OneNote, web pages, Word…', '', () => openImport()],
-  ['clip', 'Clip a web page (HTML → Markdown)', '', () => openClip()],
+  ['clipper', 'Clip web pages: get the Clip to SAK bookmarklet', '', () => openSettings('clipper')],
   ['rates', 'Update payment rates from saved DSS Guide pages', '', () => openRates()],
   ['graph', 'Open graph view', '', () => openGraph()],
   ['autolink', 'Link all mentions in this note', '', () => runCommand('autolink')],
@@ -1445,6 +1442,7 @@ const COMMANDS = [
   ['vocab', 'Edit vocabulary (synonyms, acronyms, lay terms)', '', () => openVocabulary()],
   ['gaps', 'Search gaps: searches that found nothing', '', () => openGaps()],
   ['review', 'Review queue: notes to re-check', '', () => openReviewQueue()],
+  ['missing', 'Missing pages: links to notes that don’t exist', '', () => openMissingPages()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
   ['dupes', 'Find duplicate notes', '', () => findAllDuplicates()],
   ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
@@ -1583,6 +1581,16 @@ function handlePaste(e, target) {
   const html = dt.getData('text/html');
   const plain = dt.getData('text/plain');
   if (isRich() && /data-pm-slice/.test(html)) return false; // copy/paste inside the editor
+  if (!html && isClip(plain)) {
+    e.preventDefault();
+    pasteClip(plain, isRich() ? undefined : target.state.selection.main.from);
+    return true;
+  }
+  if (!html && isRich() && looksLikeMarkdown(plain)) {
+    e.preventDefault();
+    insertWithImages(plain.replace(/\r\n/g, '\n'));
+    return true;
+  }
   if (html && isRichHtml(html)) {
     e.preventDefault();
     const isPage = /<html[\s>]/i.test(html) && html.length > 5000;
@@ -1744,68 +1752,35 @@ async function workerUrlAsync() {
   return _workerUrl;
 }
 
-// ---------------------------------------------------------------- clip
-function initClip() {
-  const inp = $('#clip-in');
-  const update = debounce(() => {
-    const html = inp.innerHTML;
-    if (!inp.textContent.trim() && !inp.querySelector('img')) { $('#clip-out').value = ''; $('#clip-save').disabled = true; return; }
-    // clipping is aggressive: only structure survives (headings, lists, links, tables, emphasis, code)
-    const r = clipToMarkdown(inp._rawHtml || html, { distill: $('#clip-distill').checked && !!inp._rawHtml, baseUrl: $('#clip-url').value || undefined });
-    $('#clip-out').value = r.markdown;
-    if (!$('#clip-title').value && r.title) $('#clip-title').value = r.title;
-    if (!$('#clip-url').value && r.sourceUrl) $('#clip-url').value = r.sourceUrl;
-    $('#clip-save').disabled = !r.markdown.trim();
-  }, 150);
-  inp.addEventListener('paste', (e) => {
-    const html = e.clipboardData.getData('text/html');
-    const plain = e.clipboardData.getData('text/plain');
-    e.preventDefault();
-    inp._rawHtml = html || `<pre>${esc(plain)}</pre>`;
-    const doc = new DOMParser().parseFromString(inp._rawHtml, 'text/html');
-    doc.querySelectorAll('script,style,link,meta,iframe').forEach((x) => x.remove());
-    doc.querySelectorAll('img').forEach((img) => { if (!/^data:/.test(img.getAttribute('src') || '')) img.removeAttribute('src'); }); // offline: never fetch
-    inp.innerHTML = doc.body.innerHTML;
-    update();
-  });
-  inp.addEventListener('input', () => { inp._rawHtml = null; update(); });
-  $('#clip-distill').onchange = update;
-  $('#clip-file').onclick = async () => {
-    try {
-      const [fh] = await showOpenFilePicker({ types: [{ description: 'Web pages', accept: { 'text/html': ['.html', '.htm'], 'multipart/related': ['.mht', '.mhtml'] } }] });
-      const f = await fh.getFile();
-      let html;
-      if (/\.mht(ml)?$/i.test(f.name)) { const r = parseMht(new Uint8Array(await f.arrayBuffer())); html = r.html; if (r.url) $('#clip-url').value = r.url; }
-      else html = await f.text();
-      inp._rawHtml = html;
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-      doc.querySelectorAll('script,style,link,meta,iframe,img').forEach((x) => x.remove());
-      inp.innerHTML = doc.body.innerHTML;
-      $('#clip-title').value = '';
-      update();
-    } catch { /* cancelled */ }
-  };
-  $('#clip-save').onclick = async () => {
-    const title = $('#clip-title').value.trim() || 'Clipped page';
-    const url = $('#clip-url').value.trim();
-    $('#clip-dialog').close();
-    const folder = state.current ? dirOf(state.current.path) : '';
-    const p = await state.vault.uniquePath(joinPath(folder, safeName(title) + '.md'));
-    const md = await saveDataImages($('#clip-out').value.trim(), p);
-    await state.vault.write(p, joinFrontmatter({ source: url || undefined, clipped: new Date().toISOString().slice(0, 10), tags: ['clipped'] }, `${md}\n`));
-    await scan();
-    await openNote(p);
-  };
-}
-function openClip() {
-  $('#clip-in').innerHTML = '';
-  $('#clip-in')._rawHtml = null;
-  $('#clip-out').value = '';
-  $('#clip-title').value = '';
-  $('#clip-url').value = '';
-  $('#clip-save').disabled = true;
-  $('#clip-dialog').showModal();
-  $('#clip-in').focus();
+// ---------------------------------------------------------------- pasted clips (from the Clip to SAK bookmarklet)
+const CLIP_RE = /^---\r?\n(?=[\s\S]*?^clipped:)[\s\S]*?\r?\n---\r?\n/m;
+const isClip = (t) => CLIP_RE.test(t) && t.startsWith('---');
+/** Looks like Markdown someone copied (so WYSIWYG should format it rather than paste the symbols). */
+const looksLikeMarkdown = (t) => (t.match(/^(#{1,6} |\s*[-*+] |\s*\d+\. |> |\|.*\|\s*$|```)/gm) || []).length >= 2 || /\[[^\]\n]+\]\([^)\s]+\)|\*\*[^*\n]+\*\*|^#{1,6} \S/m.test(t);
+/** Paste a clip: into an empty note it becomes the note (title, source, tags); elsewhere it's inserted as a section. */
+async function pasteClip(text, pos) {
+  const cur = state.current;
+  const { data: clipData, body: clipBody } = splitFrontmatter(text.replace(/\r\n/g, '\n'));
+  const m = clipBody.match(/^\s*# (.+)\n+/);
+  const title = m ? m[1].trim() : '';
+  let body = m ? clipBody.slice(m[0].length) : clipBody;
+  const { data, body: curBody } = splitFrontmatter(docText());
+  const emptyNote = curBody.split('\n').every((l) => !l.trim() || /^#{1,6}\s/.test(l));
+  if (emptyNote) {
+    for (const [k, v] of Object.entries(clipData)) {
+      if (k === 'tags') data.tags = [...new Set([...listOf(data.tags), ...listOf(v)])];
+      else if (data[k] == null) data[k] = v;
+    }
+    body = await saveDataImages(body.trim(), cur.path);
+    replaceDoc(joinFrontmatter(data, `${body}\n`));
+    await saveNow();
+    if (title && /^Untitled( \d+)?$/i.test(stem(cur.path))) await renameCurrent(title);
+    toast('Clip pasted as a new note');
+  } else {
+    const src = clipData.source ? `Source: [${(() => { try { return new URL(clipData.source).host.replace(/^www\./, ''); } catch { return 'web page'; } })()}](${clipData.source})${clipData.clipped ? `, clipped ${clipData.clipped}` : ''}\n\n` : '';
+    const demoted = body.replace(/^(#{1,5}) /gm, '#$1 ');
+    await insertWithImages(`${title ? `## ${title}\n\n` : ''}${src}${demoted.trim()}\n`, pos);
+  }
 }
 
 // ---------------------------------------------------------------- graph
@@ -2154,6 +2129,44 @@ function openReviewQueue() {
     const row = h('div', { class: 'lrow' },
       h('div', { class: 'l-main', onclick: () => { $('#list-dialog').close(); openNote(r.n.path); } }, h('div', { class: 't' }, r.n.title), h('div', { class: 'p' }, h('span', { class: 'age ' + (r.flagged ? 'stale' : ageClass(r.checked)) }, r.flagged ? 'Needs update' : ageLabel(r.checked)), ` · opened ${r.opens}× · ${dirOf(r.n.path) || 'top level'}`)),
       h('div', { class: 'l-act' }, h('button', { class: 'btn', onclick: async () => { await markChecked(r.n.path); row.remove(); } }, 'Still right')));
+    return row;
+  }));
+}
+
+// ---------------------------------------------------------------- missing pages
+/** Links to notes that don't exist: [{target, name, refs: [{path, index}]}], most-linked first. */
+function missingPages() {
+  const byKey = new Map();
+  for (const n of state.index.notes.values()) {
+    for (const l of n.links) {
+      const t = l.target;
+      if (!t || state.index.resolve(t, n.path)) continue;
+      if (/\.(?!md$)[a-z0-9]{2,5}$/i.test(t)) continue; // attachments, not notes
+      if (state.files.has(joinPath(dirOf(n.path), t)) || state.files.has(t)) continue;
+      const name = t.replace(/\.md$/i, '').split('/').pop().trim();
+      const key = name.toLowerCase();
+      if (!byKey.has(key)) byKey.set(key, { target: t, name, refs: [] });
+      byKey.get(key).refs.push({ path: n.path, index: l.index });
+    }
+  }
+  return [...byKey.values()].sort((a, b) => b.refs.length - a.refs.length || a.name.localeCompare(b.name));
+}
+function openMissingPages() {
+  const list = missingPages();
+  listDialog(`Missing pages (${list.length})`, 'Links to notes that don’t exist yet. Create one to fill the gap, or open a note that links to it to fix the link.', list.map((m) => {
+    const notes = [...new Set(m.refs.map((r) => r.path))];
+    const row = h('div', { class: 'lrow' },
+      h('div', { class: 'l-main' }, h('div', { class: 't' }, m.name),
+        h('div', { class: 'p' }, `${m.refs.length} link${m.refs.length === 1 ? '' : 's'} from `, ...notes.slice(0, 6).flatMap((p, i) => [i ? ', ' : '', h('a', { href: '#', class: 'missing-from', onclick: (e) => { e.preventDefault(); $('#list-dialog').close(); const r = m.refs.find((x) => x.path === p); openNote(p, { offset: r.index + splitFrontmatter(state.index.text.get(p) || '').raw.length }); } }, titleOf(p))]), notes.length > 6 ? ` and ${notes.length - 6} more` : '')),
+      h('div', { class: 'l-act' }, h('button', { class: 'btn', onclick: async () => {
+        $('#list-dialog').close();
+        const from = notes[0];
+        const name = safeName(m.name);
+        const p = await state.vault.createFile(joinPath(m.target.includes('/') ? dirOf(m.target) : dirOf(from), name + '.md'), state.settings.template ? noteTemplate() : '');
+        await scan();
+        await openNote(p);
+        toast(`Created “${name}”`);
+      } }, 'Create')));
     return row;
   }));
 }
@@ -3038,10 +3051,13 @@ function initSettings() {
     syncSettingsLabels();
   });
   d.addEventListener('input', (e) => { if (e.target.type === 'range') { setPref(e.target.dataset.pref, Number(e.target.value)); syncSettingsLabels(); } });
+  const bm = $('#set-clipper');
+  bm.addEventListener('click', (e) => { e.preventDefault(); toast('Drag the button to your favourites bar, then click it on any web page'); });
+  $('#set-clipper-copy').onclick = async () => { try { await navigator.clipboard.writeText(bm.getAttribute('href')); toast('Copied. In Edge: Favourites › Add this page to favourites, then edit it and paste into the URL box.'); } catch { toast('Couldn’t copy', { bad: true }); } };
   $('#set-rates-go').onclick = () => { d.close(); openRates(); };
   $('#set-reset-frames').onclick = () => { localStorage.removeItem('sak.noFrame'); toast('Forgot the sites that open in the browser'); };
 }
-function openSettings() {
+function openSettings(section) {
   const d = $('#settings-dialog');
   for (const el of d.querySelectorAll('[data-pref]')) { const v = prefs[el.dataset.pref]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v; }
   for (const el of d.querySelectorAll('[data-vault]')) { const v = state.settings[el.dataset.vault]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? ''; }
@@ -3050,6 +3066,7 @@ function openSettings() {
   $('#set-folder-name').textContent = state.vault?.name || 'this folder';
   syncSettingsLabels();
   d.showModal();
+  if (section) { const sec = d.querySelector(`[data-section="${section}"]`); sec?.scrollIntoView({ block: 'start' }); sec?.classList.add('flash'); }
 }
 function syncSettingsLabels() {
   $('#set-font-v').textContent = prefs.fontSize + ' px';
@@ -3194,4 +3211,4 @@ async function applyRates() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

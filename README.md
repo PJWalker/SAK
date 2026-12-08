@@ -18,7 +18,7 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Low-upkeep review.** Under each title: when the note was last checked, a **Still right** button and **Needs update** (adds `#needs-review`). Notes you open often get a gentle prompt once they're over six months old. The *Review queue* ranks notes by how much you use them and how long since they were checked.
 - **Duplicates and tags.** New or imported notes that repeat most of an existing note's wording are flagged, with one-click merge (the old title becomes an alias, so links keep working). The Info panel suggests tags from vocabulary terms in the note and from similar notes.
 - **Shared folders.** Per-person data (usage, search log, dismissals, semantic cache) goes in `.sak/<name>.<userId>.json`, so people never overwrite each other's files; SAK reads and merges everyone's.
-- **HTML → Markdown distillation.** Pasting rich text or a web page converts it to clean Markdown, and pasted images are saved as attachments. **Clip** (or importing `.html`/`.mht`) runs Mozilla Readability first to keep only the main article.
+- **HTML → Markdown distillation.** Pasting rich text or a web page converts it to clean Markdown, and pasted images are saved as attachments. Importing `.html`/`.mht` runs Mozilla Readability first to keep only the main article.
 - **Import.** OneNote `.one` sections, `.onepkg` packages, notebook folders, and OneDrive `.zip` downloads, plus `.mht`/`.mhtml`, `.html` (with local images), Word `.docx`, Markdown and text. Zips are unpacked. Notebook/section structure becomes folders, and page dates go into front matter. To-do tags become task lists, ink becomes SVG images, embedded files and images become attachments, and links between OneNote pages become `[[wiki links]]`.
 - **Organise.** File tree with drag-and-drop, inline rename and context menus. Also tags with counts, a quick switcher (Ctrl+P), a command palette (Ctrl+/), a daily journal (Ctrl+Shift+D), a graph view, back/forward buttons (Ctrl+[ / Ctrl+]), light and dark themes, and an outline and properties panel.
 
@@ -29,7 +29,9 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Find and replace.** Ctrl+F / Ctrl+H in either mode. *Replace in all notes* (Ctrl+Shift+H) previews every match, lets you untick any, and can be undone.
 - **Calculations.** `#: 3ft * 4ft` shows `12 ft^2`; `#=: 2 * (3ft + 4ft)` shows the working; `$rate = $150/hr` defines a variable for later lines; `{{Rates#Single > Fortnightly}}` uses a data-table value; ```` ```math ```` blocks show a result per line. Powered by math.js, bundled.
 - **Update rates.** Settings › *Update rates…* reads DSS Social Security Guide rates pages saved in Edge (Ctrl+S, `.html` or `.mht`) or a pasted table, and writes each rates table as a data table in a note in `Rates/`. It previews which figures changed, keeps your own text in those notes, and can be undone. Nothing is downloaded.
-- **Clip.** Strips navigation, ads, styling, tracking parameters, layout tables and remote images down to plain Markdown.
+- **Clip to SAK bookmarklet.** Settings › *Clip web pages* has a button to drag to Edge's favourites bar. On any page it copies the page (or the selection) as clean Markdown, stripping navigation, ads, styling, tracking parameters, layout tables and web images, with `source`/`clipped` front matter. Pasting it into a new note sets the title and front matter. Built from `src/clipper.js` at build time; it runs only on the page and sends nothing.
+- **Missing pages.** Command palette › *Missing pages* lists links to notes that don't exist, who links to them, and a Create button.
+- **Pasting Markdown** text into WYSIWYG formats it.
 - **Slow or synced drives.** Writes, reads and renames that fail because a sync client is holding a file are retried for about six seconds before an error shows. A drive that's slow to show our own write never looks like a conflict.
 - **Settings** (Ctrl+,): theme, text size, line width, column width, hover previews, live web pages, plus per-folder options. With Edge's *Allow on every visit*, the last folder reopens on load.
 
@@ -80,6 +82,7 @@ node tests/e2e/editing.mjs  # links, menus, refactoring, folder notes, find/repl
 | `src/htmlmd.js` | HTML → Markdown (turndown + Readability) and clip clean-up |
 | `src/calc.js` | Calculations (math.js) |
 | `src/rates.js` | Payment rates import |
+| `src/clipper.js` | Clip to SAK bookmarklet (built into a `javascript:` link) |
 | `src/refactor.js` | Extract section / merge linked note |
 | `src/findreplace.js` | Find and replace matching |
 | `src/importers/` | OneNote (worker + WASM), MHT, HTML, DOCX, zip |

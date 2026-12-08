@@ -10,7 +10,8 @@ const root = path.resolve('dist');
 const srv = http.createServer((req, res) => { const f = path.join(root, decodeURIComponent(req.url.split('?')[0])); fs.existsSync(f) ? (res.writeHead(200, { 'content-type': 'text/html' }), fs.createReadStream(f).pipe(res)) : (res.writeHead(404), res.end()); }).listen(0);
 const port = srv.address().port;
 // a stand-in "web site" on another origin, for column view
-const web = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<h1>External page</h1>'); }).listen(0);
+let articleHtml = '<h1>Article</h1>';
+const web = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(req.url.startsWith('/article') ? articleHtml : '<h1>External page</h1>'); }).listen(0);
 const webUrl = `http://127.0.0.1:${web.address().port}/page`;
 const shots = process.env.SHOTS || '/tmp';
 
@@ -326,12 +327,12 @@ await step('find and replace across all notes, with undo', async () => {
   if ((await read('G1.md')) !== 'The made-up line is 1800 000 000.\n') throw new Error('undo: ' + (await read('G1.md')));
 });
 
-// ---------------------------------------------------------------- 13: clipping
-await step('clip strips page clutter down to clean Markdown', async () => {
-  await ev(() => document.querySelector('#btn-clip').click());
-  const html = `<html><head><title>Made-up guide</title><style>p{color:red}</style></head><body>
+// ---------------------------------------------------------------- 13: clipping (bookmarklet)
+await step('Clip to SAK bookmarklet copies clean Markdown; pasting it fills a new note', async () => {
+  articleHtml = `<html><head><title>Made-up guide</title><style>p{color:red}</style></head><body>
     <nav><a href="/">Home</a> <a href="/a">About</a></nav>
     <div class="cookie-banner">We use cookies <button>OK</button></div>
+    <div style="display:none">Hidden promo</div>
     <article><h1>Made-up guide</h1>
       <p><span style="font-family:Arial;color:#333"><font size="3">How to <b>update</b> an <u>address</u>.</font></span></p>
       <h2><strong>Steps</strong></h2>
@@ -342,19 +343,49 @@ await step('clip strips page clutter down to clean Markdown', async () => {
       <p>&nbsp;</p>
     </article>
     <aside>Related links</aside><footer>Footer stuff</footer></body></html>`;
-  await ev((html) => {
-    const dt = new DataTransfer(); dt.setData('text/html', html); dt.setData('text/plain', 'x');
-    document.querySelector('#clip-in').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-  }, html);
-  await page.waitForTimeout(400);
-  const md = await ev(() => document.querySelector('#clip-out').value);
-  const bad = ['Home', 'cookies', 'Share', 'Related', 'Footer', 'utm_source', 'tracker', '<', 'font', 'color'].filter((x) => md.includes(x));
+  await ev(() => __sakTest.openSettings('clipper'));
+  const href = await ev(() => document.querySelector('#set-clipper').getAttribute('href'));
+  if (!href.startsWith('javascript:') || /__CLIPPER__/.test(href)) throw new Error('no bookmarklet');
+  await page.screenshot({ path: shots + '/e13-clipper-setting.png' });
+  await ev(() => document.querySelector('#settings-dialog').close());
+  const tab = await ctx.newPage();
+  await tab.goto(webUrl.replace('/page', '/article'));
+  await tab.evaluate(() => { window.__copied = null; navigator.clipboard.writeText = async (t) => { window.__copied = t; }; });
+  await tab.evaluate(decodeURIComponent(href.slice('javascript:'.length)));
+  await tab.waitForFunction(() => window.__copied);
+  const md = await tab.evaluate(() => window.__copied);
+  await tab.close();
+  const bad = ['Home', 'cookies', 'Hidden promo', 'Share', 'Related', 'Footer', 'utm_source', 'tracker', '<', 'font', 'color'].filter((x) => md.includes(x));
   if (bad.length) throw new Error('kept: ' + bad + '\n' + md);
-  for (const want of ['How to **update** an address.', '## Steps', '- Open the [online account](https://example.com/x?id=4)', 'Layout cell']) if (!md.includes(want)) throw new Error('missing ' + want + ':\n' + md);
-  if (/^# Made-up guide/m.test(md)) throw new Error('title kept as heading');
-  await page.screenshot({ path: shots + '/e13-clip.png' });
+  for (const want of ['source: "http://127.0.0.1', 'clipped: 20', '# Made-up guide', 'How to **update** an address.', '## Steps', '- Open the [online account](https://example.com/x?id=4)', 'Layout cell']) if (!md.includes(want)) throw new Error('missing ' + want + ':\n' + md);
+  // paste into a new note: title, front matter and body fill in
+  await ev(() => __sakTest.newNote('', 'Untitled', ''));
+  await page.click('.ProseMirror');
+  await ev((md) => { const dt = new DataTransfer(); dt.setData('text/plain', md); document.querySelector('.ProseMirror').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); }, md);
+  await until(() => __sak.current?.path === 'Made-up guide.md');
+  const t = await read('Made-up guide.md');
+  if (!/^---\n[\s\S]*source: http:\/\/127\.0\.0\.1[\s\S]*clipped[\s\S]*---\n/.test(t) || !/How to \*\*update\*\* an address\./.test(t) || /^# Made-up guide/m.test(t)) throw new Error('note: ' + t);
+  // pasted Markdown text is formatted in WYSIWYG
+  await ev(() => __sakTest.replaceDoc('x\n'));
+  await ev(() => { const dt = new DataTransfer(); dt.setData('text/plain', '## Plain md\n\n- one **bold**\n- two\n'); document.querySelector('.ProseMirror').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); });
+  if (!(await ev(() => !!document.querySelector('.ProseMirror h2') && !!document.querySelector('.ProseMirror li strong')))) throw new Error('markdown paste not formatted');
+  if (await ev(() => !!document.querySelector('#btn-clip, #clip-dialog'))) throw new Error('old Clip still there');
 });
-await ev(() => document.querySelector('#clip-dialog').close());
+
+await step('missing pages lists links to notes that don’t exist', async () => {
+  await write('Gap A.md', 'See [[Nowhere note]] and [[Nowhere note#Part]] and [[Welcome]].\n');
+  await write('Gap B.md', 'Also [[nowhere note]], ![[missing.png]] and {{Phantom#Row}}.\n');
+  const list = await ev(() => __sakTest.missingPages().map((m) => `${m.name}:${m.refs.length}`));
+  if (list[0] !== 'Nowhere note:3' || !list.includes('Phantom:1') || list.some((x) => /missing\.png|Welcome/.test(x))) throw new Error(list.join());
+  await page.keyboard.press('Control+/');
+  await page.keyboard.type('missing pages');
+  await page.keyboard.press('Enter');
+  await until(() => document.querySelector('#list-dialog').open && /Missing pages/.test(document.querySelector('#list-title').textContent));
+  await page.screenshot({ path: shots + '/e20-missing.png' });
+  await page.locator('#list-body .lrow:has-text("Nowhere note") button:text-is("Create")').click();
+  await until(() => __sak.current?.path === 'Nowhere note.md');
+  if ((await ev(() => __sakTest.missingPages().map((m) => m.name))).includes('Nowhere note')) throw new Error('still missing');
+});
 
 // ---------------------------------------------------------------- 14: columns
 await step('column view: links open to the right, click a column to edit it', async () => {

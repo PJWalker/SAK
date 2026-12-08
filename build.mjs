@@ -12,6 +12,9 @@ const common = { bundle: true, minify: !process.env.DEV, sourcemap: process.env.
 const worker = await esbuild.build({ ...common, entryPoints: ['src/importers/onenote-worker.js'] });
 const main = await esbuild.build({ ...common, entryPoints: ['src/main.js'] });
 const js = main.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
+// the "Clip to SAK" bookmarklet: a javascript: URL the user drags to the favourites bar
+const clip = (await esbuild.build({ ...common, minify: true, sourcemap: false, entryPoints: ['src/clipper.js'] })).outputFiles[0].text.trim();
+const bookmarklet = 'javascript:' + encodeURIComponent(clip).replace(/'/g, '%27');
 const css = (await esbuild.build({ ...common, entryPoints: ['src/styles.css'], loader: { '.css': 'css' }, format: undefined })).outputFiles[0].text;
 
 const b64 = (buf) => Buffer.from(buf).toString('base64').replace(/(.{1,4096})/g, '$1\n');
@@ -24,7 +27,7 @@ const payloads = [
 ].join('\n');
 
 let html = fs.readFileSync('src/index.html', 'utf8');
-html = html.replace('/*CSS*/', () => css).replace('<!--PAYLOADS-->', () => payloads).replace('/*JS*/', () => js);
+html = html.replace('__CLIPPER__', () => bookmarklet).replace('/*CSS*/', () => css).replace('<!--PAYLOADS-->', () => payloads).replace('/*JS*/', () => js);
 fs.mkdirSync('dist', { recursive: true });
 fs.writeFileSync('dist/sak.html', html);
-console.log(`dist/sak.html ${(html.length / 1e6).toFixed(1)} MB (js ${(js.length / 1e3).toFixed(0)} KB, css ${(css.length / 1e3).toFixed(0)} KB)`);
+console.log(`dist/sak.html ${(html.length / 1e6).toFixed(1)} MB (js ${(js.length / 1e3).toFixed(0)} KB, css ${(css.length / 1e3).toFixed(0)} KB, bookmarklet ${(bookmarklet.length / 1e3).toFixed(0)} KB)`);
