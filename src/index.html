@@ -262,7 +262,8 @@
           <h3>Notes and folders</h3>
           <div class="help-grid">
             <div><kbd>Ctrl</kbd>+<kbd>N</kbd></div><div>New note. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> makes a new folder beside the open note. (Edge keeps these two keys for itself unless SAK runs in its own app window.)</div>
-            <div>Rename</div><div>Edit the title above the note, or right-click it in Files › Rename. Links to it are updated.</div>
+            <div>Rename</div><div>Edit the title above the note, or click it in Files and press <kbd>Enter</kbd> (or right-click › Rename). Links to it are updated. In Files, arrow keys move and <kbd>Space</kbd> opens.</div>
+            <div>Path</div><div>Click a folder in the path above the note to open its folder note, or to show the folder in Files.</div>
             <div>Folder notes</div><div>A note named like its folder (<code>Payments/Payments.md</code>) opens when you click the folder. Right-click a folder to add or remove one.</div>
             <div>Pinned</div><div>Right-click a note › <b>Pin</b>. Pinned notes sit at the bottom of Files; click the heading to fold the list, drag to reorder.</div>
             <div>History</div><div>Click <b>History</b> under a note's title for earlier versions: what changed, a comparison with now, and Restore.</div>
@@ -287,8 +288,8 @@
           <p class="muted">Underlines are suggestions, checked on this computer. Hover one to see why; right-click it to fix it, add the word to your dictionary, ignore it, or turn that check off. Settings › Writing has the options.</p>
           <div class="help-grid">
             <div><span class="write-hint write-spell">Wavy red</span></div><div>Spelling, in Australian English. Services Australia terms (JobSeeker, Centrelink, myGov, Family Tax Benefit…) are accepted.</div>
-            <div><span class="write-hint write-style">Dotted blue</span></div><div>The Australian Government Style Manual: “for example” not “e.g.”, 9 am, 8 December 2026, 5%, $1,500, numerals for 2 and above, “from 5 to 10”, a spaced en dash, ‘single quotation marks’, “must” not “shall”, and sentence-case headings. Palette › <b>Fix Style Manual issues in this note</b> fixes every one with a clear answer (and can be undone).</div>
-            <div><span class="write-hint">Dotted amber</span></div><div>Plainer writing: words that assume the reader knows (“just”), wordy phrases (“in order to”), passive voice (“was approved”), and vague words (“very”). Official names are never flagged.</div>
+            <div><span class="write-hint">Dotted amber</span></div><div>Plainer writing: words that assume the reader knows (“just”), wordy phrases (“in order to”), passive voice (“must be served”), vague words (“very”), and the Australian Government Style Manual: “for example” not “e.g.”, 9 am, 8 December 2026, 5%, $1,500, numerals for 2 and above, “from 5 to 10”, a spaced en dash, ‘single quotation marks’, “must” not “shall”, and sentence-case headings. Official names are never flagged.</div>
+            <div>Fix safe issues</div><div>Palette › <b>Fix safe issues in this note</b> makes every change with one clear answer (not spelling, and nothing is deleted). Changed words are highlighted briefly, and <b>Undo</b> puts them back.</div>
             <div><span class="write-hint write-readability">Tinted</span></div><div>A sentence that's hard to read for the reading age you set.</div>
           </div>
         </section>
@@ -321,6 +322,7 @@
             <li>Palette › <b>Insert a data table</b> adds a table with a name under it, like <code>^rates</code>.</li>
             <li><code>{{Payment rates#Single}}</code> shows the second column of the row “Single”. <code>{{Payment rates#Single &gt; Fortnightly}}</code> picks a column by its header; <code>{{Payment rates#^rates &gt; Single &gt; Fortnightly}}</code> looks only in the table named <code>rates</code>.</li>
             <li><code>![[Payment rates#^rates]]</code> shows the whole table; <code>![[Note#Heading]]</code> a section; <code>![[Note]]</code> a whole note.</li>
+            <li>Right-click a figure in a table › <b>Copy reference</b> copies its <code>{{Note#Row &gt; Column}}</code>.</li>
             <li>Type <kbd>{{</kbd> to pick a value from a list. Values show in green; <kbd>Ctrl</kbd>+click opens the source.</li>
             <li><b>Update rates</b> (Settings › Folder, or the palette): choose the Word (.docx) version of <i>A guide to Australian Government payments</i>, downloaded from servicesaustralia.gov.au. Each payment's rates become a note in the <i>Rates</i> folder. SAK shows which figures changed before writing, keeps your own text, and can undo. Nothing is downloaded by SAK.</li>
           </ul>

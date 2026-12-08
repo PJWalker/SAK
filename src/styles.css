@@ -353,9 +353,7 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .rich.prose :is(h1, h2, h3, h4, h5, h6), .col-title-text, .title-input { text-wrap: balance; }
 /* writing suggestions */
 .write-hint { text-decoration: underline dotted color-mix(in srgb, var(--warn) 80%, transparent) 2px; text-underline-offset: 4px; text-decoration-skip-ink: none; }
-.write-hint.write-passive { text-decoration-color: color-mix(in srgb, var(--accent) 70%, transparent); }
 .write-hint.write-spell { text-decoration: underline wavy color-mix(in srgb, var(--bad) 75%, transparent) 1.5px; text-underline-offset: 3px; }
-.write-hint.write-style { text-decoration-color: color-mix(in srgb, #2b7bd6 75%, transparent); }
 .write-hint.write-readability { text-decoration: none; background: color-mix(in srgb, var(--warn) 9%, transparent); border-radius: 3px; }
 .write-hint .write-hint { background: none; }
 @media print { .write-hint { text-decoration: none !important; background: none !important; } }
@@ -776,3 +774,55 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .help-body h3 { font: 650 16px var(--font-display); text-transform: none; letter-spacing: 0; color: var(--ink); margin: 0 0 10px; }
 .modal.help .actions { padding: 10px 20px 14px; border-top: 1px solid var(--line); }
 .help-grid .write-hint { cursor: default; }
+.fixed-hint { background: color-mix(in srgb, var(--ok, #2e9d5b) 22%, transparent); border-radius: 3px; transition: background .6s; }
+.kv dd.warn { color: var(--warn); }
+.kv-edit { display: flex; gap: 4px; align-items: center; }
+.kv-input { flex: 1; min-width: 0; font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 1px 5px; margin: -2px 0 -2px -6px; }
+.kv-input:hover { border-color: var(--line-2); }
+.kv-input:focus { border-color: var(--accent); outline: 0; background: var(--bg); }
+.kv-input::placeholder { color: var(--ink-3); }
+.kv-open { text-decoration: none; color: var(--ink-3); }
+.tree-item:focus { outline: none; }
+.tree-item:focus-visible, #tree:focus-within .tree-item:focus { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent); }
+.outline-item { position: relative; }
+.outline-item.here { color: var(--accent-ink); background: var(--accent-soft); font-weight: 500; }
+.crumbs .crumb { font: inherit; color: inherit; background: none; border: 0; padding: 1px 4px; margin: 0 -2px; border-radius: 5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.crumbs .crumb:hover { background: var(--bg-hover); color: var(--ink); }
+@keyframes flash-item { from { background: var(--accent-soft); } }
+.tree-item.flash-item { animation: flash-item 1.2s ease-out; }
+.menu button:hover:not(:focus) { background: transparent; color: inherit; }
+.menu button.danger:hover:not(:focus) { color: var(--bad); }
+.menu button:hover:not(:focus) kbd { color: inherit; border-color: var(--line); }
+.menu button.has-sub.open:not(:focus) { background: var(--bg-3); color: var(--ink); }
+.menu button.danger:focus { background: var(--bad); color: white; }
+
+/* ---------------------------------------------------------------- alignment and rhythm
+   One header height and one footer height across the sidebar, the note and the info
+   panel, so their rows and hairlines meet; a 4 px spacing scale; a 10 px inset for every
+   list and box in the side panels. */
+:root { --head-h: 48px; --foot-h: 32px; --bar-h: 38px; --inset: 10px; --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; }
+.side-head, .topbar, .insp-head { height: var(--head-h); flex: none; display: flex; align-items: center; gap: var(--s1); }
+.side-head { padding: 0 var(--s2) 0 var(--inset); }
+.topbar { padding: 0 var(--inset); gap: 6px; }
+.inspector { padding-top: 0; }
+.insp-head { padding: 0 var(--s2) 0 var(--inset); }
+#btn-hide-side { margin-left: 0; }
+.side-search { margin: 0 var(--inset) var(--s2); }
+.side-search input { padding: 6px 0; }
+#side-tabs, #insp-tabs { margin: 0 var(--inset) var(--s2); }
+.insp-head #insp-tabs { margin: 0; }
+#search-modes { margin: 0 var(--inset) var(--s2); }
+.tree, .results { padding-left: var(--inset); padding-right: var(--inset); }
+.tag-list { padding-left: var(--inset); padding-right: var(--inset); }
+.insp-body .pane { padding: 0 var(--inset) 30px; }
+.insp-h { margin: var(--s3) 0 6px; }
+.insp-body .pane > .insp-h:first-child { margin-top: var(--s1); }
+.side-foot { height: var(--foot-h); padding: 0 var(--s1); flex: none; }
+.side-foot .icon-btn { width: 28px; height: 26px; }
+.side-foot .icon-btn svg { width: 17px; height: 17px; }
+.statusbar { height: var(--foot-h); padding: 0 var(--inset) 0 var(--s4); }
+.fmt-bar { min-height: var(--bar-h); padding: 0 var(--inset); }
+/* the same 30 px square for every icon button in a bar; the toggles in the bars line up with them */
+.topbar .seg.small, .insp-head .seg.small { padding: 2px; }
+.topbar .seg.small button, .insp-head .seg.small button { padding: 3px 10px; line-height: 20px; }
+.side-search { height: 34px; margin-top: 2px; }

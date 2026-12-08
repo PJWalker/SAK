@@ -6,7 +6,7 @@ import { createRichEditor } from './rich.js';
 import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
-import { parseValueRef, lookupValue, embedMarkdown, embedCatalog, findSection } from './embeds.js';
+import { parseValueRef, lookupValue, embedMarkdown, embedCatalog, findSection, parseTables, valueRefFor } from './embeds.js';
 import { VOCAB_STARTER, slugTag, normPhrase } from './vocab.js';
 import { marked } from 'marked';
 import { htmlToMarkdown, distillHtml, isRichHtml } from './htmlmd.js';
@@ -20,7 +20,7 @@ import { extractSection, mergeLinked, headingsOf } from './refactor.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
 import { Calc, parseInline, isMathLang, setRefResolver } from './calc.js';
 import { HISTORY_DIR, historyName, addVersion, expand as expandHistory, makeDiff, changeSize } from './history.js';
-import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker, setSpeller, suggest as suggestSpelling, checkText as checkWritingText, markdownBlocks as markdownBlocksFor } from './writing.js';
+import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker, setSpeller, suggest as suggestSpelling, readingAge, markdownBlocks } from './writing.js';
 import nspell from 'nspell';
 import enAuAff from '../node_modules/dictionary-en-au/index.aff';
 import enAuDic from '../node_modules/dictionary-en-au/index.dic';
@@ -100,21 +100,22 @@ function setWriting(k, v) {
   setPref('writing', { ...prefs.writing, [k]: v });
   editor?.recheckWriting(); rich?.recheckWriting();
 }
-/** Apply every Style Manual fix that has one clear answer, in this note (one undo step per editor). */
-function fixStyle() {
+/** A hint's one clear fix, or null: spelling and deletions are left for a person. */
+function safeFix(h) {
+  if (h.rule === 'spell' || h.rule === 'readability' || h.expected.length !== 1 || !h.expected[0]) return null;
+  let t = h.expected[0];
+  // keep a capital at the start of a sentence ("Approximately" → "About")
+  if (h.rule !== 'style' && /^\p{Lu}/u.test(h.word) && h.word !== h.word.toUpperCase()) t = t[0].toUpperCase() + t.slice(1);
+  return t === h.word ? null : t;
+}
+/** Make every safe writing fix in this note in one step, highlight the changes, and offer Undo. */
+function fixSafe() {
   if (!state.current) return toast('Open a note first');
-  const before = docText();
-  const { body, raw } = splitFrontmatter(before);
-  const fm = raw ? before.slice(0, before.length - body.length) : '';
-  const edits = [];
-  const opts = { ...prefs.writing, enabled: true, style: true };
-  for (const b of markdownBlocksFor(body)) for (const hit of checkWritingText(b.text, opts, { heading: b.heading, raw: b.raw }).filter((x) => x.rule === 'style' && x.expected.length === 1)) edits.push({ from: b.start + hit.from, to: b.start + hit.to, text: hit.expected[0] });
-  if (!edits.length) return toast('No Style Manual fixes needed in this note');
-  let out = body;
-  let last = Infinity;
-  for (const e of edits.sort((a, b) => b.from - a.from)) { if (e.to > last) continue; out = out.slice(0, e.from) + e.text + out.slice(e.to); last = e.from; }
-  replaceDoc(fm + out);
-  toast(`Made ${edits.length} Style Manual fix${edits.length === 1 ? '' : 'es'}`, { action: 'Undo', ms: 10000, onAction: () => replaceDoc(before) });
+  const e = ed();
+  if (!prefs.writing.enabled) return toast('The writing helper is off (Settings › Writing)');
+  const n = e.fixHints(safeFix);
+  if (!n) return toast('No safe fixes in this note');
+  toast(`Made ${n} fix${n === 1 ? '' : 'es'} (highlighted)`, { action: 'Undo', ms: 10000, onAction: () => e.undo() });
 }
 function setPref(k, v) { prefs[k] = v; localStorage.setItem('sak.prefs', JSON.stringify(prefs)); applyPrefs(); }
 function applyPrefs() {
@@ -166,6 +167,26 @@ function loadDoc(text) {
   state.current.fm = splitFrontmatter(text).raw;
   if (isRich()) rich.setMarkdown(text.slice(state.current.fm.length));
   else editor.setDoc(text);
+  ed()?.setFolds?.(readFolds()[state.current.path]);
+}
+// ---------------------------------------------------------------- folded headings, per note, on this computer
+const readFolds = () => { try { return JSON.parse(localStorage.getItem('sak.folds')) || {}; } catch { return {}; } };
+function saveFolds(keys) {
+  const p = state.current?.path;
+  if (!p) return;
+  const all = readFolds();
+  if (keys.length) all[p] = keys; else delete all[p];
+  // keep the 300 most recent notes
+  const ks = Object.keys(all);
+  if (ks.length > 300) for (const k of ks.slice(0, ks.length - 300)) delete all[k];
+  if (keys.length) { delete all[p]; all[p] = keys; }
+  localStorage.setItem('sak.folds', JSON.stringify(all));
+}
+function moveFolds(from, to) {
+  const all = readFolds();
+  if (!all[from]) return;
+  all[to] = all[from]; delete all[from];
+  localStorage.setItem('sak.folds', JSON.stringify(all));
 }
 /** Replace the note text (e.g. after a command) and save. */
 function replaceDoc(text) { loadDoc(text); onEditorChange(text); }
@@ -412,6 +433,7 @@ function initUi() {
     onDropFiles: handleDropFiles,
     onEditLink: () => editLink(),
     onContextMenu: (e, info) => editorMenu(e, info),
+    onFoldChange: (keys) => saveFolds(keys),
     getWriting: () => prefs.writing,
     checkWriting,
     getHeadings: (t) => headingsFor(t),
@@ -424,6 +446,7 @@ function initUi() {
     onOpenPath: (p, o) => openPath(p, o),
     onEditLink: () => editLink(),
     onContextMenu: (e, info) => editorMenu(e, info),
+    onFoldChange: (keys) => saveFolds(keys),
     getWriting: () => prefs.writing,
     checkWriting,
     getHeadings: (t) => headingsFor(t),
@@ -463,6 +486,7 @@ function initUi() {
   setColumns(state.miller.on, true);
   $('#btn-toggle-side').onclick = () => $('#app').classList.remove('no-side');
   $('#btn-hide-side').onclick = () => $('#app').classList.add('no-side');
+  $('#pane-edit').addEventListener('scroll', markOutlineSoon, { passive: true });
   $('#btn-hide-right').onclick = () => { $('#app').classList.add('no-insp', 'force-insp'); };
   $('#btn-toggle-right').onclick = () => { $('#app').classList.remove('no-insp'); $('#app').classList.add('force-insp'); };
   $('#vault-name').onclick = (e) => showMenu(e, [
@@ -504,6 +528,8 @@ function initUi() {
   window.addEventListener('pointerdown', (e) => { nativeNext = e.button === 2 && !$('#ctx-menu').hidden && !e.target.closest('.menu'); }, true);
   window.addEventListener('contextmenu', (e) => { if (nativeNext) { nativeNext = false; closeMenus(); e.stopImmediatePropagation(); } }, true);
   window.addEventListener('blur', () => { saveNow(); closeMenus(); });
+  window.addEventListener('resize', () => closeMenus());
+  document.addEventListener('scroll', (e) => { if (!e.target.closest?.('.menu')) closeMenus(); }, { capture: true, passive: true });
   // mouse back/forward buttons
   window.addEventListener('mouseup', (e) => { if (e.button === 3) { e.preventDefault(); goBack(); } else if (e.button === 4) { e.preventDefault(); goForward(); } });
   // middle-click on note lists opens a popup window
@@ -542,6 +568,12 @@ function sideTab(tab) {
   $$('#side-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $$('.side-body > .pane').forEach((p) => p.classList.toggle('on', p.id === 'pane-' + tab));
   if (tab === 'search') runSearch();
+}
+/** Show the Info tab and put the cursor in one of its boxes. */
+function focusInfo(sel) {
+  $('#app').classList.remove('no-insp'); $('#app').classList.add('force-insp');
+  inspTab('info');
+  requestAnimationFrame(() => $('#insp-info ' + sel)?.focus());
 }
 function inspTab(tab) {
   $$('#insp-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
@@ -638,7 +670,7 @@ function renderTree() {
     for (const d of dirs) {
       const open = state.openDirs.has(d.path);
       const fnote = folderNotePath(d.path);
-      const item = h('div', { class: 'tree-item dir' + (open ? ' open' : '') + (fnote ? ' has-note' : '') + (fnote && state.current?.path === fnote ? ' active' : ''), draggable: 'true', title: fnote ? `${d.path} · click to open its note` : null, dataset: { path: d.path, dir: '1', note: fnote || null }, html: ICON.chev + (fnote ? ICON.dirNote : ICON.dir) + `<span class="name">${esc(d.name)}</span><span class="count">${countNotes(d) || ''}</span>` });
+      const item = h('div', { class: 'tree-item dir' + (open ? ' open' : '') + (fnote ? ' has-note' : '') + (fnote && state.current?.path === fnote ? ' active' : ''), draggable: 'true', tabindex: '-1', title: fnote ? `${d.path} · click to open its note` : null, dataset: { path: d.path, dir: '1', note: fnote || null }, html: ICON.chev + (fnote ? ICON.dirNote : ICON.dir) + `<span class="name">${esc(d.name)}</span><span class="count">${countNotes(d) || ''}</span>` });
       const kids = h('div', { class: 'tree-children' + (open ? '' : ' closed') });
       parent.append(item, kids);
       if (open) render(d, kids);
@@ -649,7 +681,7 @@ function renderTree() {
       const note = isNote(p);
       const icon = note ? ICON.note : /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(p) ? ICON.img : ICON.file;
       const label = note ? stem(p) : baseName(p);
-      parent.append(h('div', { class: 'tree-item' + (note ? '' : ' asset') + (state.current?.path === p ? ' active' : ''), draggable: 'true', title: p, dataset: { path: p }, html: `<span style="width:14px;flex:none"></span>${icon}<span class="name">${esc(label)}</span>` }));
+      parent.append(h('div', { class: 'tree-item' + (note ? '' : ' asset') + (state.current?.path === p ? ' active' : ''), draggable: 'true', tabindex: '-1', title: p, dataset: { path: p }, html: `<span style="width:14px;flex:none"></span>${icon}<span class="name">${esc(label)}</span>` }));
     }
   };
   render(buildTree(), tree);
@@ -674,10 +706,32 @@ function wireTree(tree) {
         localStorage.setItem('sak.openDirs', JSON.stringify([...state.openDirs]));
       };
       // a folder with a folder note: the name opens the note, the chevron folds
-      if (it.dataset.note && !e.target.closest('.chev')) { if (!it.classList.contains('open')) toggle(true); openNote(it.dataset.note); return; }
+      it.focus({ preventScroll: true });
+      if (it.dataset.note && !e.target.closest('.chev')) { if (!it.classList.contains('open')) toggle(true); openNote(it.dataset.note, { keepFocus: true }); return; }
       toggle(!it.classList.contains('open'));
-    } else if (isNote(p)) openNote(p);
+    } else if (isNote(p)) { it.focus({ preventScroll: true }); openNote(p, { keepFocus: true }); }
     else openAsset(p);
+  });
+  // keyboard, like the Finder: Enter renames, arrows move, Space opens, Escape goes back to the note
+  tree.addEventListener('keydown', (e) => {
+    const it = e.target.closest?.('.tree-item');
+    if (!it || e.target.tagName === 'INPUT' || e.ctrlKey || e.altKey || e.metaKey) return;
+    const all = [...tree.querySelectorAll('.tree-item')].filter((x) => x.offsetParent);
+    const i = all.indexOf(it);
+    const go = (x) => { if (x) { e.preventDefault(); x.focus(); x.scrollIntoView({ block: 'nearest' }); } };
+    if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); inlineRename(it); }
+    else if (e.key === 'ArrowDown') go(all[i + 1]);
+    else if (e.key === 'ArrowUp') go(all[i - 1]);
+    else if (e.key === 'Home') go(all[0]);
+    else if (e.key === 'End') go(all[all.length - 1]);
+    else if (e.key === 'ArrowRight' && it.dataset.dir) { e.preventDefault(); if (!it.classList.contains('open')) it.querySelector('.chev')?.dispatchEvent(new MouseEvent('click', { bubbles: true })); else go(all[i + 1]); }
+    else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (it.dataset.dir && it.classList.contains('open')) it.querySelector('.chev')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      else go(it.parentElement.closest('.tree-children')?.previousElementSibling);
+    }
+    else if (e.key === ' ') { e.preventDefault(); it.click(); it.focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); focusDoc(); }
   });
   tree.addEventListener('contextmenu', (e) => {
     e.preventDefault();
@@ -764,7 +818,10 @@ function inlineRename(item, { unchanged } = {}) {
         else await movePath(p, joinPath(dirOf(p), safeName(v) + (isNote(p) ? '.' + extOf(p) : '')));
       } else if (ok && unchanged) unchanged();
     } catch (e) { toast(`Couldn’t rename: ${e.message || e.name}`, { bad: true }); }
+    const hadFocus = document.activeElement === input || !document.activeElement || document.activeElement === document.body;
     if (input.isConnected) renderTree();
+    // keep the keyboard in Files, on the renamed item
+    if (hadFocus) { const np = ok && v ? (isDir ? joinPath(dirOf(p), safeName(v)) : joinPath(dirOf(p), safeName(v) + (isNote(p) ? '.' + extOf(p) : ''))) : p; ($$('#tree .tree-item').find((x) => x.dataset.path === np) || $$('#tree .tree-item').find((x) => x.dataset.path === p))?.focus(); }
   };
   input.onkeydown = (e) => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); e.stopPropagation(); };
   input.onblur = () => finish(!unchanged);
@@ -790,43 +847,89 @@ function placeMenu(m, x, y) {
   m.style.left = Math.max(4, Math.min(x, innerWidth - m.offsetWidth - 8)) + 'px';
   m.style.top = Math.max(4, Math.min(y, innerHeight - m.offsetHeight - 8)) + 'px';
 }
-function closeSubsOf(m) { for (const x of m.querySelectorAll(':scope > button')) if (x._sub) { x._sub.remove(); x._sub = null; } }
+function closeSubsOf(m) { for (const x of m.querySelectorAll(':scope > button')) if (x._sub) { closeSubsOf(x._sub); x._sub.remove(); x._sub = null; x.classList.remove('open'); } }
 function closeMenus() { $('#ctx-menu').hidden = true; $$('.menu.sub').forEach((x) => x.remove()); }
+// Is the pointer heading for the open submenu? (the "safe triangle": from where it was a
+// moment ago to the submenu's near corners). Moving diagonally across other items then
+// doesn't close the submenu.
+function aimingAtSub(m) {
+  const open = [...m.querySelectorAll(':scope > button')].find((x) => x._sub?.isConnected);
+  const p0 = m._prev, p1 = m._cur;
+  if (!open || !p0 || !p1) return false;
+  const r = open._sub.getBoundingClientRect();
+  const ex = r.left >= open.getBoundingClientRect().left ? r.left : r.right;
+  const a = { x: ex, y: r.top - 8 }, c = { x: ex, y: r.bottom + 8 };
+  const side = (p, q, s) => (q.x - p.x) * (s.y - p.y) - (q.y - p.y) * (s.x - p.x);
+  const d1 = side(p0, a, p1), d2 = side(a, c, p1), d3 = side(c, p0, p1);
+  return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+}
 function buildMenu(m, items) {
   const norm = (it) => (Array.isArray(it) ? { label: it[0], run: it[1], danger: it[2] === 'danger' } : it);
   const list = items.filter((it, i, a) => it || (i > 0 && a[i - 1] && i < a.length - 1)).map((it) => (it ? norm(it) : null)).filter((it) => it === null || !it.hidden);
+  // hovering an item waits a moment while the pointer is on its way to an open submenu
+  const hover = (fn) => {
+    clearTimeout(m._aimTimer);
+    if (!aimingAtSub(m)) return fn();
+    m._pending = fn;
+    m._aimTimer = setTimeout(() => { m._pending = null; fn(); }, 280);
+  };
+  m.onpointermove = (e) => {
+    const now = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+    // compare with a point ~40 ms back, so tiny jitters don't count as direction
+    if (!m._cur || now.t - (m._anchorT || 0) > 40) { m._prev = m._cur; m._anchorT = now.t; }
+    m._cur = now;
+    if (m._pending && !aimingAtSub(m)) { clearTimeout(m._aimTimer); const f = m._pending; m._pending = null; f(); }
+  };
   m.replaceChildren(...list.map((it) => {
     if (!it) return h('hr');
-    const b = h('button', { class: (it.danger ? 'danger' : '') + (it.sub ? ' has-sub' : ''), disabled: it.disabled || null, type: 'button' }, h('span', { class: 'ml' }, it.label), it.key ? h('kbd', {}, it.key) : null, it.sub ? h('span', { class: 'sub-arrow', html: '<svg viewBox="0 0 20 20"><path d="M8 5l5 5-5 5"/></svg>' }) : null);
+    const b = h('button', { class: (it.danger ? 'danger' : '') + (it.sub ? ' has-sub' : ''), disabled: it.disabled || null, type: 'button', 'aria-haspopup': it.sub ? 'menu' : null }, h('span', { class: 'ml' }, it.label), it.key ? h('kbd', {}, it.key) : null, it.sub ? h('span', { class: 'sub-arrow', html: '<svg viewBox="0 0 20 20"><path d="M8 5l5 5-5 5"/></svg>' }) : null);
     b.addEventListener('mousedown', (ev) => ev.preventDefault()); // keep the editor's selection
+    const focus = () => b.focus({ preventScroll: true }); // hover and keyboard share one highlight
     if (it.sub) {
       const open = () => {
         if (b._sub?.isConnected) return;
         closeSubsOf(m);
-        const sm = h('div', { class: 'menu sub' });
+        const sm = h('div', { class: 'menu sub', role: 'menu' });
         buildMenu(sm, it.sub);
+        sm._parent = b;
+        // reaching the submenu settles it
+        sm.addEventListener('pointerenter', () => { clearTimeout(m._aimTimer); m._pending = null; b.classList.add('open'); });
         document.body.append(sm);
         const r = b.getBoundingClientRect();
         const left = r.right + sm.offsetWidth + 4 > innerWidth ? r.left - sm.offsetWidth - 2 : r.right + 2;
         placeMenu(sm, left, r.top - 5);
         b._sub = sm;
+        b.classList.add('open');
       };
-      b.addEventListener('mouseenter', open);
+      b.addEventListener('mouseenter', () => hover(() => { focus(); open(); }));
       b.addEventListener('click', open);
-      b.addEventListener('keydown', (ev) => { if (ev.key === 'ArrowRight') { open(); b._sub.querySelector('button')?.focus(); } });
+      b.addEventListener('keydown', (ev) => { if (ev.key === 'ArrowRight' || ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); b._sub.querySelector('button:not(:disabled)')?.focus(); } });
     } else {
-      b.addEventListener('mouseenter', () => closeSubsOf(m));
+      b.addEventListener('mouseenter', () => hover(() => { closeSubsOf(m); if (!b.disabled) focus(); }));
       b.addEventListener('click', () => { closeMenus(); it.run?.(); });
     }
     return b;
   }));
+  let typed = '', typedAt = 0;
   m.onkeydown = (ev) => {
     const bs = [...m.querySelectorAll(':scope > button:not(:disabled)')];
     const i = bs.indexOf(document.activeElement);
-    if (ev.key === 'ArrowDown') { ev.preventDefault(); bs[(i + 1) % bs.length]?.focus(); }
-    else if (ev.key === 'ArrowUp') { ev.preventDefault(); bs[(i - 1 + bs.length) % bs.length]?.focus(); }
-    else if (ev.key === 'ArrowLeft' && m.classList.contains('sub')) { m.remove(); }
-    else if (ev.key === 'Escape') { closeMenus(); focusDoc(); }
+    const go = (b) => { ev.preventDefault(); ev.stopPropagation(); b?.focus(); };
+    if (ev.key === 'ArrowDown') go(bs[(i + 1) % bs.length]);
+    else if (ev.key === 'ArrowUp') go(bs[(i - 1 + bs.length) % bs.length]);
+    else if (ev.key === 'Home' || ev.key === 'PageUp') go(bs[0]);
+    else if (ev.key === 'End' || ev.key === 'PageDown') go(bs[bs.length - 1]);
+    else if ((ev.key === 'ArrowLeft' || (ev.key === 'Escape' && m._parent)) && m.classList.contains('sub')) { const p = m._parent; go(p); m.remove(); if (p) { p._sub = null; p.classList.remove('open'); } }
+    else if (ev.key === 'Escape') { ev.preventDefault(); closeMenus(); focusDoc(); }
+    else if (ev.key === 'Tab') { ev.preventDefault(); go(bs[(i + (ev.shiftKey ? -1 : 1) + bs.length) % bs.length]); }
+    else if (ev.key.length === 1 && /\S/.test(ev.key) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      // type-ahead: jump to the next item starting with the letters typed
+      typed = ev.timeStamp - typedAt > 700 ? ev.key.toLowerCase() : typed + ev.key.toLowerCase();
+      typedAt = ev.timeStamp;
+      const order = [...bs.slice(i + (typed.length === 1 ? 1 : 0)), ...bs.slice(0, i + (typed.length === 1 ? 1 : 0))];
+      const hit = order.find((b) => b.querySelector('.ml').textContent.trim().toLowerCase().startsWith(typed));
+      if (hit) go(hit);
+    }
   };
 }
 
@@ -852,7 +955,7 @@ function showEmpty() {
   $$('.tree-item.active').forEach((x) => x.classList.remove('active'));
 }
 
-async function openNote(path, { heading, offset, noHistory, focusTitle, column, highlight } = {}) {
+async function openNote(path, { heading, offset, noHistory, focusTitle, column, highlight, keepFocus } = {}) {
   if (!path) return;
   // In column view, opening a note from anywhere but a column starts the columns over
   if (state.miller.on && !column) { state.miller.cols = [{ type: 'note', path }]; state.miller.active = 0; }
@@ -894,7 +997,7 @@ async function openNote(path, { heading, offset, noHistory, focusTitle, column, 
   if (heading) setTimeout(() => scrollToHeading(heading), 50);
   else if (offset != null && !highlight) setTimeout(() => scrollToOffset(offset), 50);
   if (focusTitle) { $('#title-input').focus(); $('#title-input').select(); }
-  else focusDoc();
+  else if (!keepFocus) focusDoc();
   refreshFind();
   if (highlight) setTimeout(() => flashPassage(highlight, offset), 60);
 }
@@ -917,8 +1020,22 @@ function renderCrumbs() {
   const parts = state.current.path.split('/');
   parts.forEach((p, i) => {
     if (i) c.append(h('span', { class: 'sep' }, '/'));
-    c.append(h('span', { class: i === parts.length - 1 ? 'cur' : '' }, i === parts.length - 1 ? stem(p) : p));
+    if (i === parts.length - 1) { c.append(h('span', { class: 'cur' }, stem(p))); return; }
+    const dir = parts.slice(0, i + 1).join('/');
+    const fnote = folderNotePath(dir);
+    c.append(h('button', { type: 'button', class: 'crumb', title: fnote ? `Open “${titleOf(fnote)}”` : `Show ${dir} in Files`, onclick: () => (fnote ? openNote(fnote) : revealFolder(dir)) }, p));
   });
+}
+/** Open a folder (and its parents) in Files and put focus on it. */
+function revealFolder(dir) {
+  $('#app').classList.remove('no-side');
+  sideTab('files');
+  const parts = dir.split('/');
+  for (let i = 1; i <= parts.length; i++) state.openDirs.add(parts.slice(0, i).join('/'));
+  localStorage.setItem('sak.openDirs', JSON.stringify([...state.openDirs]));
+  renderTree();
+  const it = $$('#tree .tree-item').find((x) => x.dataset.path === dir);
+  if (it) { it.scrollIntoView({ block: 'nearest' }); it.focus(); it.classList.remove('flash-item'); void it.offsetWidth; it.classList.add('flash-item'); }
 }
 
 const debouncedSave = debounce(() => saveNow(), 800);
@@ -1155,7 +1272,7 @@ async function movePath(from, to) {
     if (state.current) $('#title-input').value = stem(state.current.path);
     return;
   }
-  for (const [o, nw] of mapping) await state.vault.moveMeta(histFile(o), histFile(nw)).catch(() => {}); // history follows the note
+  for (const [o, nw] of mapping) { await state.vault.moveMeta(histFile(o), histFile(nw)).catch(() => {}); moveFolds(o, nw); } // history and folds follow the note
   // update links in other notes
   let updated = 0;
   const relink = (text) => {
@@ -1429,7 +1546,34 @@ function renderOutline() {
   if (!n?.headings.length) { box.append(h('div', { class: 'hint' }, 'No headings in this note.')); return; }
   const min = Math.min(...n.headings.map((x) => x.level));
   for (const hd of n.headings) box.append(h('div', { class: 'outline-item', style: `padding-left:${8 + (hd.level - min) * 14}px`, onclick: () => scrollToHeading(hd.text) }, hd.text));
+  markOutline();
 }
+/** Highlight, in the outline, the section being read (the last heading above the top of the note pane). */
+function markOutline() {
+  const box = $('#insp-outline');
+  if (!box?.classList.contains('on') || !state.current) return;
+  const items = box.querySelectorAll('.outline-item');
+  if (!items.length) return;
+  const pane = $('#pane-edit');
+  const top = pane.getBoundingClientRect().top + 72;
+  let i = -1;
+  if (isRich()) {
+    const hs = rich.editor.view.dom.querySelectorAll('h1, h2, h3, h4, h5, h6');
+    for (let k = 0; k < hs.length; k++) { if (hs[k].getBoundingClientRect().top <= top) i = k; else break; }
+  } else if (editor) {
+    const r = editor.view.contentDOM.getBoundingClientRect();
+    const pos = editor.view.posAtCoords({ x: r.left + 4, y: Math.max(top, r.top + 1) }, false);
+    const n = state.index.notes.get(state.current.path);
+    const off = pos - splitFrontmatter(docText()).raw.length;
+    n?.headings.forEach((hd, k) => { if (hd.index <= off) i = k; });
+  }
+  // at the very bottom, the last section is the one being read
+  if (pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 4 && pane.scrollTop > 0) i = items.length - 1;
+  items.forEach((x, k) => x.classList.toggle('here', k === i));
+  items[i]?.scrollIntoView({ block: 'nearest' });
+}
+let outlineRaf = 0;
+function markOutlineSoon() { if (!outlineRaf) outlineRaf = requestAnimationFrame(() => { outlineRaf = 0; markOutline(); }); }
 
 function renderInfo() {
   const box = $('#insp-info');
@@ -1459,19 +1603,34 @@ function renderInfo() {
   sinp.onkeydown = (e) => { if (e.key === 'Enter' && sinp.value.trim()) addPhrasings(cur.path, [sinp.value.trim()]); };
   se.append(sinp);
   box.append(se);
+  box.append(h('div', { class: 'insp-h' }, 'Aliases', h('span', { class: 'n', title: 'Other names for this note: links and search use them too' }, listOf(n.data.aliases ?? n.data.alias).length)));
+  const ae = h('div', { class: 'tag-editor says aliases' });
+  const setAliases = (fn) => editFrontmatter(cur.path, (d) => { const l = fn(listOf(d.aliases ?? d.alias)); delete d.alias; if (l.length) d.aliases = [...new Set(l)]; else delete d.aliases; }).then(renderInfo);
+  for (const al of listOf(n.data.aliases ?? n.data.alias)) ae.append(h('span', { class: 'chip phr' }, al, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); setAliases((l) => l.filter((x) => x !== al)); } }, '×')));
+  const ainp = h('input', { placeholder: '+ another name for this note' });
+  ainp.onkeydown = (e) => { if (e.key === 'Enter' && ainp.value.trim()) setAliases((l) => [...l, ...ainp.value.split(',').map((x) => x.trim()).filter(Boolean)]); };
+  ae.append(ainp);
+  box.append(ae);
   box.append(h('div', { class: 'insp-h' }, 'Properties'));
   const dl = h('dl', { class: 'kv' });
   const add = (k, v) => v != null && v !== '' && dl.append(h('dt', {}, k), h('dd', {}, v));
   add('Path', cur.path);
   add('Words', n.words.toLocaleString());
+  const age = readingAge(markdownBlocks(splitFrontmatter(docText()).body).filter((b) => !b.heading).map((b) => b.text.trim()).join('\n'));
+  if (age) dl.append(h('dt', { title: 'Flesch–Kincaid reading age: the age at which most readers follow the text easily' }, 'Reading age'), h('dd', { class: age > (Number(prefs.writing.age) || 16) ? 'warn' : '' }, `${age}${age > (Number(prefs.writing.age) || 16) ? ` (aim for ${prefs.writing.age || 16} or under)` : ''}`));
   add('Modified', cur.lastModified ? relTime(cur.lastModified) : '');
-  if (n.aliases.length) add('Aliases', n.aliases.join(', '));
-  for (const [k, v] of Object.entries(n.data)) if (!['tags', 'tag', 'aliases', 'alias', 'title', 'says'].includes(k)) add(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+  // source: where the note came from (a URL or a document name); editable
+  const src = h('input', { class: 'kv-input', value: n.data.source == null ? '' : String(n.data.source), placeholder: 'URL or document', spellcheck: 'false' });
+  const saveSrc = () => { const v = src.value.trim(); if (v === String(n.data.source ?? '')) return; editFrontmatter(cur.path, (d) => { if (v) d.source = v; else delete d.source; }).then(renderInfo); };
+  src.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); saveSrc(); } if (e.key === 'Escape') { src.value = n.data.source ?? ''; src.blur(); } };
+  src.onblur = saveSrc;
+  const srcLink = /^https?:\/\//.test(String(n.data.source || '')) ? h('a', { class: 'kv-open', href: '#', title: 'Open in Edge', onclick: (e) => { e.preventDefault(); openLink(String(n.data.source)); } }, '↗') : '';
+  dl.append(h('dt', {}, 'Source'), h('dd', { class: 'kv-edit' }, src, srcLink));
+  for (const [k, v] of Object.entries(n.data)) if (!['tags', 'tag', 'aliases', 'alias', 'title', 'says', 'source'].includes(k)) add(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
   box.append(dl);
   box.append(h('div', { class: 'insp-h' }, 'Actions'));
   box.append(h('div', { class: 'row', style: 'margin:4px' },
-    h('button', { class: 'btn', onclick: () => runCommand('autolink') }, 'Link all mentions'),
-    h('button', { class: 'btn', onclick: () => runCommand('alias') }, 'Add alias')));
+    h('button', { class: 'btn', onclick: () => runCommand('autolink') }, 'Link all mentions')));
 }
 
 function setTags(tags) {
@@ -1554,7 +1713,7 @@ const COMMANDS = [
   ['missing', 'Missing pages: links to notes that don’t exist', '', () => openMissingPages()],
   ['history', 'Page history: earlier versions of this note', '', () => openPageHistory()],
   ['trash', 'Trash: restore deleted notes', '', () => openTrash()],
-  ['fixstyle', 'Fix Style Manual issues in this note', '', () => fixStyle()],
+  ['fixsafe', 'Fix safe issues in this note (spelling and deletions are left to you)', '', () => fixSafe()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
   ['dupes', 'Find duplicate notes', '', () => findAllDuplicates()],
   ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
@@ -1592,19 +1751,8 @@ async function runCommand(id) {
     replaceDoc(after);
     toast(`Linked ${(after.match(/\[\[/g) || []).length - (before.match(/\[\[/g) || []).length} mention(s)`, { action: 'Undo', onAction: () => replaceDoc(before) });
   }
-  if (id === 'phrasing' && cur) {
-    const a = prompt('How might a client describe this? (Search will find this note for it.)');
-    if (a?.trim()) addPhrasings(cur.path, [a.trim()]);
-  }
-  if (id === 'alias' && cur) {
-    const a = prompt('Another name for this note (it will be linked when mentioned):');
-    if (!a) return;
-    const { data, body } = splitFrontmatter(docText());
-    const list = Array.isArray(data.aliases) ? data.aliases : data.aliases ? [data.aliases] : [];
-    data.aliases = [...new Set([...list, a.trim()])];
-    replaceDoc(joinFrontmatter(data, body));
-    renderInspector();
-  }
+  if (id === 'phrasing' && cur) focusInfo('.says:not(.aliases) input');
+  if (id === 'alias' && cur) focusInfo('.aliases input');
 }
 
 let palItems = [], palSel = 0;
@@ -2609,6 +2757,30 @@ function removeLink(l) {
 }
 
 // ---------------------------------------------------------------- editor context menu
+/** {table, row, col} of the table cell at an editor position (row 0 = header row), or null. */
+function tableCellAt(pos) {
+  if (isRich()) return rich.tableCellAt(pos);
+  const text = docText();
+  const { raw, body } = splitFrontmatter(text);
+  const off = pos - raw.length;
+  if (off < 0) return null;
+  const line = body.slice(0, off).split('\n').length - 1;
+  const tables = parseTables(body);
+  const table = tables.findIndex((t) => t.start <= line && line <= t.end);
+  if (table < 0 || line === tables[table].start + 1) return null;
+  const lineText = body.split('\n')[line];
+  const before = lineText.slice(0, off - body.lastIndexOf('\n', off - 1) - 1);
+  const col = (before.match(/(?<!\\)\|/g) || []).length - (/^\s*\|/.test(lineText) ? 1 : 0);
+  return { table, row: line === tables[table].start ? 0 : line - tables[table].start - 1, col: Math.max(0, col) };
+}
+/** "Copy reference" for a figure in a table: {{Note#Row > Column}}. */
+function cellReferenceItem(pos) {
+  const c = tableCellAt(pos);
+  if (!c || c.row === 0) return null;
+  const r = valueRefFor(docText(), titleOf(state.current.path), c.table, c.row - 1, c.col);
+  if (!r) return null;
+  return { label: 'Copy reference', run: () => { copyText(r.ref); toast(r.ambiguous ? `Copied ${r.ref}. Another table has the same row and column: add a ^name under this table to tell them apart.` : `Copied ${r.ref}`); } };
+}
 function editorMenu(e, info) {
   if (!state.current) return;
   const a = ed();
@@ -2629,6 +2801,7 @@ function editorMenu(e, info) {
     items.push({ label: w.label + ': ' + w.message, disabled: true });
     for (const x of w.expected.slice(0, 4)) items.push({ label: `Change to “${x}”`, run: () => w.replace(x) });
     if (!w.expected.length && /leave it out/.test(w.message)) items.push({ label: `Remove “${w.word}”`, run: () => w.replace('') });
+    if (safeFix(w)) items.push({ label: 'Fix all safe issues in this note', run: () => fixSafe() });
     const word = w.word.trim().toLowerCase();
     if (w.rule !== 'readability' && word.length < 40) items.push({ label: `Ignore “${word}” from now on`, run: () => { setWriting('ignore', [...new Set([...prefs.writing.ignore, word])]); toast(`“${word}” won't be flagged again. Undo in Settings › Writing.`); } });
     items.push({ label: `Turn off “${w.label}”`, run: () => setWriting(w.rule, false) }, { label: 'Writing settings…', run: () => openSettings('writing') }, null);
@@ -2649,6 +2822,8 @@ function editorMenu(e, info) {
     const mp = info.mention.path;
     items.push({ label: `Open “${titleOf(mp)}”`, key: 'Ctrl+click', run: () => openPath(mp) }, { label: 'Open in a window', run: () => openPopup(mp) }, { label: 'Link this mention', key: 'Alt+Enter', run: () => { if (isRich()) rich.editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true })); else editor.view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true })); } }, null);
   }
+  const refItem = cellReferenceItem(info.pos);
+  if (refItem) items.push(refItem, null);
   items.push(
     { label: 'Cut', key: 'Ctrl+X', disabled: !hasSel, run: () => { focusDoc(); document.execCommand('cut'); } },
     { label: 'Copy', key: 'Ctrl+C', disabled: !hasSel, run: () => { focusDoc(); document.execCommand('copy'); } },
@@ -3331,6 +3506,8 @@ function openSettings(section) {
 function settingsTab(tab, remember = true) {
   const d = $('#settings-dialog');
   if (!d.querySelector(`section[data-tab="${tab}"]`)) tab = 'general';
+  const animate = remember && d.open && !matchMedia('(prefers-reduced-motion: reduce)').matches && d.querySelector(`section[data-tab="${tab}"]`).hidden;
+  const h0 = d.offsetHeight, m0 = parseFloat(d.style.marginTop) || 0;
   for (const b of d.querySelectorAll('.set-tabs [data-tab]')) { const on = b.dataset.tab === tab; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; }
   for (const sec of d.querySelectorAll('section[data-tab]')) sec.hidden = sec.dataset.tab !== tab;
   if (!remember) return;
@@ -3338,6 +3515,14 @@ function settingsTab(tab, remember = true) {
   if (d.open && d.dataset.top) {
     const top = Number(d.dataset.top);
     d.style.marginTop = Math.max(8, Math.min(top, innerHeight - d.offsetHeight - 16)) + 'px';
+  }
+  // like macOS System Settings: the window glides to the new height and the pane fades in
+  if (animate) {
+    const h1 = d.offsetHeight, m1 = parseFloat(d.style.marginTop) || 0;
+    const opts = { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' };
+    d.getAnimations().forEach((a) => a.cancel());
+    if (h0 !== h1) d.animate([{ height: h0 + 'px', marginTop: m0 + 'px', overflow: 'hidden' }, { height: h1 + 'px', marginTop: m1 + 'px', overflow: 'hidden' }], opts);
+    d.querySelector(`section[data-tab="${tab}"]`).animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 60, easing: 'ease-out', fill: 'backwards' });
   }
 }
 function syncSettingsLabels() {
@@ -3668,4 +3853,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { fixStyle, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { fixSafe, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

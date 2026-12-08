@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkText, markdownBlocks, cachedChecker, WRITING_DEFAULTS } from '../src/writing.js';
+import { checkText, markdownBlocks, cachedChecker, readingAge, WRITING_DEFAULTS } from '../src/writing.js';
 
 const words = (t, opts = WRITING_DEFAULTS) => checkText(t, opts).map((h) => t.slice(h.from, h.to));
 
 test('flags assuming, wordy, passive and hedging words', () => {
   const w = words('You just need to utilise the form in order to claim. The claim was paid. It is very simple.');
-  for (const x of ['just', 'utilise', 'in order to', 'paid', 'very']) assert.ok(w.includes(x), x + ' in ' + w);
+  for (const x of ['just', 'utilise', 'in order to', 'was paid', 'very']) assert.ok(w.includes(x), x + ' in ' + w);
 });
 
 test('suggestions come with plain alternatives, one hint per range', () => {
@@ -26,7 +26,7 @@ test('URLs, must/may/should and ignored words are not flagged', () => {
 
 test('rules can be turned off', () => {
   const opts = { ...WRITING_DEFAULTS, passive: false };
-  assert.ok(!words('The claim was paid.', opts).includes('paid'));
+  assert.ok(!words('The claim was paid.', opts).includes('was paid'));
   assert.deepEqual(checkText('You just do it.', { ...WRITING_DEFAULTS, enabled: false }), []);
 });
 
@@ -81,4 +81,22 @@ test('Style Manual rules with fixes', () => {
   assert.deepEqual(fix('Two forms or three forms. You need three forms.'), ['three→3']);
   assert.deepEqual(fix('See 2026-12-08 and 1800 000 000.'), []);
   assert.deepEqual(fix('Payment Rates For Carers', { heading: true, isWord: (w) => w !== 'carers' }), ['Payment Rates For Carers→Payment rates for Carers']);
+});
+
+test('passive underlines take in the form of "be"', () => {
+  assert.ok(words('Customers must be served first.').includes('be served'));
+  assert.ok(words('The claim was not approved.').includes('was not approved'));
+  assert.ok(!words('Customers must be served first.', { ...WRITING_DEFAULTS, ignore: ['be served'] }).includes('be served'));
+});
+
+test('^block references are not checked', () => {
+  const b = markdownBlocks('A paragraf with a reference ^xyzzy-rates\n');
+  assert.ok(!/xyzzy/.test(b[0].text));
+});
+
+test('reading age', () => {
+  assert.equal(readingAge("Too short."), null);
+  const easy = readingAge('The cat sat on the mat. The dog ran to the cat. It was a good day. We had fun in the sun. The sun was hot. We went home to eat.'.repeat(2));
+  const hard = readingAge('Notwithstanding the aforementioned considerations, eligibility determinations regarding compensation recovery necessitate comprehensive documentation of administrative circumstances, particularly concerning retrospective entitlements and supplementary obligations. '.repeat(2));
+  assert.ok(easy < 9 && hard > 18, easy + ' ' + hard);
 });

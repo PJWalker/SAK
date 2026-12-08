@@ -217,9 +217,11 @@ export function buildRatesNote({ title, url, asAt, tables, today, sourceName }, 
   const fields = { source: url || null, 'rates-as-at': asAt || null, imported: today, checked: today };
   if (existing == null) {
     const fm = ['---', `title: ${yamlStr(title)}`, 'tags: [rates]', ...Object.entries(fields).filter(([, v]) => v).map(([k, v]) => `${k}: ${yamlStr(v)}`), '---'].join('\n');
-    return `${fm}\n\nImported from ${url ? `[${sourceName ? `“${sourceName}”` : 'a saved page'}](${url})` : 'a saved page'}. Use a figure elsewhere with \`{{${title}#Row > Column}}\`, or in a calculation: \`#: {{${title}#Row > Column}} * 2\`.\n\n${block}\n\nYour own notes go here, outside the imported part, and are kept when the rates are updated.\n`;
+    return `${fm}\n\n${block}\n`;
   }
   let { raw, body } = splitFrontmatter(existing);
+  // older imports carried an explanation around the tables: drop it
+  body = body.replace(/^Imported from .*Use a figure elsewhere with .*(?:\r?\n)+/m, '').replace(/^Your own notes go here, outside the imported part.*(?:\r?\n)?/m, '');
   // front matter: replace or add our fields, keep everything else as written
   let fm = (raw.match(/^---\r?\n([\s\S]*?)\r?\n?---/) || [])[1] || '';
   for (const [k, v] of Object.entries(fields)) {

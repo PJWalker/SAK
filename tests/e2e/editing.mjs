@@ -546,7 +546,7 @@ await step('update rates from the Word version of the payments guide: one note p
   await page.click('#rates-go');
   await until(() => __sak.index.notes.has('Rates/Example Pension.md'));
   const t = await read('Rates/Example Pension.md');
-  if (!/\| Single, no children \| \$200\.00 \|/.test(t) || !/^source: .*guide-to-australian-government-payments#example-pension/m.test(t) || !/A guide to Australian Government payments/.test(t)) throw new Error('note: ' + t);
+  if (!/\| Single, no children \| \$200\.00 \|/.test(t) || !/^source: .*guide-to-australian-government-payments#example-pension/m.test(t) || /Imported from|Your own notes go here/.test(t)) throw new Error('note: ' + t);
   // a second import updates the same notes rather than making new ones
   const pv2 = await ev(async (bytes) => { __sakTest.openRates(); const pages = await __sakTest.readRatesFile(new File([new Uint8Array(bytes)], 'co029-2612.docx')); await __sakTest.planRates(pages); return document.querySelector('#rates-preview').innerText; }, bytes);
   if (/New note/.test(pv2) || !/No figures changed/.test(pv2)) throw new Error('second import: ' + pv2);
@@ -773,7 +773,7 @@ await step('settings tabs; writing helper underlines, explains and fixes', async
   await ev(() => __sakTest.setMode('rich'));
   await until(() => document.querySelectorAll('.rich .write-hint').length >= 4);
   const words = await ev(() => [...document.querySelectorAll('.rich .write-hint')].map((e) => e.textContent));
-  for (const w of ['just', 'utilise', 'in order to', 'paid', 'approved']) if (!words.includes(w)) throw new Error('missing ' + w + ': ' + words);
+  for (const w of ['just', 'utilise', 'in order to', 'was paid', 'was approved']) if (!words.includes(w)) throw new Error('missing ' + w + ': ' + words);
   for (const w of ['must', 'simply', 'very', 'obvious']) if (words.some((x) => x.includes(w))) throw new Error('false hit ' + w + ': ' + words);
   const tip = await ev(() => [...document.querySelectorAll('.rich .write-hint')].find((e) => e.textContent === 'utilise').title);
   if (!/plainer word → use/.test(tip)) throw new Error('tooltip: ' + tip);
@@ -794,7 +794,7 @@ await step('settings tabs; writing helper underlines, explains and fixes', async
   if (cmWords.some((x) => /just|simply|very|must|example/.test(x))) throw new Error('code mode false hits: ' + cmWords);
   // turning a rule off in settings clears its underlines
   await ev(() => __sakTest.setWriting('passive', false));
-  await until(() => ![...document.querySelectorAll('.cm-content .write-hint')].some((e) => e.textContent === 'paid'));
+  await until(() => ![...document.querySelectorAll('.cm-content .write-hint')].some((e) => e.textContent === 'was paid'));
   await ev(() => __sakTest.setWriting('enabled', false));
   await until(() => !document.querySelector('.cm-content .write-hint'));
   await ev(() => { __sakTest.setWriting('enabled', true); __sakTest.setWriting('passive', true); __sakTest.setWriting('ignore', ['must', 'may', 'should']); });
@@ -811,7 +811,7 @@ await step('settings tabs; writing helper underlines, explains and fixes', async
   await page.locator('.rich .write-spell', { hasText: 'Recieve' }).click({ button: 'right' });
   await menuClick('Receive');
   await until(() => /Receive your/.test(__sakTest.docText()));
-  await ev(() => __sakTest.fixStyle());
+  await ev(() => __sakTest.fixSafe());
   await until(() => /on 8 December at 9 am, for example by phone/.test(__sakTest.docText()) && /## Payment rates for carers/.test(__sakTest.docText()));
   await page.screenshot({ path: shots + '/e33-style.png' });
 });

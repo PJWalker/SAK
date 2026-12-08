@@ -172,3 +172,22 @@ export function embedCatalog(title, text) {
   }
   return out;
 }
+
+/**
+ * The {{Note#Row > Column}} reference for a cell of the `tableIndex`th table in `text`
+ * (row 0 is the first data row; col 0, the row label, gives the first figure).
+ * Adds the table's ^id when an earlier table would answer the same Row > Column.
+ */
+export function valueRefFor(text, note, tableIndex, row, col) {
+  const { body } = splitFrontmatter(text);
+  const tables = parseTables(body);
+  const t = tables[tableIndex];
+  if (!t || row < 0 || !t.rows[row]) return null;
+  const c = Math.max(1, col);
+  const rowKey = plainText(t.rows[row][0] || ''), colKey = plainText(t.headers[c] || '');
+  if (!rowKey || !colKey) return null;
+  const ref = (id) => `{{${note}#${id ? '^' + id + ' > ' : ''}${rowKey} > ${colKey}}}`;
+  const first = lookupValue(text, parseValueRef(`${note}#${rowKey} > ${colKey}`));
+  const ambiguous = !first || first.table !== t.id || tables.findIndex((x) => x.rows.some((r) => lc(plainText(r[0] || '')) === lc(rowKey)) && x.headers.some((h) => lc(plainText(h)) === lc(colKey))) !== tableIndex;
+  return { ref: ref(ambiguous ? t.id : null), ambiguous: ambiguous && !t.id };
+}

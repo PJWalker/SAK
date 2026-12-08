@@ -15,6 +15,7 @@ import retextPassive from 'retext-passive';
 import retextReadability from 'retext-readability';
 import retextIntensify from 'retext-intensify';
 import { VFile } from 'vfile';
+import { syllable } from 'syllable';
 import { SA_WORDS, termRanges } from './terms.js';
 import { styleHits } from './style.js';
 
@@ -126,6 +127,18 @@ function tidyMessage(m, word) {
  * Check a piece of plain text. Returns [{from, to, message, rule, expected}] with
  * offsets into `text`.
  */
+const PASSIVE_LEAD = /(?<![\p{L}'’])(?:am|are|is|was|were|be|been|being|get|gets|got|getting|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)(?:\s+(?:not|\p{L}+ly))?\s+$/iu;
+
+/** Flesch–Kincaid reading age (grade + 5) of plain text, or null if too short. */
+export function readingAge(text) {
+  const sentences = (text.match(/[^.!?\n]+[.!?]+|[^.!?\n]+$/gm) || []).filter((s) => /\p{L}/u.test(s));
+  const words = text.match(/\p{L}[\p{L}'’-]*/gu) || [];
+  if (words.length < 20 || !sentences.length) return null;
+  const syl = words.reduce((n, w) => n + syllable(w), 0);
+  const grade = 0.39 * (words.length / sentences.length) + 11.8 * (syl / words.length) - 15.59;
+  return Math.max(5, Math.round(grade + 5));
+}
+
 export function checkText(text, opts = WRITING_DEFAULTS, { heading = false, raw = null } = {}) {
   if (!opts.enabled || !text || !text.trim()) return [];
   const proc = processor(opts);
@@ -136,12 +149,18 @@ export function checkText(text, opts = WRITING_DEFAULTS, { heading = false, raw 
   const inTerm = (a, b) => terms.some(([x, y]) => a < y && b > x);
   const out = [];
   for (const m of file.messages) {
-    const from = m.place?.start?.offset ?? m.position?.start?.offset;
+    let from = m.place?.start?.offset ?? m.position?.start?.offset;
     const to = m.place?.end?.offset ?? m.position?.end?.offset;
     if (from == null || to == null || to <= from) continue;
     if (ignore.has(text.slice(from, to).toLowerCase())) continue;
     const rule = String(m.source || '').replace(/^retext-/, '');
     if (rule !== 'readability' && inTerm(from, to)) continue; // official names are written as they are
+    if (rule === 'passive') {
+      // underline the whole verb group: "be served", "was not approved"
+      const pre = PASSIVE_LEAD.exec(text.slice(Math.max(0, from - 40), from));
+      if (pre) from -= pre[0].length;
+      if (ignore.has(text.slice(from, to).toLowerCase())) continue;
+    }
     const hit = { from, to, rule, label: LABEL[rule] || rule, message: tidyMessage(m, text.slice(from, to)), expected: (m.expected || []).filter(Boolean) };
     // one hint per range: the first rule wins, a later one adds its suggestions
     const same = out.find((x) => x.from === from && x.to === to);
@@ -186,6 +205,7 @@ export function markdownBlocks(md) {
       .replace(/!?\[[^\]]*\]\([^)]*\)/g, (s) => ' '.repeat(s.length))
       .replace(/\{\{[^}]*\}\}/g, (s) => ' '.repeat(s.length))
       .replace(/https?:\/\/\S+/g, (s) => ' '.repeat(s.length))
+      .replace(/(^|\s)\^[\w-]+(?=\s|$)/g, (s) => ' '.repeat(s.length))
       .replace(/(^|[\s(,;])#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*/gu, (s) => s.replace(/\S/g, ' '))
       .replace(/^(\s*)(#{1,6} |[-*+] (\[[ xX]\] )?|\d+[.)] |> ?)/, (s) => ' '.repeat(s.length))
       .replace(/[*_~=#[\]]/g, ' ');

@@ -3,9 +3,9 @@
 // formatting shortcuts.
 import { EditorView, keymap, drawSelection, highlightActiveLine, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars, Decoration, ViewPlugin, MatchDecorator, placeholder } from '@codemirror/view';
 import { EditorState, Compartment, EditorSelection, StateField, StateEffect } from '@codemirror/state';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, indentWithTab, undo as cmUndo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldGutter, foldKeymap, codeFolding, foldAll, unfoldAll } from '@codemirror/language';
+import { syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldGutter, foldKeymap, codeFolding, foldAll, unfoldAll, foldEffect, unfoldEffect, foldedRanges, foldable, ensureSyntaxTree } from '@codemirror/language';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { tags as t } from '@lezer/highlight';
@@ -13,6 +13,17 @@ import { findAll } from './findreplace.js';
 import { calcMarkdown } from './calc.js';
 import { WidgetType } from '@codemirror/view';
 import { markdownBlocks } from './writing.js';
+
+/** Brief highlight of text changed by "Fix safe issues". */
+const setFixed = StateEffect.define();
+const fixedField = StateField.define({
+  create: () => Decoration.none,
+  update(v, tr) {
+    for (const e of tr.effects) if (e.is(setFixed)) return e.value ? Decoration.set(e.value.map(([a, b]) => Decoration.mark({ class: 'fixed-hint' }).range(a, b)), true) : Decoration.none;
+    return v.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 /** Writing suggestions (retext): checked a moment after typing stops. */
 const writingRun = StateEffect.define();
@@ -212,6 +223,7 @@ const curFindDeco = StateField.define({
  * @param {{getIndex, getPath, onChange, onOpenLink, onPaste, onDropFiles, onLinkMention, getTags}} ctx
  */
 export function createEditor(parent, ctx) {
+  let quietFolds = false;
   const readOnly = new Compartment();
   const wrapComp = new Compartment();
 
@@ -276,7 +288,7 @@ export function createEditor(parent, ctx) {
         foldGutter({ markerDOM: (open) => { const s = document.createElement('span'); s.className = 'cm-fold-marker' + (open ? '' : ' folded'); s.title = open ? 'Fold this section' : 'Show this section'; s.innerHTML = '<svg viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg>'; return s; } }),
         syntaxHighlighting(hl),
         autocompletion({ override: [completions], icons: false, activateOnTyping: true }),
-        mkPlugin(wikiDeco), mkPlugin(tagDeco), mentions, frontmatterPlugin, findField, curFindDeco, calcPlugin, writing,
+        mkPlugin(wikiDeco), mkPlugin(tagDeco), mentions, frontmatterPlugin, findField, curFindDeco, calcPlugin, writing, fixedField,
         wrapComp.of(EditorView.lineWrapping),
         readOnly.of(EditorState.readOnly.of(false)),
         placeholder('Start writing…  [[ links a note · # adds a tag · paste web pages to convert them'),
@@ -291,7 +303,10 @@ export function createEditor(parent, ctx) {
           { key: 'Mod-Enter', run: (v) => { const l = linkAt(v.state, v.state.selection.main.head); if (l) { openLink(l); return true; } return false; } },
           ...closeBracketsKeymap, ...foldKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab,
         ]),
-        EditorView.updateListener.of((u) => { if (u.docChanged) ctx.onChange(u.state.doc.toString()); }),
+        EditorView.updateListener.of((u) => {
+          if (u.docChanged) ctx.onChange(u.state.doc.toString());
+          if (!quietFolds && u.transactions.some((t) => t.effects.some((e) => e.is(foldEffect) || e.is(unfoldEffect)))) ctx.onFoldChange?.(getFolds(u.state));
+        }),
         EditorView.domEventHandlers({
           mousedown(e, v) {
             if (e.button === 1) {
@@ -340,6 +355,26 @@ export function createEditor(parent, ctx) {
         }),
       ];
   const view = new EditorView({ parent, state: EditorState.create({ doc: '', extensions }) });
+  // folded headings as "level:text:n" keys, the same as the rich editor's
+  function headingLines(st) {
+    const out = [], seen = new Map();
+    let fence = false;
+    for (let i = 1; i <= st.doc.lines; i++) {
+      const l = st.doc.line(i);
+      if (/^\s*(```|~~~)/.test(l.text)) fence = !fence;
+      const m = !fence && /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(l.text);
+      if (!m) continue;
+      const k = m[1].length + ':' + m[2];
+      const n = seen.get(k) || 0; seen.set(k, n + 1);
+      out.push({ line: l, key: k + ':' + n });
+    }
+    return out;
+  }
+  function getFolds(st) {
+    const starts = new Set();
+    foldedRanges(st).between(0, st.doc.length, (from) => { starts.add(st.doc.lineAt(from).number); });
+    return headingLines(st).filter((x) => starts.has(x.line.number)).map((x) => x.key);
+  }
   function writingAt(v, pos) {
     let hit = null;
     v.plugin(writing)?.decorations.between(pos, pos, (from, to, d) => { if (from <= pos && pos <= to && (!hit || to - from < hit.to - hit.from)) hit = { from, to, d }; });
@@ -355,7 +390,35 @@ export function createEditor(parent, ctx) {
       if (ro) view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(true)) });
     },
     getDoc: () => view.state.doc.toString(),
+    getFolds: () => getFolds(view.state),
+    setFolds(keys) {
+      const want = new Set(keys || []);
+      if (!want.size) return;
+      ensureSyntaxTree(view.state, view.state.doc.length, 300);
+      const effects = [];
+      for (const x of headingLines(view.state)) if (want.has(x.key)) { const r = foldable(view.state, x.line.from, x.line.to); if (r) effects.push(foldEffect.of(r)); }
+      if (!effects.length) return;
+      quietFolds = true; view.dispatch({ effects }); quietFolds = false;
+    },
     recheckWriting: () => view.dispatch({ effects: writingRun.of(null) }),
+    /** Check now, then replace every hint `pick(hint)` gives text for, in one undo step; the changes are highlighted. */
+    fixHints(pick) {
+      view.dispatch({ effects: writingRun.of(null) });
+      const edits = [];
+      let last = -1;
+      for (const h of view.plugin(writing)?.hints || []) {
+        if (h.from < last) continue;
+        const t = pick({ ...h, word: view.state.sliceDoc(h.from, h.to) });
+        if (t == null) continue;
+        edits.push({ from: h.from, to: h.to, insert: t }); last = h.to;
+      }
+      if (!edits.length) return 0;
+      const changes = view.state.changes(edits);
+      view.dispatch({ changes, effects: setFixed.of(edits.map((e) => { const a = changes.mapPos(e.from, -1); return [a, a + e.insert.length]; }).filter(([a, b]) => b > a)), userEvent: 'input.fix' });
+      setTimeout(() => view.dispatch({ effects: setFixed.of(null) }), 4000);
+      return edits.length;
+    },
+    undo: () => cmUndo(view),
     insert(text, pos) {
       const at = pos ?? view.state.selection.main.from;
       const to = pos ?? view.state.selection.main.to;

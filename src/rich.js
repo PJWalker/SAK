@@ -338,6 +338,7 @@ const SakFind = Extension.create({
 // Checked a moment after typing stops, one paragraph at a time; results are
 // cached by text so only changed paragraphs are checked again.
 export const writingKey = new PluginKey('sakWriting');
+const fixedKey = new PluginKey('sakFixed');
 function blockRaw(node) {
   let s = '';
   node.forEach((child) => { s += child.isText ? child.text : '\ufffc'.repeat(child.nodeSize); });
@@ -350,7 +351,7 @@ function blockText(node) {
     if (child.isText) s += child.marks.some((m) => m.type.name === 'code' || m.type.name === 'link') ? ' '.repeat(child.text.length) : child.text;
     else s += ' '.repeat(child.nodeSize);
   });
-  return s.replace(/(^|[\s(,;])#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*/gu, (m) => m.replace(/\S/g, ' ')).replace(/\{\{[^}]*\}\}/g, (m) => ' '.repeat(m.length));
+  return s.replace(/(^|[\s(,;])#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*/gu, (m) => m.replace(/\S/g, ' ')).replace(/\{\{[^}]*\}\}/g, (m) => ' '.repeat(m.length)).replace(/(^|\s)\^[\w-]+(?=\s|$)/g, (m) => ' '.repeat(m.length));
 }
 function buildWriting(doc, getCtx) {
   const { opts, check } = getCtx();
@@ -386,6 +387,14 @@ const SakWriting = Extension.create({
         apply: (tr, old) => (tr.getMeta(writingKey) ? buildWriting(tr.doc, getCtx) : tr.docChanged ? old.map(tr.mapping, tr.doc) : old),
       },
       props: { decorations: (state) => writingKey.getState(state) },
+    }), new Plugin({
+      // brief highlight of text changed by "Fix safe issues"
+      key: fixedKey,
+      state: {
+        init: () => DecorationSet.empty,
+        apply: (tr, old) => { const m = tr.getMeta(fixedKey); return m !== undefined ? (m ? DecorationSet.create(tr.doc, m.map(([a, b]) => Decoration.inline(a, b, { class: 'fixed-hint' }))) : DecorationSet.empty) : old.map(tr.mapping, tr.doc); },
+      },
+      props: { decorations: (state) => fixedKey.getState(state) },
     })];
   },
 });
@@ -408,16 +417,41 @@ function foldRanges(doc, folded) {
   });
   return out;
 }
+/** Folded headings as "level:text:n" keys (n = which of the same heading), which survive reloads. */
+export function foldKeys(doc, set) {
+  const seen = new Map(), out = [];
+  doc.forEach((n, pos) => {
+    if (n.type.name !== 'heading') return;
+    const k = n.attrs.level + ':' + n.textContent;
+    const i = seen.get(k) || 0; seen.set(k, i + 1);
+    if (set.has(pos)) out.push(k + ':' + i);
+  });
+  return out;
+}
+function foldPositions(doc, keys) {
+  const want = new Set(keys), seen = new Map(), out = new Set();
+  doc.forEach((n, pos) => {
+    if (n.type.name !== 'heading') return;
+    const k = n.attrs.level + ':' + n.textContent;
+    const i = seen.get(k) || 0; seen.set(k, i + 1);
+    if (want.has(k + ':' + i)) out.add(pos);
+  });
+  return out;
+}
 const SakFold = Extension.create({
   name: 'sakFold',
+  addOptions: () => ({ onChange: null }),
   addProseMirrorPlugins() {
+    const onChange = this.options.onChange;
     return [new Plugin({
       key: foldKey,
+      view: () => ({ update(v, prev) { if (onChange && foldKey.getState(v.state) !== foldKey.getState(prev)) onChange(foldKeys(v.state.doc, foldKey.getState(v.state))); } }),
       state: {
         init: () => new Set(),
         apply(tr, set) {
           const meta = tr.getMeta(foldKey);
           if (meta === 'reset') return new Set();
+          if (meta && meta.keys) return foldPositions(tr.doc, meta.keys);
           let next = set;
           if (tr.docChanged && set.size) {
             next = new Set();
@@ -603,7 +637,7 @@ export function createRichEditor(parent, ctx) {
       WikiLink.configure({ resolve: (t) => ctx.getIndex().resolve(t, ctx.getPath()), loadAsset: (src) => ctx.loadAsset(src), onOpen: (l, o) => ctx.onOpenLink(l, o), renderEmbed: (t, h) => ctx.renderEmbed?.(t, h) }),
       SakFind,
       SakWriting.configure({ getCtx: () => ({ opts: ctx.getWriting?.(), check: ctx.checkWriting }) }),
-      SakFold,
+      SakFold.configure({ onChange: (keys) => { if (!suppress) ctx.onFoldChange?.(keys); } }),
       SakCalc,
       DataRef.configure({ resolveValue: (ref) => ctx.resolveValue?.(ref), onOpen: (ref) => ctx.onOpenValue?.(ref) }),
       SakDecorations.configure({ getCtx: () => ({ index: ctx.getIndex(), path: ctx.getPath() }) }),
@@ -727,7 +761,11 @@ export function createRichEditor(parent, ctx) {
     setMarkdown(md) {
       suppress = true;
       editor.view.dispatch(editor.state.tr.setMeta(foldKey, 'reset'));
-      editor.commands.setContent(md || '', { contentType: 'markdown', emitUpdate: false });
+      // loading a note isn't an edit: Ctrl+Z must never undo back to the previous note or an empty page
+      editor.chain().setMeta('addToHistory', false).setContent(md || '', { contentType: 'markdown', emitUpdate: false }).run();
+      // and start a fresh undo history, so undo never replays the last note's edits here
+      const plugins = editor.state.plugins, hist = plugins.find((p) => p.key.startsWith('history$'));
+      if (hist) { editor.view.updateState(editor.state.reconfigure({ plugins: plugins.filter((p) => p !== hist) })); editor.view.updateState(editor.state.reconfigure({ plugins })); }
       editor.commands.setTextSelection(1);
       suppress = false;
       editor.view.dispatch(editor.state.tr.setMeta(writingKey, 'run'));
@@ -839,12 +877,49 @@ export function createRichEditor(parent, ctx) {
     isActive: (name, attrs) => editor.isActive(name, attrs),
     can: (cmd) => { try { const c = editor.can().chain(); return ({ rowAbove: () => c.addRowBefore(), delRow: () => c.deleteRow(), delCol: () => c.deleteColumn(), undo: () => c.undo(), redo: () => c.redo() })[cmd]?.().run() ?? true; } catch { return false; } },
     inTable: () => editor.isActive('table'),
+    /** {table, row, col} of the cell at pos: table counts tables in the note, row 0 is the header row. */
+    tableCellAt(pos) {
+      const $p = editor.state.doc.resolve(Math.min(pos, editor.state.doc.content.size));
+      let cell = -1, row = -1, tpos = -1;
+      for (let d = $p.depth; d > 0; d--) {
+        const n = $p.node(d).type.name;
+        if ((n === 'tableCell' || n === 'tableHeader') && cell < 0) cell = $p.index(d - 1);
+        if (n === 'tableRow' && row < 0) row = $p.index(d - 1);
+        if (n === 'table') { tpos = $p.before(d); break; }
+      }
+      if (tpos < 0 || row < 0) return null;
+      let table = 0;
+      editor.state.doc.descendants((node, p) => { if (p >= tpos) return false; if (node.type.name === 'table') { table++; return false; } return true; });
+      return { table, row, col: Math.max(0, cell) };
+    },
     foldAll: (on) => editor.view.dispatch(editor.state.tr.setMeta(foldKey, { all: !!on })),
     foldedCount: () => foldKey.getState(editor.state).size,
+    /** Fold the headings saved as foldKeys(); doesn't report back as a change. */
+    setFolds(keys) { suppress = true; editor.view.dispatch(editor.state.tr.setMeta(foldKey, { keys: keys || [] }).setMeta('addToHistory', false)); suppress = false; },
+    getFolds: () => foldKeys(editor.state.doc, foldKey.getState(editor.state)),
     undo: () => editor.chain().focus().undo().run(),
     redo: () => editor.chain().focus().redo().run(),
     /** Check the writing again now (after settings change or a note loads). */
     recheckWriting: () => editor.view.dispatch(editor.state.tr.setMeta(writingKey, 'run')),
+    /** Check now, then replace every hint `pick(hint)` gives text for, in one undo step; the changes are highlighted. */
+    fixHints(pick) {
+      editor.view.dispatch(editor.state.tr.setMeta(writingKey, 'run'));
+      const edits = [];
+      let last = -1;
+      for (const d of writingKey.getState(editor.state).find().sort((a, b) => a.from - b.from)) {
+        if (d.from < last) continue;
+        const t = pick({ ...d.spec.hint, word: editor.state.doc.textBetween(d.from, d.to) });
+        if (t == null) continue;
+        edits.push([d.from, d.to, t]); last = d.to;
+      }
+      if (!edits.length) return 0;
+      const tr = editor.state.tr;
+      for (const [a, b, t] of edits.reverse()) tr.insertText(t, a, b);
+      tr.setMeta(fixedKey, edits.map(([a, , t]) => { const x = tr.mapping.map(a, -1); return [x, x + t.length]; }));
+      editor.view.dispatch(tr);
+      setTimeout(() => { if (!editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(fixedKey, null).setMeta('addToHistory', false)); }, 4000);
+      return edits.length;
+    },
     /** The writing hint at a position, with a replace(text) helper. */
     writingAt(pos) {
       const d = writingKey.getState(editor.state).find(pos, pos).filter((x) => x.from <= pos && pos <= x.to).sort((a, b) => (a.to - a.from) - (b.to - b.from))[0];
