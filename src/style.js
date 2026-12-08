@@ -25,7 +25,7 @@ const RULES = [
   { re: /\b(i\.e\.|ie\.)(,)?/gi, message: 'Style Manual: write “that is”', fix: () => 'that is' },
   { re: /,?\s\b(etc\.?)(?![\p{L}])/giu, message: 'Style Manual: write “and so on”, or list everything', fix: () => ' and so on' },
   { re: /\b(Mr|Mrs|Ms|Dr|Prof)\.(?=\s)/g, message: 'Style Manual: no full stop after titles', fix: (m) => m[1] },
-  { re: /\b(\d{1,2}(?:[:.]\d{2})?)(?:\s?(a\.m\.?|p\.m\.?|AM|PM|Am|Pm)|(am|pm))(?![\p{L}.])/gu, message: 'Style Manual: times look like “9 am” or “4:30 pm”', fix: (m) => `${m[1]} ${(m[2] || m[3]).replace(/\./g, '').toLowerCase()}` },
+  { re: /\b(\d{1,2}(?:[:.]\d{2})?)(?:\s?(a\.m\.?|p\.m\.?|am|pm)|(am|pm))(?![\p{L}])/giu, message: 'Style Manual: times look like “9 am” or “4:30 pm”', fix: (m) => `${m[1]} ${(m[2] || m[3]).replace(/\./g, '').toLowerCase()}` },
   { re: new RegExp(`\\b(\\d{1,2})(st|nd|rd|th)(\\s+(?:of\\s+)?)(${MONTHS})\\b`, 'gi'), message: 'Style Manual: dates have no “st”, “nd” or “th”', fix: (m) => `${m[1]} ${m[4]}` },
   { re: new RegExp(`\\b(${MONTHS})\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b`, 'g'), message: 'Style Manual: dates are day month year, without commas', fix: (m) => `${m[2]} ${m[1]} ${m[3]}` },
   { re: /\b((?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day),(\s+\d{1,2}\s)/g, message: 'Style Manual: no comma after the day', fix: (m) => `${m[1]}${m[2]}` },
@@ -35,7 +35,7 @@ const RULES = [
   { re: /\b(from)\s+(\$?\d[\d,.]*)\s*[-–]\s*(\$?\d[\d,.]*)\b/gi, message: 'Style Manual: “from … to”, not a dash', fix: (m) => `${m[1]} ${m[2]} to ${m[3]}` },
   { re: /\b(between)\s+(\$?\d[\d,.]*)\s*[-–]\s*(\$?\d[\d,.]*)\b/gi, message: 'Style Manual: “between … and”, not a dash', fix: (m) => `${m[1]} ${m[2]} and ${m[3]}` },
   { re: /(?<![\p{L}\p{N}-])(\$?\d[\d,.]*)\s?-\s?(\$?\d[\d,.]*)(?![\p{N}-])/gu, message: 'Style Manual: use an en dash (–) in a span', fix: (m) => `${m[1]}–${m[2]}`, skip: (m, text) => /^\d{4}$/.test(m[1]) && /^\d{2}$/.test(m[2]) && text[m.index + m[0].length] === '-' },
-  { re: /(?<=\p{L}|[,.)])\s-\s(?=\p{L})/gu, message: 'Style Manual: use a spaced en dash ( – )', fix: () => ' – ' },
+  { re: /(?<=[\p{L}\p{N},.)'"’”])\s-\s(?=[\p{L}\p{N}'"‘“])/gu, message: 'Style Manual: use a spaced en dash ( – )', fix: () => ' – ' },
   { re: /"([^"\n]{1,200})"|“([^”\n]{1,200})”/g, message: 'Style Manual: use single quotation marks', fix: (m) => `‘${m[1] ?? m[2]}’` },
   { re: /\band\/or\b/gi, message: 'Style Manual: avoid “and/or”: say “a, b or both”', fix: () => null },
   { re: /(?<=\p{L}\s)&(?=\s\p{L})/gu, message: 'Style Manual: write “and”', fix: () => 'and' },
@@ -60,6 +60,7 @@ export function styleHits(text, { heading = false, isWord = null, protect = [] }
       if (r.keep?.(m) || r.skip?.(m, text)) continue;
       const from = m.index, to = m.index + m[0].length;
       if (guarded(from, to)) continue;
+      if (out.some((x) => from < x.to && to > x.from)) continue; // an earlier rule already covers it
       const fix = r.fix(m);
       if (fix === m[0]) continue;
       out.push({ from, to, message: r.message, expected: fix == null ? [] : [fix] });

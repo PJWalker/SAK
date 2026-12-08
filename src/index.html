@@ -232,75 +232,150 @@
 
 <dialog id="help-dialog" class="modal wide help">
   <form method="dialog">
-    <h2>Shortcuts &amp; tips</h2>
-    <div class="help-cols">
-      <section>
-        <h3>Getting around</h3>
-        <div class="help-grid">
-          <div><kbd>Ctrl</kbd>+<kbd>P</kbd></div><div>Jump to a note (type a new name and press Shift+Enter to create it)</div>
-          <div><kbd>Ctrl</kbd>+<kbd>/</kbd></div><div>Command palette (also the <b>&gt;_</b> button)</div>
-          <div><kbd>Ctrl</kbd>+<kbd>[</kbd> / <kbd>]</kbd></div><div>Back / forward (also the arrows at the top and your mouse's side buttons)</div>
-          <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></div><div>Search all notes (smart, exact or by meaning)</div>
-          <div><kbd>Ctrl</kbd>+<kbd>N</kbd></div><div>New note</div>
-          <div><kbd>Ctrl</kbd>+<kbd>,</kbd></div><div>Settings</div>
-          <div><kbd>Ctrl</kbd>+<kbd>\</kbd></div><div>Hide the sidebar (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>\</kbd> for the info panel)</div>
-        </div>
-        <h3>Links</h3>
-        <div class="help-grid">
-          <div>Click</div><div>Opens a link, in WYSIWYG and in Code. Note links open here; web links open in your browser.</div>
-          <div>Middle-click</div><div>Opens a note in its own small window, without the sidebars. Works on links, the file list and search results.</div>
-          <div><kbd>Ctrl</kbd>+<kbd>K</kbd></div><div>Add or edit the link at the cursor (or right-click a link). Type a note name, <code>Note#Heading</code>, <code>#Heading</code> for this note, or a web address.</div>
-          <div><kbd>[[</kbd></div><div>Link to a note as you type. Add <code>#</code> after the name to pick one of its headings.</div>
-          <div>Hover</div><div>Shows a preview of the linked note or section.</div>
-          <div><kbd>Alt</kbd>+<kbd>Enter</kbd></div><div>Turn the underlined mention under the cursor into a link. <kbd>Ctrl</kbd>+click opens it.</div>
-          <div>Columns</div><div>The <svg class="inline-ic" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="M7.5 4v12M12.5 4v12"/></svg> button turns on column view: each note link you click opens in a column to the right (web links open in Edge). Click a column to edit it; drag a column’s right edge to resize it (double-click the edge to reset).</div>
-        </div>
-      </section>
-      <section>
-        <h3>Writing</h3>
-        <div class="help-grid">
-          <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></div><div>Switch between WYSIWYG and Code (Markdown source). Both are fully editable.</div>
-          <div><kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>I</kbd> <kbd>E</kbd></div><div>Bold, italic, inline code. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> highlights. In WYSIWYG, Markdown shortcuts work as you type (<code>#&nbsp;</code>, <code>-&nbsp;</code>, <code>[ ]&nbsp;</code>, <code>&gt;&nbsp;</code>, <code>```</code>).</div>
-          <div>Right-click</div><div>Formatting, links, paste as plain text, and refactoring: <b>extract a section</b> (the heading and everything under it) into its own note, or <b>merge a linked note</b> into this one. Links elsewhere are updated, and both can be undone.</div>
-          <div><kbd>Ctrl</kbd>+<kbd>F</kbd> / <kbd>H</kbd></div><div>Find, or find and replace, in this note. <b>In all notes…</b> replaces across the whole folder, with a preview of every change.</div>
-          <div><kbd>#</kbd></div><div>Add a tag (autocompletes)</div>
-          <div>Paste</div><div>Rich text and web pages become Markdown; images are saved to <code>attachments/</code>. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> pastes plain text.</div>
-          <div>Clip</div><div>Get the <b>Clip to SAK</b> button from Settings and drag it to Edge’s favourites bar. Click it on any web page to copy the page (or your selection) as clean Markdown: menus, ads, styling and web images are stripped; headings, lists, links and tables stay. Paste into a new note and the title, source and date fill in.</div>
-          <div>Dotted underlines</div><div>The writing helper suggests plainer writing: words that assume the reader knows (“just”), wordy phrases (“in order to”), passive voice, hard sentences and vague words. Hover for why; right-click to change it, ignore the word, or turn the check off. Settings › Writing tunes it.</div>
-          <div>History</div><div>Click <b>History</b> under a note's title to see earlier versions and restore one. Deleted notes go to the <b>Trash</b> (palette › Trash) for 30 days.</div>
-          <div>Folder notes</div><div>A note named like its folder (<code>Payments/Payments.md</code>) opens when you click the folder, and isn't listed separately. Right-click a folder to add or remove one.</div>
-        </div>
-      </section>
+    <div class="help-layout">
+      <nav class="help-nav" id="help-nav" aria-label="Help sections">
+        <h2>Help</h2>
+        <a href="#help-around">Getting around</a>
+        <a href="#help-notes">Notes and folders</a>
+        <a href="#help-editing">Editing</a>
+        <a href="#help-writing">Spelling and style</a>
+        <a href="#help-links">Links and columns</a>
+        <a href="#help-search">Search and vocabulary</a>
+        <a href="#help-tables">Data tables and rates</a>
+        <a href="#help-calc">Calculations</a>
+        <a href="#help-current">Keeping notes current</a>
+        <a href="#help-clip">Clipping and importing</a>
+        <a href="#help-keys">All shortcuts</a>
+      </nav>
+      <div class="help-body" id="help-body">
+        <section id="help-around">
+          <h3>Getting around</h3>
+          <div class="help-grid">
+            <div><kbd>Ctrl</kbd>+<kbd>P</kbd></div><div>Jump to a note. Type a new name and press <kbd>Shift</kbd>+<kbd>Enter</kbd> to create it.</div>
+            <div><kbd>Ctrl</kbd>+<kbd>/</kbd></div><div>Command palette: every command, also the <b>&gt;_</b> button at the bottom left.</div>
+            <div><kbd>Ctrl</kbd>+<kbd>[</kbd> / <kbd>]</kbd></div><div>Back and forward (also the arrows at the top and your mouse's side buttons).</div>
+            <div><kbd>Ctrl</kbd>+<kbd>\</kbd></div><div>Hide the sidebar. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>\</kbd> hides the info panel.</div>
+            <div>Second right-click</div><div>Right-click shows SAK's menu; right-click again for Edge's own menu.</div>
+          </div>
+        </section>
+        <section id="help-notes">
+          <h3>Notes and folders</h3>
+          <div class="help-grid">
+            <div><kbd>Ctrl</kbd>+<kbd>N</kbd></div><div>New note. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> makes a new folder beside the open note. (Edge keeps these two keys for itself unless SAK runs in its own app window.)</div>
+            <div>Rename</div><div>Edit the title above the note, or right-click it in Files › Rename. Links to it are updated.</div>
+            <div>Folder notes</div><div>A note named like its folder (<code>Payments/Payments.md</code>) opens when you click the folder. Right-click a folder to add or remove one.</div>
+            <div>Pinned</div><div>Right-click a note › <b>Pin</b>. Pinned notes sit at the bottom of Files; click the heading to fold the list, drag to reorder.</div>
+            <div>History</div><div>Click <b>History</b> under a note's title for earlier versions: what changed, a comparison with now, and Restore.</div>
+            <div>Trash</div><div>Deleted notes go to the Trash for 30 days (palette › <b>Trash</b>, or right-click in Files).</div>
+          </div>
+        </section>
+        <section id="help-editing">
+          <h3>Editing</h3>
+          <div class="help-grid">
+            <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></div><div>Switch between WYSIWYG and Code (Markdown source). Both are fully editable.</div>
+            <div><kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>I</kbd> <kbd>E</kbd></div><div>Bold, italic, inline code. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> highlights. In WYSIWYG, Markdown shortcuts work as you type (<code>#&nbsp;</code>, <code>-&nbsp;</code>, <code>[ ]&nbsp;</code>, <code>&gt;&nbsp;</code>, <code>```</code>).</div>
+            <div>Right-click</div><div>Formatting, tables, links, paste as plain text, and refactoring: <b>extract a section</b> into its own note, or <b>merge a linked note</b> into this one. Both update links and can be undone.</div>
+            <div><kbd>Ctrl</kbd>+<kbd>F</kbd> / <kbd>H</kbd></div><div>Find, or find and replace, in this note. <b>In all notes…</b> replaces across the folder with a preview.</div>
+            <div><kbd>#</kbd></div><div>Add a tag (autocompletes).</div>
+            <div>Paste</div><div>Rich text and web pages become Markdown; images are saved to <code>attachments/</code>. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> pastes plain text.</div>
+            <div>Fold</div><div>Hover a heading and click its arrow to fold the section, or palette › <b>Fold all sections</b>. Folding never changes the file.</div>
+            <div>Bars and print</div><div>Palette › <b>Show or hide the formatting bar</b> / <b>the status bar</b>. <b>Print this note</b> prints just the note.</div>
+          </div>
+        </section>
+        <section id="help-writing">
+          <h3>Spelling and style</h3>
+          <p class="muted">Underlines are suggestions, checked on this computer. Hover one to see why; right-click it to fix it, add the word to your dictionary, ignore it, or turn that check off. Settings › Writing has the options.</p>
+          <div class="help-grid">
+            <div><span class="write-hint write-spell">Wavy red</span></div><div>Spelling, in Australian English. Services Australia terms (JobSeeker, Centrelink, myGov, Family Tax Benefit…) are accepted.</div>
+            <div><span class="write-hint write-style">Dotted blue</span></div><div>The Australian Government Style Manual: “for example” not “e.g.”, 9 am, 8 December 2026, 5%, $1,500, numerals for 2 and above, “from 5 to 10”, a spaced en dash, ‘single quotation marks’, “must” not “shall”, and sentence-case headings. Palette › <b>Fix Style Manual issues in this note</b> fixes every one with a clear answer (and can be undone).</div>
+            <div><span class="write-hint">Dotted amber</span></div><div>Plainer writing: words that assume the reader knows (“just”), wordy phrases (“in order to”), passive voice (“was approved”), and vague words (“very”). Official names are never flagged.</div>
+            <div><span class="write-hint write-readability">Tinted</span></div><div>A sentence that's hard to read for the reading age you set.</div>
+          </div>
+        </section>
+        <section id="help-links">
+          <h3>Links and columns</h3>
+          <div class="help-grid">
+            <div>Click</div><div>Opens a link. Note links open here; web links open in Edge.</div>
+            <div>Middle-click</div><div>Opens a note in its own small window. Works on links, Files and search results.</div>
+            <div><kbd>Ctrl</kbd>+<kbd>K</kbd></div><div>Add or edit the link at the cursor. Type a note name, <code>Note#Heading</code>, <code>#Heading</code> for this note, or a web address.</div>
+            <div><kbd>[[</kbd></div><div>Link to a note as you type. Add <code>#</code> after the name to pick a heading.</div>
+            <div>Hover</div><div>Shows a preview of the linked note or section.</div>
+            <div><kbd>Alt</kbd>+<kbd>Enter</kbd></div><div>Turn the underlined mention under the cursor into a link. <kbd>Ctrl</kbd>+click opens it.</div>
+            <div>Columns</div><div>The <svg class="inline-ic" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="M7.5 4v12M12.5 4v12"/></svg> button turns on column view: each note link opens in a column to the right. Click a column to edit it; drag its right edge to resize (double-click to reset).</div>
+          </div>
+        </section>
+        <section id="help-search">
+          <h3>Search and vocabulary</h3>
+          <p class="muted"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> searches all notes: <b>Smart</b> (words and meaning), <b>Exact</b>, or <b>Meaning</b>. Opening a result jumps to the matching passage and highlights it.</p>
+          <p class="muted">Palette › <b>Edit vocabulary</b> opens <code>Vocabulary.md</code>, one line per group of words that search treats as the same:</p>
+          <ul class="help-list">
+            <li><code>JobSeeker Payment = JSP, Newstart</code>: names for the same thing. Searching any of them finds notes that use any other.</li>
+            <li><code>dole, unemployment benefit -> JobSeeker Payment</code>: lay terms that lead to the official name (one way only).</li>
+            <li>Each note can list client phrasings in its <code>says:</code> front matter (Info panel › Client phrasings). When a search takes a few tries, SAK offers to add the words you used. <b>Search gaps</b> lists searches that found nothing.</li>
+          </ul>
+        </section>
+        <section id="help-tables">
+          <h3>Data tables and rates</h3>
+          <p class="muted">Keep a figure in one place and show it anywhere. When the table changes, every note that uses it shows the new value.</p>
+          <ul class="help-list">
+            <li>Palette › <b>Insert a data table</b> adds a table with a name under it, like <code>^rates</code>.</li>
+            <li><code>{{Payment rates#Single}}</code> shows the second column of the row “Single”. <code>{{Payment rates#Single &gt; Fortnightly}}</code> picks a column by its header; <code>{{Payment rates#^rates &gt; Single &gt; Fortnightly}}</code> looks only in the table named <code>rates</code>.</li>
+            <li><code>![[Payment rates#^rates]]</code> shows the whole table; <code>![[Note#Heading]]</code> a section; <code>![[Note]]</code> a whole note.</li>
+            <li>Type <kbd>{{</kbd> to pick a value from a list. Values show in green; <kbd>Ctrl</kbd>+click opens the source.</li>
+            <li><b>Update rates</b> (Settings › Folder, or the palette): choose the Word (.docx) version of <i>A guide to Australian Government payments</i>, downloaded from servicesaustralia.gov.au. Each payment's rates become a note in the <i>Rates</i> folder. SAK shows which figures changed before writing, keeps your own text, and can undo. Nothing is downloaded by SAK.</li>
+          </ul>
+        </section>
+        <section id="help-calc">
+          <h3>Calculations</h3>
+          <p class="muted">Write a sum as inline code and the note shows the answer. Units and dollars work; nothing goes online. Click a result to edit it.</p>
+          <ul class="help-list">
+            <li><code>`#: 3ft * 4ft`</code> shows <b>12 ft^2</b>. <code>`#=: 2 * (3ft + 4ft)`</code> shows the working: <b>2 * (3 ft + 4 ft) = 14 ft</b>.</li>
+            <li><code>`$rate = $150/hr`</code> sets a variable for the rest of the note, so <code>`#: $rate * 40hr`</code> shows <b>$6,000.00</b>.</li>
+            <li>Use a data table value: <code>`#: {{Payment rates#Single}} * 2`</code>. The answer updates when the table changes.</li>
+            <li>A code block marked <code>```math</code> calculates every line; lines starting with <code>#</code> or <code>//</code> are comments.</li>
+            <li>Conversions and functions: <code>`#: 5 km to mi`</code>, <code>`#: 15% * $80`</code>, <code>`#: round($1000 / 7, 2)`</code>.</li>
+          </ul>
+        </section>
+        <section id="help-current">
+          <h3>Keeping notes current</h3>
+          <div class="help-grid">
+            <div><svg class="inline-ic ic-tabler" viewBox="0 0 24 24"><path d="M7 11v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3a4 4 0 0 0 4-4V6a2 2 0 0 1 4 0v5h3a2 2 0 0 1 2 2l-1 5a2 3 0 0 1-2 2h-7a3 3 0 0 1-3-3"/></svg> / <svg class="inline-ic ic-tabler" viewBox="0 0 24 24"><path d="M7 13V5a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h3a4 4 0 0 1 4 4v1a2 2 0 0 0 4 0v-5h3a2 2 0 0 0 2-2l-1-5a2 3 0 0 0-2-2h-7a3 3 0 0 0-3 3"/></svg></div><div>At the end of each note: thumbs up marks it checked today; thumbs down flags it <code>#needs-review</code>.</div>
+            <div>Review queue</div><div>Palette › <b>Review queue</b> lists the notes you use most and haven't confirmed lately. Visits within 30 minutes count once.</div>
+            <div>Missing pages</div><div>Palette › <b>Missing pages</b> lists links to notes that don't exist yet, with a Create button.</div>
+            <div>Mentions</div><div>Other notes' titles and aliases are underlined where they appear. <code>autolink: false</code> in front matter opts a note out; <code>aliases: [..]</code> gives it more names.</div>
+          </div>
+        </section>
+        <section id="help-clip">
+          <h3>Clipping and importing</h3>
+          <div class="help-grid">
+            <div>Clip to SAK</div><div>Settings › Clipping has a button to drag to Edge's favourites bar. Click it on any web page to copy the page (or your selection) as clean Markdown. Paste into a new note and the title, source and date fill in.</div>
+            <div>Import</div><div>The <svg class="inline-ic" viewBox="0 0 20 20"><path d="M10 3v10M6 9l4 4 4-4M4 16h12"/></svg> button imports OneNote, Word and web pages.</div>
+          </div>
+        </section>
+        <section id="help-keys">
+          <h3>All shortcuts</h3>
+          <div class="help-grid keys">
+            <div><kbd>Ctrl</kbd>+<kbd>P</kbd></div><div>Jump to a note</div>
+            <div><kbd>Ctrl</kbd>+<kbd>/</kbd></div><div>Command palette</div>
+            <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></div><div>Search all notes</div>
+            <div><kbd>Ctrl</kbd>+<kbd>N</kbd></div><div>New note</div>
+            <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd></div><div>New folder</div>
+            <div><kbd>Ctrl</kbd>+<kbd>S</kbd></div><div>Save now (SAK also saves as you type)</div>
+            <div><kbd>Ctrl</kbd>+<kbd>[</kbd> / <kbd>]</kbd></div><div>Back / forward</div>
+            <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></div><div>WYSIWYG / Code</div>
+            <div><kbd>Ctrl</kbd>+<kbd>K</kbd></div><div>Add or edit a link</div>
+            <div><kbd>Ctrl</kbd>+<kbd>F</kbd> / <kbd>H</kbd></div><div>Find / replace</div>
+            <div><kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>I</kbd> <kbd>E</kbd></div><div>Bold, italic, code</div>
+            <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd></div><div>Highlight</div>
+            <div><kbd>Alt</kbd>+<kbd>Enter</kbd></div><div>Link the mention at the cursor</div>
+            <div><kbd>Ctrl</kbd>+<kbd>\</kbd></div><div>Hide the sidebar (add <kbd>Shift</kbd> for the info panel)</div>
+            <div><kbd>Ctrl</kbd>+<kbd>,</kbd></div><div>Settings</div>
+            <div><kbd>F1</kbd></div><div>This help</div>
+          </div>
+        </section>
+      </div>
     </div>
-    <h3>Vocabulary: finding notes however clients say it</h3>
-    <p class="muted">Open it from the command palette › <b>Edit vocabulary</b>. It's an ordinary note (<code>Vocabulary.md</code>) with one line per group of words. Search treats them as the same thing:</p>
-    <ul class="help-list">
-      <li><code>JobSeeker Payment = JSP, Newstart</code> — names for the same thing. Searching any of them finds notes that use any other.</li>
-      <li><code>dole, unemployment benefit -> JobSeeker Payment</code> — lay terms that should lead to the official name (one way only).</li>
-      <li>Each note can also list client phrasings in its <code>says:</code> front matter (Info panel › Client phrasings). When a search takes a few tries, SAK offers to add the words you used. <b>Search gaps</b> lists searches that found nothing.</li>
-    </ul>
-    <h3>Data tables: keep a figure in one place</h3>
-    <p class="muted">Put rates, thresholds or contacts in a table in one note, and show them anywhere else. When the source changes, every note that uses it shows the new value.</p>
-    <ul class="help-list">
-      <li>Command palette › <b>Insert a data table</b> adds a table with a name under it, like <code>^rates</code>.</li>
-      <li><code>{{Payment rates#Single}}</code> shows one value: the second column of the row labelled “Single”. <code>{{Payment rates#Single &gt; Fortnightly}}</code> picks a column by its header; <code>{{Payment rates#^rates &gt; Single &gt; Fortnightly}}</code> looks only in the table named <code>rates</code>. Front matter <code>values:</code> entries work too.</li>
-      <li><code>![[Payment rates#^rates]]</code> shows the whole table; <code>![[Note#Heading]]</code> shows a section; <code>![[Note]]</code> a whole note.</li>
-      <li>Type <kbd>{{</kbd> in a note to pick a value from a list. Values show in green; click one with Ctrl held to open its source.</li>
-      <li><b>Update rates</b> (Settings, or the command palette): save a DSS Social Security Guide rates page in Edge with <kbd>Ctrl</kbd> <kbd>S</kbd>, or copy its table, and SAK turns each table into a data table in a note in the <i>Rates</i> folder. It shows which figures changed before writing, keeps your own text in those notes, and can be undone. Nothing is downloaded.</li>
-    </ul>
-    <h3>Calculations</h3>
-    <p class="muted">Write a sum as inline code (between backticks) and the note shows the answer. Units and dollars work, and math.js is built in, so nothing goes online. Click a result to edit it.</p>
-    <ul class="help-list">
-      <li><code>`#: 3ft * 4ft`</code> shows <b>12 ft^2</b>. <code>`#=: 2 * (3ft + 4ft)`</code> shows the working too: <b>2 * (3 ft + 4 ft) = 14 ft</b>.</li>
-      <li><code>`$rate = $150/hr`</code> sets a variable for the rest of the note, so <code>`#: $rate * 40hr`</code> shows <b>$6,000.00</b>. <code>$123.45</code> means dollars; <code>1,000</code> is a thousand.</li>
-      <li>Use a data table value with the same <code>{{…}}</code> as above: <code>`#: {{Payment rates#Single}} * 2`</code>, or <code>`#=: {{Payment rates#Single &gt; Fortnightly}} * 26`</code> for a year. Type <kbd>{{</kbd> inside the backticks to pick one. The answer updates when the table changes.</li>
-      <li>A code block marked <code>```math</code> calculates every line and shows the answers beside them; variables carry on through the note. Lines starting with <code>#</code> or <code>//</code> are comments.</li>
-      <li>Conversions and functions: <code>`#: 5 km to mi`</code>, <code>`#: 15% * $80`</code>, <code>`#: round($1000 / 7, 2)`</code>, <code>`#: sqrt(16)`</code>.</li>
-    </ul>
-    <h3>Keeping notes current</h3>
-    <p class="muted">Opening a search result jumps to the matching passage and highlights it. Right-click a note in the file list › <b>Pin to start screen</b>; pinned and recent notes show when no note is open. Hover a heading and click its arrow to fold the section (or use <b>Fold all sections</b>); folding never changes the file. <b>Show or hide the formatting bar</b> and <b>… the status bar</b> are in the command palette. <b>Print this note</b> (command palette, or Print in Edge’s menu) prints just the note, without the app around it.</p>
-    <p class="muted"><b>Missing pages</b> (command palette) lists links to notes that don't exist yet, with who links to them and a Create button. <b>Review queue</b> lists the notes you use most and haven't confirmed lately; <b>Still right</b> under a note's title marks it checked. Mentions of other notes' titles or aliases are underlined automatically. Add <code>autolink: false</code> to a note's front matter to opt it out, and <code>aliases: [..]</code> to give it more names.</p>
-    <div class="actions"><button class="btn primary">Got it</button></div>
+    <div class="actions"><button class="btn primary">Close</button></div>
   </form>
 </dialog>
 
@@ -369,7 +444,8 @@
     <section data-tab="writing" role="tabpanel" hidden>
       <h2>Writing <span class="muted set-scope">on this computer</span></h2>
       <div class="set-grid">
-        <label for="set-spell">Spell check</label><label class="check"><input type="checkbox" id="set-spell" data-pref="spellcheck"> Underline misspelled words</label>
+        <label for="set-wr-spell">Spelling</label><span class="set-col"><label class="check"><input type="checkbox" id="set-wr-spell" data-writing="spell"> Check spelling in Australian English (Hunspell en-AU)</label><label class="check"><input type="checkbox" id="set-wr-terms" data-writing="saTerms"> Allow Services Australia terms (JobSeeker, Centrelink, myGov, Family Tax Benefit…) and never flag words in them</label><label class="check"><input type="checkbox" id="set-spell" data-pref="spellcheck"> Use Edge’s spell check when the check above is off</label></span>
+        <label for="set-wr-dict">Your dictionary</label><span><textarea id="set-wr-dict" data-writing="dictionary" rows="2" spellcheck="false" placeholder="words spelt correctly, separated by commas"></textarea><span class="muted set-help">Right-click a misspelt word › Add to the dictionary adds to this list.</span></span>
         <label for="set-wr-on">Writing helper</label><span><label class="check"><input type="checkbox" id="set-wr-on" data-writing="enabled"> Suggest plainer writing</label><span class="muted set-help">Dotted underlines mark wordy or unclear writing. Hover one to see why, or right-click it for a fix. Checked on this computer; nothing is sent anywhere. Web addresses, links and code are skipped.</span></span>
         <label>Look for</label><span class="set-col set-rules" id="set-wr-rules"></span>
         <label for="set-wr-age">Reading age</label><span class="row"><input type="range" id="set-wr-age" data-writing="age" min="10" max="22" step="1"><span id="set-wr-age-v" class="muted"></span></span>

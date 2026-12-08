@@ -20,7 +20,10 @@ import { extractSection, mergeLinked, headingsOf } from './refactor.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
 import { Calc, parseInline, isMathLang, setRefResolver } from './calc.js';
 import { HISTORY_DIR, historyName, addVersion, expand as expandHistory, makeDiff, changeSize } from './history.js';
-import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker } from './writing.js';
+import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker, setSpeller, suggest as suggestSpelling, checkText as checkWritingText, markdownBlocks as markdownBlocksFor } from './writing.js';
+import nspell from 'nspell';
+import enAuAff from '../node_modules/dictionary-en-au/index.aff';
+import enAuDic from '../node_modules/dictionary-en-au/index.dic';
 
 // ---------------------------------------------------------------- utilities
 const $ = (s, r = document) => r.querySelector(s);
@@ -85,10 +88,33 @@ const prefs = { ...PREF_DEFAULTS, ...(() => { try { return JSON.parse(localStora
 if (!localStorage.getItem('sak.prefs') && localStorage.getItem('sak.theme')) prefs.theme = localStorage.getItem('sak.theme');
 prefs.writing = { ...WRITING_DEFAULTS, ...(prefs.writing || {}) };
 const checkWriting = cachedChecker(() => prefs.writing);
+/** Load the en-AU Hunspell dictionary (about 0.1 s) once the app is up, then check again. */
+function loadSpeller() {
+  setTimeout(() => {
+    try { setSpeller(nspell(enAuAff, enAuDic)); } catch (e) { console.warn('spelling', e); return; }
+    editor?.recheckWriting(); rich?.recheckWriting();
+  }, 400);
+}
 /** Change a writing-helper option and check the open note again. */
 function setWriting(k, v) {
   setPref('writing', { ...prefs.writing, [k]: v });
   editor?.recheckWriting(); rich?.recheckWriting();
+}
+/** Apply every Style Manual fix that has one clear answer, in this note (one undo step per editor). */
+function fixStyle() {
+  if (!state.current) return toast('Open a note first');
+  const before = docText();
+  const { body, raw } = splitFrontmatter(before);
+  const fm = raw ? before.slice(0, before.length - body.length) : '';
+  const edits = [];
+  const opts = { ...prefs.writing, enabled: true, style: true };
+  for (const b of markdownBlocksFor(body)) for (const hit of checkWritingText(b.text, opts, { heading: b.heading, raw: b.raw }).filter((x) => x.rule === 'style' && x.expected.length === 1)) edits.push({ from: b.start + hit.from, to: b.start + hit.to, text: hit.expected[0] });
+  if (!edits.length) return toast('No Style Manual fixes needed in this note');
+  let out = body;
+  let last = Infinity;
+  for (const e of edits.sort((a, b) => b.from - a.from)) { if (e.to > last) continue; out = out.slice(0, e.from) + e.text + out.slice(e.to); last = e.from; }
+  replaceDoc(fm + out);
+  toast(`Made ${edits.length} Style Manual fix${edits.length === 1 ? '' : 'es'}`, { action: 'Undo', ms: 10000, onAction: () => replaceDoc(before) });
 }
 function setPref(k, v) { prefs[k] = v; localStorage.setItem('sak.prefs', JSON.stringify(prefs)); applyPrefs(); }
 function applyPrefs() {
@@ -96,7 +122,9 @@ function applyPrefs() {
   r.setProperty('--doc-font', prefs.fontSize + 'px');
   r.setProperty('--doc-w', { narrow: '680px', normal: '820px', wide: '1040px', full: '100%' }[prefs.lineWidth] || '820px');
   r.setProperty('--col-w', prefs.columnWidth + 'px');
-  document.querySelectorAll('.ProseMirror').forEach((e) => e.setAttribute('spellcheck', String(!!prefs.spellcheck)));
+  // Edge's own spell check only when SAK's Hunspell check is off (two sets of underlines are noise)
+  const native = !!prefs.spellcheck && !(prefs.writing?.enabled && prefs.writing?.spell);
+  document.querySelectorAll('.ProseMirror, .cm-content').forEach((e) => e.setAttribute('spellcheck', String(native)));
   applyTheme();
 }
 
@@ -234,7 +262,7 @@ async function openVault(vault, seed = false) {
   $('#app').hidden = false;
   $('#vault-name').textContent = vault.name;
   document.title = `${vault.name} — SAK`;
-  if (!editor) initUi();
+  if (!editor) { initUi(); loadSpeller(); }
   vault.onSlow = () => { if (state.current?.dirty || saveBusy) { $('#save-state').textContent = 'Saving…'; $('#save-state').classList.add('dirty'); } };
   await loadSettings();
   await loadMeta();
@@ -410,6 +438,7 @@ function initUi() {
     onSelection: () => syncFormatBar(),
   });
   initFormatBar();
+  initHelp();
   $('#pins-head').onclick = () => { setPref('pinsOpen', !prefs.pinsOpen); renderPins(); };
 
   // side tabs
@@ -535,6 +564,20 @@ function setMode(mode) {
     setTimeout(focusDoc, 0);
     if ($('#find-bar') && !$('#find-bar').hidden) setTimeout(refreshFind, 0);
   }
+}
+
+// ---------------------------------------------------------------- help: section sidebar follows scrolling
+function initHelp() {
+  const body = $('#help-body'), links = $$('#help-nav a');
+  const mark = () => {
+    let cur = links[0];
+    for (const a of links) { const sec = $(a.getAttribute('href')); if (sec && sec.offsetTop - body.offsetTop <= body.scrollTop + 40) cur = a; }
+    links.forEach((a) => a.classList.toggle('on', a === cur));
+  };
+  for (const a of links) a.onclick = (e) => { e.preventDefault(); const sec = $(a.getAttribute('href')); body.scrollTo({ top: sec.offsetTop - body.offsetTop, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); };
+  body.addEventListener('scroll', mark, { passive: true });
+  $('#help-dialog').addEventListener('toggle', mark);
+  mark();
 }
 
 // ---------------------------------------------------------------- keyboard
@@ -1511,6 +1554,7 @@ const COMMANDS = [
   ['missing', 'Missing pages: links to notes that don’t exist', '', () => openMissingPages()],
   ['history', 'Page history: earlier versions of this note', '', () => openPageHistory()],
   ['trash', 'Trash: restore deleted notes', '', () => openTrash()],
+  ['fixstyle', 'Fix Style Manual issues in this note', '', () => fixStyle()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
   ['dupes', 'Find duplicate notes', '', () => findAllDuplicates()],
   ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
@@ -2575,7 +2619,13 @@ function editorMenu(e, info) {
   const items = [];
   let linked = null;
   const w = info.writing;
-  if (w) {
+  if (w && w.rule === 'spell') {
+    const word = w.word.trim();
+    const sug = suggestSpelling(word);
+    for (const x of sug) items.push({ label: x, run: () => w.replace(x) });
+    if (!sug.length) items.push({ label: 'No spelling suggestions', disabled: true });
+    items.push(null, { label: `Add “${word}” to the dictionary`, run: () => { setWriting('dictionary', [...new Set([...(prefs.writing.dictionary || []), word])]); toast(`Added “${word}” to your dictionary (Settings › Writing)`); } }, { label: 'Spelling settings…', run: () => openSettings('writing') }, null);
+  } else if (w) {
     items.push({ label: w.label + ': ' + w.message, disabled: true });
     for (const x of w.expected.slice(0, 4)) items.push({ label: `Change to “${x}”`, run: () => w.replace(x) });
     if (!w.expected.length && /leave it out/.test(w.message)) items.push({ label: `Remove “${w.word}”`, run: () => w.replace('') });
@@ -3229,7 +3279,8 @@ function initSettings() {
       if (k === 'formatBar' || k === 'statusBar') syncBars();
     }
     const wk = el.dataset.writing;
-    if (wk) setWriting(wk, wk === 'ignore' ? [...new Set(el.value.split(/[,\n]/).map((x) => x.trim().toLowerCase()).filter(Boolean))] : val);
+    if (wk) setWriting(wk, wk === 'ignore' || wk === 'dictionary' ? [...new Set(el.value.split(/[,\n]/).map((x) => (wk === 'ignore' ? x.trim().toLowerCase() : x.trim())).filter(Boolean))] : val);
+    if (wk === 'spell' || wk === 'enabled' || k === 'spellcheck') applyPrefs();
     if (v) {
       let value = val;
       if (typeof value === 'string') value = value.trim().replace(/^\/+|\/+$/g, '') || el.defaultValue;
@@ -3241,7 +3292,7 @@ function initSettings() {
     syncSettingsLabels();
   });
   d.addEventListener('input', (e) => { if (e.target.type === 'range' && e.target.dataset.pref) { setPref(e.target.dataset.pref, Number(e.target.value)); syncSettingsLabels(); } if (e.target.id === 'set-wr-age') $('#set-wr-age-v').textContent = e.target.value; });
-  $('#set-wr-rules').replaceChildren(...WRITING_RULES.map((r) => h('label', { class: 'check', title: r.help }, h('input', { type: 'checkbox', dataset: { writing: r.id } }), ' ' + r.label, h('span', { class: 'muted' }, ' · ' + r.help))));
+  $('#set-wr-rules').replaceChildren(...WRITING_RULES.filter((r) => r.id !== 'spell').map((r) => h('label', { class: 'check', title: r.help }, h('input', { type: 'checkbox', dataset: { writing: r.id } }), ' ' + r.label, h('span', { class: 'muted' }, ' · ' + r.help))));
   for (const b of d.querySelectorAll('.set-tabs [data-tab]')) b.onclick = () => settingsTab(b.dataset.tab);
   d.querySelector('.set-tabs').addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
@@ -3617,4 +3668,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { fixStyle, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

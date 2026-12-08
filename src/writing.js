@@ -15,15 +15,27 @@ import retextPassive from 'retext-passive';
 import retextReadability from 'retext-readability';
 import retextIntensify from 'retext-intensify';
 import { VFile } from 'vfile';
+import { SA_WORDS, termRanges } from './terms.js';
+import { styleHits } from './style.js';
+
+// Spelling: a Hunspell (nspell) checker with the en-AU dictionary, set by the
+// app once the dictionary has loaded (see setSpeller).
+let speller = null;
+export function setSpeller(sp) { speller = sp; cache = { key: '', proc: null }; }
+export const hasSpeller = () => !!speller;
+/** Spelling suggestions for a word (slow-ish: call on demand). */
+export function suggest(word) { try { return speller ? speller.suggest(word).slice(0, 5) : []; } catch { return []; } }
 
 export const RULES = [
+  { id: 'spell', label: 'Spelling', help: 'Australian English (Hunspell en-AU); Services Australia terms are allowed' },
+  { id: 'style', label: 'Style Manual', help: 'Australian Government Style Manual: dates, times, numbers, quotation marks, sentence-case headings' },
   { id: 'assuming', label: 'Assumptions', help: '“just”, “simply”, “obviously”: words that assume the reader already knows' },
   { id: 'simplify', label: 'Simpler words', help: 'Wordy phrases with a plainer alternative' },
   { id: 'passive', label: 'Passive voice', help: '“was approved by”: say who does what' },
   { id: 'readability', label: 'Hard sentences', help: 'Sentences that are hard to read for the reading age below' },
   { id: 'intensify', label: 'Weak words', help: '“very”, “quite”, “maybe”: words that weaken or hedge' },
 ];
-export const WRITING_DEFAULTS = { enabled: true, assuming: true, simplify: true, passive: true, readability: true, intensify: true, age: 16, ignore: ['must', 'may', 'should'] };
+export const WRITING_DEFAULTS = { enabled: true, spell: true, style: true, saTerms: true, dictionary: [], assuming: true, simplify: true, passive: true, readability: true, intensify: true, age: 16, ignore: ['must', 'may', 'should'] };
 // must / may / should carry meaning in policy notes, so they're ignored by default.
 
 // retext-passive only knows irregular participles ("was paid", "is known"). This
@@ -53,14 +65,38 @@ function retextPassiveRegular() {
   };
 }
 
+/** Misspelt words (not names in capitals, acronyms, numbers, or allowed words). */
+function retextHunspell(allowed) {
+  return (tree, file) => {
+    if (!speller) return;
+    const walk = (node) => {
+      if (node.type === 'WordNode') {
+        const w = wordText(node).replace(/[’‘]/g, "'");
+        const bare = w.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
+        if (bare.length < 2 || /[\d_]/.test(w) || /\./.test(bare) || bare === bare.toUpperCase() || allowed.has(bare.toLowerCase())) return;
+        if (speller.correct(bare) || speller.correct(bare.replace(/'s$/i, ''))) return;
+        const m = file.message(`“${bare}” may be misspelt`, { place: node.position, source: 'retext-spell', ruleId: bare });
+        m.actual = bare; m.expected = [];
+        return;
+      }
+      for (const c of node.children || []) walk(c);
+    };
+    walk(tree);
+  };
+}
+
 let cache = { key: '', proc: null };
 function processor(opts) {
-  const key = JSON.stringify([RULES.map((r) => !!opts[r.id]), opts.age, opts.ignore]);
+  const key = JSON.stringify([RULES.map((r) => !!opts[r.id]), opts.age, opts.ignore, opts.saTerms, opts.dictionary, !!speller]);
   if (cache.key === key) return cache.proc;
   const ignore = (opts.ignore || []).map((w) => String(w).toLowerCase());
+  // official terms, and the words inside them, are never "simpler word" hits
+  const simplifyIgnore = opts.saTerms ? [...new Set([...ignore, ...SA_WORDS])] : ignore;
+  const allowed = new Set([...ignore, ...(opts.dictionary || []).map((w) => String(w).toLowerCase()), ...(opts.saTerms ? SA_WORDS : [])]);
   let p = unified().use(retextEnglish).use(retextSyntaxUrls);
+  if (opts.spell) p = p.use(retextHunspell, allowed);
   if (opts.assuming) p = p.use(retextAssuming, { ignore });
-  if (opts.simplify) p = p.use(retextSimplify, { ignore });
+  if (opts.simplify) p = p.use(retextSimplify, { ignore: simplifyIgnore });
   if (opts.passive) p = p.use(retextPassive, { ignore }).use(retextPassiveRegular);
   if (opts.readability) p = p.use(retextReadability, { age: Number(opts.age) || 16, minWords: 6 });
   if (opts.intensify) p = p.use(retextIntensify, { ignore });
@@ -73,6 +109,7 @@ const LABEL = Object.fromEntries(RULES.map((r) => [r.id, r.label]));
 function tidyMessage(m, word) {
   const q = `“${word}”`;
   switch (m.source) {
+    case 'retext-spell': return `${q} may be misspelt`;
     case 'retext-readability': return 'Hard to read: try shorter sentences or simpler words';
     case 'retext-passive': return `${q} is passive: say who does it`;
     case 'retext-assuming': return `${q} assumes the reader already knows: leave it out`;
@@ -89,12 +126,14 @@ function tidyMessage(m, word) {
  * Check a piece of plain text. Returns [{from, to, message, rule, expected}] with
  * offsets into `text`.
  */
-export function checkText(text, opts = WRITING_DEFAULTS) {
+export function checkText(text, opts = WRITING_DEFAULTS, { heading = false, raw = null } = {}) {
   if (!opts.enabled || !text || !text.trim()) return [];
   const proc = processor(opts);
   const file = new VFile({ value: text });
   try { proc.runSync(proc.parse(text), file); } catch { return []; }
   const ignore = new Set((opts.ignore || []).map((w) => String(w).toLowerCase()));
+  const terms = opts.saTerms ? termRanges(text) : [];
+  const inTerm = (a, b) => terms.some(([x, y]) => a < y && b > x);
   const out = [];
   for (const m of file.messages) {
     const from = m.place?.start?.offset ?? m.position?.start?.offset;
@@ -102,11 +141,24 @@ export function checkText(text, opts = WRITING_DEFAULTS) {
     if (from == null || to == null || to <= from) continue;
     if (ignore.has(text.slice(from, to).toLowerCase())) continue;
     const rule = String(m.source || '').replace(/^retext-/, '');
+    if (rule !== 'readability' && inTerm(from, to)) continue; // official names are written as they are
     const hit = { from, to, rule, label: LABEL[rule] || rule, message: tidyMessage(m, text.slice(from, to)), expected: (m.expected || []).filter(Boolean) };
     // one hint per range: the first rule wins, a later one adds its suggestions
     const same = out.find((x) => x.from === from && x.to === to);
     if (same) { for (const e of hit.expected) if (!same.expected.includes(e)) same.expected.push(e); continue; }
     out.push(hit);
+  }
+  if (opts.style) {
+    const isWord = speller ? (w) => speller.correct(w) : null;
+    for (const h of styleHits(text, { heading, isWord, protect: terms })) {
+      // skip anything touching masked text (links, code, formatting marks)
+      if (raw != null && raw.slice(h.from, h.to) !== text.slice(h.from, h.to)) continue;
+      // the Style Manual's fix wins over a general one for the same words
+      const same = out.findIndex((x) => x.from === h.from && x.to === h.to);
+      if (same >= 0 && out[same].rule === 'spell') continue;
+      if (same >= 0) out.splice(same, 1);
+      out.push({ ...h, rule: 'style', label: LABEL.style });
+    }
   }
   return out.sort((x, y) => x.from - y.from);
 }
@@ -140,8 +192,8 @@ export function markdownBlocks(md) {
     // a heading or list item is its own block
     const own = /^\s*(#{1,6} |[-*+] |\d+[.)] )/.test(l);
     if (own) flush();
-    if (!cur) cur = { start: lineStart[i], text: masked };
-    else cur.text += '\n' + masked;
+    if (!cur) cur = { start: lineStart[i], text: masked, raw: l, heading: /^\s*#{1,6} /.test(l) };
+    else { cur.text += '\n' + masked; cur.raw += '\n' + l; }
     if (own) flush();
   }
   flush();
@@ -151,12 +203,13 @@ export function markdownBlocks(md) {
 /** checkText with a per-text cache (paragraphs that haven't changed aren't checked again). */
 export function cachedChecker(getOpts) {
   let key = '', cache = new Map();
-  return (text) => {
+  return (text, meta = {}) => {
     const opts = getOpts();
-    const k = JSON.stringify(opts);
+    const k = JSON.stringify(opts) + hasSpeller();
     if (k !== key) { key = k; cache = new Map(); }
-    let r = cache.get(text);
-    if (!r) { r = checkText(text, opts); if (cache.size > 3000) cache.clear(); cache.set(text, r); }
+    const ck = (meta.heading ? 'h' : 'p') + '\u0000' + text + '\u0000' + (meta.raw ?? '');
+    let r = cache.get(ck);
+    if (!r) { r = checkText(text, opts, meta); if (cache.size > 3000) cache.clear(); cache.set(ck, r); }
     return r;
   };
 }

@@ -33,7 +33,7 @@ function writingPlugin(getCtx) {
       this.hints = [];
       if (!opts?.enabled || !check) { this.decorations = Decoration.none; return; }
       const doc = view.state.doc.toString();
-      for (const b of markdownBlocks(doc)) for (const h of check(b.text)) this.hints.push({ ...h, from: b.start + h.from, to: b.start + h.to });
+      for (const b of markdownBlocks(doc)) for (const h of check(b.text, { heading: b.heading, raw: b.raw })) this.hints.push({ ...h, from: b.start + h.from, to: b.start + h.to });
       this.hints.sort((a, b) => a.from - b.from || a.to - b.to);
       this.decorations = Decoration.set(this.hints.map((h) => Decoration.mark({ class: 'write-hint write-' + h.rule, attributes: { title: h.label + ': ' + h.message + (h.expected.length ? ' → ' + h.expected.slice(0, 3).join(', ') : '') }, hint: h }).range(h.from, h.to)), true);
     }

@@ -762,7 +762,7 @@ await step('settings tabs; writing helper underlines, explains and fixes', async
   if ((await shown()) !== 'general') throw new Error('panels: ' + (await shown()));
   await page.keyboard.press('ArrowRight');
   if ((await shown()) !== 'writing') throw new Error('arrow: ' + (await shown()));
-  if ((await ev(() => document.querySelectorAll('#set-wr-rules input').length)) !== 5) throw new Error('rules');
+  if ((await ev(() => document.querySelectorAll('#set-wr-rules input').length)) !== 6) throw new Error('rules');
   if (await ev(() => !document.querySelector('#set-wr-on').checked)) throw new Error('on by default');
   if ((await page.inputValue('#set-wr-ignore')) !== 'must, may, should') throw new Error('ignore list');
   await page.screenshot({ path: shots + '/e29-settings-writing.png' });
@@ -801,6 +801,27 @@ await step('settings tabs; writing helper underlines, explains and fixes', async
   await ev(() => __sakTest.setMode('rich'));
   // text-wrap: pretty on paragraphs
   if ((await ev(() => getComputedStyle(document.querySelector('.rich p')).textWrap)) !== 'pretty') throw new Error('text-wrap');
+  // spelling (en-AU, Services Australia terms allowed) and Style Manual, with fix-all
+  await write('Style.md', '## Payment Rates For Carers\n\nRecieve your Jobseeker payment from Centrelink on 8th December at 9am, e.g. by phone.\n');
+  await open('Style.md');
+  await until(() => [...document.querySelectorAll('.rich .write-spell')].some((e) => e.textContent === 'Recieve'));
+  const sp = await ev(() => [...document.querySelectorAll('.rich .write-spell')].map((e) => e.textContent));
+  if (sp.some((w) => /Jobseeker|Centrelink/.test(w))) throw new Error('SA terms flagged: ' + sp);
+  if (await ev(() => document.querySelector('.ProseMirror').getAttribute('spellcheck')) !== 'false') throw new Error('Edge spell check still on');
+  await page.locator('.rich .write-spell', { hasText: 'Recieve' }).click({ button: 'right' });
+  await menuClick('Receive');
+  await until(() => /Receive your/.test(__sakTest.docText()));
+  await ev(() => __sakTest.fixStyle());
+  await until(() => /on 8 December at 9 am, for example by phone/.test(__sakTest.docText()) && /## Payment rates for carers/.test(__sakTest.docText()));
+  await page.screenshot({ path: shots + '/e33-style.png' });
+});
+await step('help has a section sidebar that follows scrolling', async () => {
+  await page.keyboard.press('F1');
+  await until(() => document.querySelector('#help-dialog').open);
+  await page.click('#help-nav a[href="#help-calc"]');
+  await until(() => document.querySelector('#help-nav a.on')?.getAttribute('href') === '#help-calc');
+  await page.screenshot({ path: shots + '/e34-help.png' });
+  await page.keyboard.press('Escape');
 });
 
 await step('presentation: table numbers line up, header row sticks, hyphens only in narrow columns', async () => {

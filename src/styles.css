@@ -354,6 +354,8 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 /* writing suggestions */
 .write-hint { text-decoration: underline dotted color-mix(in srgb, var(--warn) 80%, transparent) 2px; text-underline-offset: 4px; text-decoration-skip-ink: none; }
 .write-hint.write-passive { text-decoration-color: color-mix(in srgb, var(--accent) 70%, transparent); }
+.write-hint.write-spell { text-decoration: underline wavy color-mix(in srgb, var(--bad) 75%, transparent) 1.5px; text-underline-offset: 3px; }
+.write-hint.write-style { text-decoration-color: color-mix(in srgb, #2b7bd6 75%, transparent); }
 .write-hint.write-readability { text-decoration: none; background: color-mix(in srgb, var(--warn) 9%, transparent); border-radius: 3px; }
 .write-hint .write-hint { background: none; }
 @media print { .write-hint { text-decoration: none !important; background: none !important; } }
@@ -759,3 +761,18 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .pin-item .pin-x { margin-left: auto; width: 22px; height: 22px; opacity: 0; }
 .pin-item:hover .pin-x, .pin-item:focus-within .pin-x { opacity: .7; }
 .pin-item .pin-x svg { width: 12px; height: 12px; }
+
+/* ---------------------------------------------------------------- help: sections sidebar */
+.modal.help form { padding: 0; gap: 0; }
+.help-layout { display: grid; grid-template-columns: 200px 1fr; height: min(78vh, 760px); }
+.help-nav { display: flex; flex-direction: column; gap: 1px; padding: 18px 10px; background: var(--bg-2); border-right: 1px solid var(--line); border-radius: 14px 0 0 0; overflow: auto; }
+.help-nav h2 { margin: 0 8px 10px; font-size: 18px; }
+.help-nav a { padding: 6px 10px; border-radius: 7px; color: var(--ink-2); text-decoration: none; font-size: 13.5px; }
+.help-nav a:hover { background: var(--bg-hover); color: var(--ink); }
+.help-nav a.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.help-body { overflow: auto; padding: 8px 28px 28vh; scroll-behavior: smooth; }
+.help-body section { padding-top: 14px; scroll-margin-top: 0; }
+.help-body section + section { border-top: 1px solid var(--line); margin-top: 14px; }
+.help-body h3 { font: 650 16px var(--font-display); text-transform: none; letter-spacing: 0; color: var(--ink); margin: 0 0 10px; }
+.modal.help .actions { padding: 10px 20px 14px; border-top: 1px solid var(--line); }
+.help-grid .write-hint { cursor: default; }

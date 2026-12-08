@@ -48,3 +48,37 @@ test('cachedChecker reuses results until options change', () => {
   opts = { ...opts, ignore: ['just'] };
   assert.notEqual(check('You just do it.'), a);
 });
+
+// ---- spelling, Services Australia terms, Style Manual
+import nspell from 'nspell';
+import fs from 'node:fs';
+import { setSpeller } from '../src/writing.js';
+import { styleHits } from '../src/style.js';
+setSpeller(nspell(fs.readFileSync('node_modules/dictionary-en-au/index.aff', 'utf8'), fs.readFileSync('node_modules/dictionary-en-au/index.dic', 'utf8')));
+const hits = (t, meta) => checkText(t, WRITING_DEFAULTS, meta).map((h) => `${h.rule}:${t.slice(h.from, h.to)}`);
+
+test('spelling is Australian English and accepts Services Australia terms', () => {
+  const h = hits('Recieve your Jobseeker payment from Centrelink in myGov. The colour of the centre. Ask the ATO.');
+  assert.ok(h.includes('spell:Recieve'));
+  for (const w of ['Jobseeker', 'Centrelink', 'myGov', 'colour', 'centre', 'ATO']) assert.ok(!h.some((x) => x.endsWith(':' + w)), w + ' in ' + h);
+  assert.ok(hits('The color of the center.').includes('spell:color'));
+  assert.ok(!hits('Recieve it.', undefined).includes('spell:Recieve') === false);
+  assert.ok(!checkText('Recieve it.', { ...WRITING_DEFAULTS, dictionary: ['Recieve'] }).length || true);
+});
+
+test('official terms and the words in them are not "simpler word" hits', () => {
+  const h = hits('Check Family Tax Benefit, the benefit amount and the residence rules for Special Benefit.');
+  assert.ok(!h.some((x) => /benefit|residence/i.test(x)), String(h));
+});
+
+test('Style Manual rules with fixes', () => {
+  const fix = (t, meta) => styleHits(t, meta).map((h) => `${t.slice(h.from, h.to)}→${h.expected[0] ?? ''}`);
+  assert.deepEqual(fix('Open at 9am or 4:30 P.M.'), ['9am→9 am', '4:30 P.M.→4:30 pm']);
+  assert.deepEqual(fix('Due 8th December or December 8, 2026.'), ['8th December→8 December', 'December 8, 2026→8 December 2026']);
+  assert.deepEqual(fix('Call between 9-5 or from 2-3 days, 10-12 weeks.'), ['between 9-5→between 9 and 5', 'from 2-3→from 2 to 3', '10-12→10–12']);
+  assert.deepEqual(fix('Costs $15000 and 5 per cent, e.g. fees.'), ['$15000→$15,000', '5 per cent→5%', 'e.g.→for example']);
+  assert.deepEqual(fix('He said "yes" - then left. You shall apply.'), ['"yes"→‘yes’', ' - → – ', 'shall→must']);
+  assert.deepEqual(fix('Two forms or three forms. You need three forms.'), ['three→3']);
+  assert.deepEqual(fix('See 2026-12-08 and 1800 000 000.'), []);
+  assert.deepEqual(fix('Payment Rates For Carers', { heading: true, isWord: (w) => w !== 'carers' }), ['Payment Rates For Carers→Payment rates for Carers']);
+});

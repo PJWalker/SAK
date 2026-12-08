@@ -338,6 +338,11 @@ const SakFind = Extension.create({
 // Checked a moment after typing stops, one paragraph at a time; results are
 // cached by text so only changed paragraphs are checked again.
 export const writingKey = new PluginKey('sakWriting');
+function blockRaw(node) {
+  let s = '';
+  node.forEach((child) => { s += child.isText ? child.text : '\ufffc'.repeat(child.nodeSize); });
+  return s;
+}
 function blockText(node) {
   // code, links and atoms are masked with spaces so offsets stay 1:1 with positions
   let s = '';
@@ -355,7 +360,7 @@ function buildWriting(doc, getCtx) {
     if (node.type.name === 'codeBlock' || node.type.name === 'table') return false;
     if (!node.isTextblock) return true;
     const text = blockText(node);
-    for (const h of check(text)) decos.push(Decoration.inline(pos + 1 + h.from, pos + 1 + h.to, { class: 'write-hint write-' + h.rule, title: h.label + ': ' + h.message + (h.expected.length ? ' → ' + h.expected.slice(0, 3).join(', ') : '') }, { hint: h }));
+    for (const h of check(text, { heading: node.type.name === 'heading', raw: blockRaw(node) })) decos.push(Decoration.inline(pos + 1 + h.from, pos + 1 + h.to, { class: 'write-hint write-' + h.rule, title: h.label + ': ' + h.message + (h.expected.length ? ' → ' + h.expected.slice(0, 3).join(', ') : '') }, { hint: h }));
     return false;
   });
   return DecorationSet.create(doc, decos);
