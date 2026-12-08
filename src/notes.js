@@ -38,8 +38,8 @@ export function parseNote(path, text) {
   const masked = maskCode(body);
   const h1 = masked.match(/^#\s+(.+?)\s*#*\s*$/m);
   const title = (typeof data.title === 'string' && data.title.trim()) || stem(path);
-  const aliases = asList(data.aliases ?? data.alias);
-  const tags = new Set(asList(data.tags ?? data.tag).map((t) => t.toLowerCase()));
+  const aliases = asList(data.aliases);
+  const tags = new Set(asList(data.tags).map((t) => t.toLowerCase()));
   for (const m of masked.matchAll(TAG_RE)) {
     if (/\p{L}/u.test(m[2])) tags.add(m[2].toLowerCase().replace(/[\/-]+$/, ''));
   }

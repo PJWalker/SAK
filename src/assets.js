@@ -1,4 +1,4 @@
-// Embedded binary payloads (model, OneNote WASM, worker code) are stored in the
+// Embedded binary payloads (the search models) are stored in the
 // HTML as base64 <script type="application/octet-stream"> tags, decoded on demand.
 
 export function base64ToBytes(b64) {

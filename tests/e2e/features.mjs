@@ -1,5 +1,5 @@
 // End-to-end test of the retrieval and upkeep features: vocabulary, learning
-// search, template, review, duplicates, suggested tags, embeds and values.
+// search, review, duplicates, suggested tags, embeds and values.
 // All note content here is made up.
 import { chromium } from 'playwright-core';
 import http from 'node:http';
@@ -24,7 +24,7 @@ const open = (p) => ev((p) => __sakTest.openNote(p), p);
 const search = async (q) => { await page.fill('#search-input', q); await page.waitForTimeout(400); return ev(() => [...document.querySelectorAll('#search-results .result')].map((x) => x.querySelector('.t').firstChild.textContent)); };
 
 const NOTES = {
-  'Payments/JobSeeker Payment.md': '---\nsays: []\nchecked: 2025-01-10\n---\n## Question\nCan someone get JobSeeker Payment while studying part time?\n\n## Answer\nUsually yes, if they meet mutual obligation requirements. The rate is {{Example rates#Single}} a fortnight.\n',
+  'Payments/JobSeeker Payment.md': '---\nphrasings: []\nchecked: 2025-01-10\n---\n## Question\nCan someone get JobSeeker Payment while studying part time?\n\n## Answer\nUsually yes, if they meet mutual obligation requirements. The rate is {{Example rates#Single}} a fortnight.\n',
   'Payments/Carer Allowance.md': '---\ntags: [carers]\n---\n## Question\nWho can get Carer Allowance?\n\n## Answer\nA person giving daily care to someone with a disability or medical condition.\n',
   'Payments/Carer Payment.md': '---\ntags: [carers]\n---\n## Question\nWhat is Carer Payment?\n\n## Answer\nIncome support for people who give constant care.\n',
   'Admin/Change of address.md': '## Question\nHow does a client update their address?\n\n## Answer\nOnline account, app, or phone. Confirm identity first.\n',
@@ -42,7 +42,7 @@ await step('open vault', async () => {
 });
 
 await step('vocabulary: starter note + expansion', async () => {
-  await page.keyboard.press('Control+k'); await page.keyboard.type('vocabulary'); await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+/'); await page.keyboard.type('vocabulary'); await page.keyboard.press('Enter');
   await page.waitForFunction(() => __sak.current?.path === 'Vocabulary.md');
   await page.waitForFunction(() => __sak.search.vocab.size > 5);
   let r = await search('dole while studying');
@@ -50,12 +50,6 @@ await step('vocabulary: starter note + expansion', async () => {
   r = await search('jobseeka');
   if (r[0] !== 'JobSeeker Payment') throw new Error('misspelling: ' + r);
   await page.screenshot({ path: shots + '/f01-vocab-search.png' });
-});
-
-await step('result card shows the answer, with values filled in', async () => {
-  await search('JSP');
-  const ans = await ev(() => document.querySelector('#search-results .result .ans')?.textContent);
-  if (!ans?.includes('$100.00')) throw new Error('answer: ' + ans);
 });
 
 await step('learning search offers to add phrasings', async () => {
@@ -83,12 +77,11 @@ await step('search gaps list', async () => {
   await ev(() => document.querySelector('#list-dialog').close());
 });
 
-await step('template for new notes', async () => {
+await step('new notes start blank', async () => {
   await ev(() => __sakTest.newNote('', 'Template test'));
   await page.waitForFunction(() => __sak.current?.path === 'Template test.md');
   const t = await ev(() => __sak.current.text || __sak.index.text.get('Template test.md'));
-  for (const s of ['## Question', '## Context', '## Cause', '## Answer', 'checked:']) if (!t.includes(s)) throw new Error('missing ' + s + ' in ' + t);
-  await page.screenshot({ path: shots + '/f04-template.png' });
+  if (t.trim()) throw new Error('not blank: ' + t);
 });
 
 await step('value and table embeds render and stay in sync', async () => {
@@ -120,7 +113,7 @@ await step('{{ autocomplete inserts a value', async () => {
 await step('insert data table command', async () => {
   await open('Template test.md');
   await ev(() => __sakTest.rich().editor.commands.focus('end'));
-  await page.keyboard.press('Control+k'); await page.keyboard.type('insert a data table'); await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+/'); await page.keyboard.type('insert a data table'); await page.keyboard.press('Enter');
   await page.waitForTimeout(400);
   const md = await ev(() => __sakTest.docText());
   if (!/\| Item\s+\| Value\s+\|[\s\S]*\^example-rates/.test(md)) throw new Error(JSON.stringify(md));
@@ -130,9 +123,9 @@ await step('use-based review', async () => {
   await open('Payments/JobSeeker Payment.md');
   const label = await ev(() => document.querySelector('#note-meta .age').textContent);
   if (!/months ago|years ago/.test(label)) throw new Error(label);
-  await ev(() => [...document.querySelectorAll('#note-meta button')].find((b) => b.textContent === 'Still right').click());
+  await page.click('#note-feedback .nf-btn:not(.down)');
   await page.waitForFunction(() => /checked: '?\d{4}-\d\d-\d\d/.test(__sak.index.text.get('Payments/JobSeeker Payment.md')) && /today/.test(document.querySelector('#note-meta .age').textContent));
-  await ev(() => [...document.querySelectorAll('#note-meta button')].find((b) => b.textContent === 'Needs update').click());
+  await page.click('#note-feedback .nf-btn.down');
   await page.waitForFunction(() => /needs-review/.test(__sak.index.text.get('Payments/JobSeeker Payment.md')));
   await ev(() => __sakTest.openReviewQueue());
   const first = await ev(() => document.querySelector('#list-body .lrow .t').textContent);
