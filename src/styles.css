@@ -385,6 +385,7 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 
 /* ---------------------------------------------------------------- review, banners, phrasings */
 .note-meta { max-width: var(--doc-w); margin: 0 auto 6px; padding: 0 36px; display: flex; gap: 12px; align-items: center; font-size: 12.5px; min-height: 20px; }
+.note-meta { flex-wrap: wrap; row-gap: 2px; } .note-meta > * { white-space: nowrap; }
 .age { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; }
 .age::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
 .age.fresh::before { background: var(--ok); } .age.aging::before { background: var(--warn); } .age.stale::before { background: var(--bad); }
@@ -715,3 +716,20 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .hist-view .hint { padding: 12px; font-family: var(--font); }
 .hist-text { margin: 0; padding: 4px 14px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.6 var(--mono); }
 .lbody > .hist-text { max-height: 55vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+
+/* ---------------------------------------------------------------- presentation */
+/* Numbers line up in tables (rates, data tables) */
+.prose table, .rich table, .calc-out { font-variant-numeric: tabular-nums lining-nums; }
+/* Header row stays visible while scrolling a long table; light striping */
+.prose table { max-height: 75vh; overflow-y: auto; }
+.prose tr:first-child th, .rich tr:first-child th { position: sticky; top: 0; z-index: 1; background: var(--bg-2); box-shadow: inset 0 -1px 0 var(--line-2); }
+.prose tbody tr:nth-child(even) td, .rich tr:nth-child(even) td { background: color-mix(in srgb, var(--ink) 3%, transparent); }
+/* Hyphenate only where the text column is narrow (columns, popups, small windows) */
+.rich-wrap { container-type: inline-size; }
+@container (max-width: 560px) { .rich.prose :is(p, li, td, blockquote) { hyphens: auto; -webkit-hyphens: auto; hyphenate-limit-chars: 7 3 3; } }
+/* Jumps to headings and search hits don't land under the top bars */
+.rich.prose :is(h1, h2, h3, h4, h5, h6), .rich .find-hit, .rich .flash-hit, .cm-line { scroll-margin-top: 72px; scroll-margin-bottom: 40px; }
+/* Windows' "Animation effects: off" */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

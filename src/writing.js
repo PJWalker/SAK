@@ -26,6 +26,33 @@ export const RULES = [
 export const WRITING_DEFAULTS = { enabled: true, assuming: true, simplify: true, passive: true, readability: true, intensify: true, age: 16, ignore: ['must', 'may', 'should'] };
 // must / may / should carry meaning in policy notes, so they're ignored by default.
 
+// retext-passive only knows irregular participles ("was paid", "is known"). This
+// adds regular ones: a form of "be", maybe an -ly adverb, then a word ending in
+// -ed ("was approved", "is usually processed"). Adjectives that look like
+// participles are left alone.
+const BE = new Set(['am', 'are', 'were', 'being', 'is', 'been', 'was', 'be', "isn't", "aren't", "wasn't", "weren't"]);
+const NOT_PASSIVE = new Set(['interested', 'tired', 'excited', 'worried', 'concerned', 'pleased', 'scared', 'bored', 'confused', 'embarrassed', 'annoyed', 'surprised', 'disappointed', 'satisfied', 'relaxed', 'talented', 'aged', 'beloved', 'crooked', 'naked', 'wicked', 'ragged', 'rugged', 'sacred', 'wretched', 'learned', 'need', 'feed', 'seed', 'speed', 'bleed', 'breed', 'greed', 'indeed', 'exceed', 'proceed', 'succeed', 'shed', 'bed', 'red', 'wed']);
+const wordText = (n) => (n.children || []).map((c) => c.value ?? wordText(c)).join('');
+function retextPassiveRegular() {
+  return (tree, file) => {
+    const walk = (node) => {
+      if (node.type !== 'SentenceNode') { for (const c of node.children || []) walk(c); return; }
+      const words = node.children.filter((c) => c.type === 'WordNode');
+      for (let i = 0; i < words.length - 1; i++) {
+        if (!BE.has(wordText(words[i]).toLowerCase())) continue;
+        let j = i + 1;
+        if (/ly$/i.test(wordText(words[j])) && j + 1 < words.length) j++;
+        if (wordText(words[j]).toLowerCase() === 'not' && j + 1 < words.length) j++;
+        const w = wordText(words[j]).toLowerCase();
+        if (w.length < 5 || !/^[a-z]+ed$/.test(w) || NOT_PASSIVE.has(w)) continue;
+        const m = file.message('Unexpected use of the passive voice', { place: words[j].position, source: 'retext-passive', ruleId: w });
+        m.actual = w; m.expected = [];
+      }
+    };
+    walk(tree);
+  };
+}
+
 let cache = { key: '', proc: null };
 function processor(opts) {
   const key = JSON.stringify([RULES.map((r) => !!opts[r.id]), opts.age, opts.ignore]);
@@ -34,7 +61,7 @@ function processor(opts) {
   let p = unified().use(retextEnglish).use(retextSyntaxUrls);
   if (opts.assuming) p = p.use(retextAssuming, { ignore });
   if (opts.simplify) p = p.use(retextSimplify, { ignore });
-  if (opts.passive) p = p.use(retextPassive, { ignore });
+  if (opts.passive) p = p.use(retextPassive, { ignore }).use(retextPassiveRegular);
   if (opts.readability) p = p.use(retextReadability, { age: Number(opts.age) || 16, minWords: 6 });
   if (opts.intensify) p = p.use(retextIntensify, { ignore });
   cache = { key, proc: p };

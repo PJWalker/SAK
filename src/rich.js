@@ -748,7 +748,7 @@ export function createRichEditor(parent, ctx) {
     scrollToPos(p) {
       editor.chain().focus().setTextSelection(p).run();
       const dom = editor.view.domAtPos(p).node;
-      (dom.nodeType === 1 ? dom : dom.parentElement)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      (dom.nodeType === 1 ? dom : dom.parentElement)?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     },
     destroy: () => editor.destroy(),
     /** Selection: {from, to, text} in document positions. */

@@ -3087,7 +3087,7 @@ function refreshPreview(el, c) {
 function scrollPreviewTo(pv, heading) {
   const want = heading.trim().toLowerCase();
   const hd = [...pv.querySelectorAll('h1,h2,h3,h4,h5,h6')].find((x) => x.textContent.trim().toLowerCase() === want || slug(x.textContent) === slug(heading));
-  if (hd) { hd.scrollIntoView({ block: 'start', behavior: 'smooth' }); hd.classList.add('flash'); }
+  if (hd) { hd.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); hd.classList.add('flash'); }
 }
 function wireColumns(box) {
   box.addEventListener('pointerdown', (e) => {
@@ -3143,7 +3143,7 @@ async function openInColumn(fromIdx, col) {
   const box = $('#columns');
   const el = box?.children[fromIdx + 1];
   if (el) {
-    el.scrollIntoView({ inline: 'end', block: 'nearest', behavior: 'smooth' });
+    el.scrollIntoView({ inline: 'end', block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     el.classList.remove('arrive'); void el.offsetWidth; el.classList.add('arrive');
     if (col.heading && col.type === 'note') { const pv = el.querySelector('.col-preview'); if (pv) scrollPreviewTo(pv, col.heading); else scrollToHeading(col.heading); }
   }

@@ -742,12 +742,12 @@ await step('settings tabs; writing helper underlines, explains and fixes', async
   await page.screenshot({ path: shots + '/e29-settings-writing.png' });
   await page.keyboard.press('Escape');
   // underlines in WYSIWYG
-  await write('Writing.md', '# Writing\n\nYou just need to utilise the form in order to claim. The claim was paid by the team. You must call us. See https://example.com/just/simply for more.\n\nTry `simply code` and [a link that is very obvious](https://example.com).\n');
+  await write('Writing.md', '# Writing\n\nYou just need to utilise the form in order to claim. The claim was paid by the team. The form was approved. You must call us. See https://example.com/just/simply for more.\n\nTry `simply code` and [a link that is very obvious](https://example.com).\n');
   await open('Writing.md');
   await ev(() => __sakTest.setMode('rich'));
   await until(() => document.querySelectorAll('.rich .write-hint').length >= 4);
   const words = await ev(() => [...document.querySelectorAll('.rich .write-hint')].map((e) => e.textContent));
-  for (const w of ['just', 'utilise', 'in order to', 'paid']) if (!words.includes(w)) throw new Error('missing ' + w + ': ' + words);
+  for (const w of ['just', 'utilise', 'in order to', 'paid', 'approved']) if (!words.includes(w)) throw new Error('missing ' + w + ': ' + words);
   for (const w of ['must', 'simply', 'very', 'obvious']) if (words.some((x) => x.includes(w))) throw new Error('false hit ' + w + ': ' + words);
   const tip = await ev(() => [...document.querySelectorAll('.rich .write-hint')].find((e) => e.textContent === 'utilise').title);
   if (!/plainer word → use/.test(tip)) throw new Error('tooltip: ' + tip);
@@ -777,6 +777,23 @@ await step('settings tabs; writing helper underlines, explains and fixes', async
   if ((await ev(() => getComputedStyle(document.querySelector('.rich p')).textWrap)) !== 'pretty') throw new Error('text-wrap');
 });
 
+await step('presentation: table numbers line up, header row sticks, hyphens only in narrow columns', async () => {
+  const rows = Array.from({ length: 40 }, (_, i) => '| Row ' + i + ' | ' + (1000 + i * 37.5).toFixed(2) + ' |').join('\n');
+  await write('Long table.md', 'The administrative arrangements for compensation recovery are comprehensively documented.\n\n| Situation | Fortnightly |\n| --- | --- |\n' + rows + '\n');
+  await open('Long table.md');
+  await ev(() => __sakTest.setMode('rich'));
+  await until(() => !!document.querySelector('.rich tr:nth-child(30)'));
+  await ev(() => document.querySelector('.rich tr:nth-child(30)').scrollIntoView());
+  const r = await ev(() => { const th = document.querySelector('.rich tr:first-child th'); const pane = th.closest('.rich').parentElement.closest('[class]').getBoundingClientRect(); return { num: getComputedStyle(document.querySelector('.rich td')).fontVariantNumeric, visible: th.getBoundingClientRect().top >= 40 && th.getBoundingClientRect().bottom < 200, hy: getComputedStyle(document.querySelector('.rich p')).hyphens }; });
+  if (!/tabular-nums/.test(r.num) || !r.visible) throw new Error(JSON.stringify(r));
+  if (r.hy !== 'manual') throw new Error('hyphens in a wide column: ' + r.hy);
+  await page.click('#btn-columns');
+  await ev(() => __sakTest.setPref('columnWidth', 380));
+  await until(() => getComputedStyle(document.querySelector('#columns .rich p')).hyphens === 'auto');
+  await ev(() => __sakTest.setPref('columnWidth', 520));
+  await page.click('#btn-columns');
+});
+
 await step('page history: versions after a pause, diff view, restore', async () => {
   await write('History.md', '# History\n\nFirst line.\n');
   await open('History.md');
@@ -801,7 +818,9 @@ await step('page history: versions after a pause, diff view, restore', async () 
   await page.click('#hist-restore');
   await until(() => !document.querySelector('#history-dialog').open);
   await until(() => __sakTest.docText() === '# History\n\nFirst line.\n');
-  if ((await read('History.md')) !== '# History\n\nFirst line.\n') throw new Error('not saved');
+  let disk;
+  for (let i = 0; i < 20 && (disk = await read('History.md')) !== '# History\n\nFirst line.\n'; i++) await page.waitForTimeout(250);
+  if (disk !== '# History\n\nFirst line.\n') throw new Error('not saved: ' + JSON.stringify(disk) + ' editor: ' + JSON.stringify(await ev(() => [__sak.current?.path, __sakTest.docText()])));
   // renaming the note keeps its history
   await ev(() => __sakTest.renameCurrent('History renamed'));
   await until(() => __sak.current?.path === 'History renamed.md');
