@@ -440,6 +440,42 @@ await step('calculations: inline results, equations, variables, tables, math blo
   await ev(() => __sakTest.setMode('rich'));
 });
 
+await step('update rates from a saved Guide page: preview changes, keep own text, undo', async () => {
+  // a made-up page shaped like a DSS Guide rates page (figures are not real)
+  const pg = (single, couple) => `<!-- saved from url=(0040)https://example.test/guide/5/1/8/20 -->
+<html><head><title>5.1.8.20 Example benefit rates | Example Guide</title></head><body>
+<nav>Menu</nav><main><h1>5.1.8.20 Example benefit rates</h1><p>Rates as at 20 September 2026.</p>
+<h2>Maximum basic rates</h2><table><thead><tr><th>Family situation</th><th>Per fortnight</th></tr></thead>
+<tbody><tr><td>Single, no children</td><td>${single}</td></tr><tr><td rowspan="2">Partnered</td><td>${couple}</td></tr></tbody></table>
+<h2>Contacts</h2><table><tr><td>Phone</td><td>Ask the team</td></tr></table></main></body></html>`;
+  const plan = (html) => ev(async (html) => {
+    __sakTest.openRates();
+    const page = await __sakTest.readRatesFile(new File([html], 'Example benefit rates.html', { type: 'text/html' }));
+    await __sakTest.planRates([page]);
+    return document.querySelector('#rates-preview').innerText;
+  }, html);
+  const pv1 = await plan(pg('$100.00', '$90.00'));
+  if (!/New note/.test(pv1) || !/Rates\/5\.1\.8\.20 Example benefit rates\.md/.test(pv1) || !/2026-09-20/.test(pv1)) throw new Error('preview 1: ' + pv1);
+  await page.click('#rates-go');
+  const p = 'Rates/5.1.8.20 Example benefit rates.md';
+  await until((p) => __sak.index.notes.has(p), p);
+  let t = await read(p);
+  if (!/\| Single, no children \| \$100\.00 \|/.test(t) || !/\^maximum-basic-rates/.test(t) || /Ask the team/.test(t)) throw new Error('note 1: ' + t);
+  if ((await ev(() => __sakTest.resolveValue('5.1.8.20 Example benefit rates#Single, no children > Per fortnight')?.value)) !== '$100.00') throw new Error('ref');
+  // own text survives an update; the preview lists what changed
+  await ev(async (p) => { await __sak.vault.editNote(p, (x) => x + '\nMy own tip.\n'); await __sakTest.scan(); }, p);
+  const pv2 = await plan(pg('$105.50', '$90.00'));
+  if (!/Update/.test(pv2) || !/Single, no children › Per fortnight\s*\$100\.00\s*→\s*\$105\.50/.test(pv2) || !/1 figure unchanged/.test(pv2)) throw new Error('preview 2: ' + pv2);
+  await page.screenshot({ path: shots + '/e19-rates.png' });
+  await page.click('#rates-go');
+  await until((p) => /\$105\.50/.test(__sak.index.text.get(p) || ''), p);
+  t = await read(p);
+  if (!/My own tip\./.test(t)) throw new Error('own text lost');
+  if ((t.match(/sak:rates start/g) || []).length !== 1) throw new Error('block duplicated');
+  await page.locator('.toast:has-text("rates note") button:text-is("Undo")').last().click();
+  await until((p) => /\$100\.00/.test(__sak.index.text.get(p) || ''), p);
+});
+
 await step('no unexpected network requests or errors', async () => { if (errors.length) throw new Error(errors.join(' | ')); });
 console.log(errors.length ? '\nERRORS:\n' + errors.join('\n') : '\nno errors');
 await b.close();

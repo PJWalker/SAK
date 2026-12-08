@@ -187,6 +187,20 @@
   </form>
 </dialog>
 
+<dialog id="rates-dialog" class="modal wide">
+  <form method="dialog">
+    <h2>Update payment rates</h2>
+    <p class="muted">SAK doesn't go online for this. In Edge, open the rates page in the DSS Social Security Guide (for example <em>5.1.8.20 Common benefit rates</em>), press <kbd>Ctrl</kbd> <kbd>S</kbd>, and choose the saved file here. You can pick several pages at once. Or copy a rates table and paste it below. Rates usually change on 20 March and 20 September.</p>
+    <div class="row">
+      <button type="button" class="btn" id="rates-file">Choose saved pages…</button>
+      <div class="rates-paste grow" id="rates-paste" contenteditable="true" data-placeholder="…or paste a table here (Ctrl+V)"></div>
+    </div>
+    <label class="field" id="rates-name-row" hidden>Note name for the pasted table <input id="rates-name" spellcheck="false"></label>
+    <div class="rates-preview" id="rates-preview"></div>
+    <div class="actions"><span class="muted" id="rates-summary"></span><span class="spacer"></span><button class="btn" value="cancel">Close</button><button type="button" class="btn primary" id="rates-go" disabled>Update notes</button></div>
+  </form>
+</dialog>
+
 <dialog id="graph-dialog" class="modal graph">
   <div class="graph-head"><h2>Graph</h2><label class="check"><input type="checkbox" id="graph-local" checked> Only around current note</label><span class="spacer"></span><button class="btn" id="graph-close">Close</button></div>
   <canvas id="graph-canvas"></canvas>
@@ -247,6 +261,7 @@
       <li><code>{{Payment rates#Single}}</code> shows one value: the second column of the row labelled “Single”. <code>{{Payment rates#Single &gt; Fortnightly}}</code> picks a column by its header; <code>{{Payment rates#^rates &gt; Single &gt; Fortnightly}}</code> looks only in the table named <code>rates</code>. Front matter <code>values:</code> entries work too.</li>
       <li><code>![[Payment rates#^rates]]</code> shows the whole table; <code>![[Note#Heading]]</code> shows a section; <code>![[Note]]</code> a whole note.</li>
       <li>Type <kbd>{{</kbd> in a note to pick a value from a list. Values show in green; click one with Ctrl held to open its source.</li>
+      <li><b>Update rates</b> (Settings, or the command palette): save a DSS Social Security Guide rates page in Edge with <kbd>Ctrl</kbd> <kbd>S</kbd>, or copy its table, and SAK turns each table into a data table in a note in the <i>Rates</i> folder. It shows which figures changed before writing, keeps your own text in those notes, and can be undone. Nothing is downloaded.</li>
     </ul>
     <h3>Calculations</h3>
     <p class="muted">Write a sum as inline code (between backticks) and the note shows the answer. Units and dollars work, and math.js is built in, so nothing goes online. Click a result to edit it.</p>
@@ -321,6 +336,7 @@
         <label for="set-daily">Journal folder</label><input id="set-daily" data-vault="dailyFolder" value="Journal" spellcheck="false">
         <label for="set-attach">Attachments folder</label><input id="set-attach" data-vault="attachments" value="attachments" spellcheck="false">
         <label for="set-vocab">Vocabulary note</label><input id="set-vocab" data-vault="vocabulary" value="Vocabulary.md" spellcheck="false">
+        <label for="set-rates">Payment rates</label><span class="row"><input id="set-rates" data-vault="ratesFolder" value="Rates" spellcheck="false" title="Folder for rates notes"><button type="button" class="btn small" id="set-rates-go">Update rates…</button></span>
       </div>
     </section>
     <div class="actions"><button class="btn primary">Done</button></div>

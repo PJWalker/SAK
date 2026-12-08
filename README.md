@@ -28,6 +28,7 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Folder notes.** `Folder/Folder.md` becomes the folder's own note: clicking the folder opens it and it isn't listed separately. Add, remove or convert from the tree's context menu.
 - **Find and replace.** Ctrl+F / Ctrl+H in either mode. *Replace in all notes* (Ctrl+Shift+H) previews every match, lets you untick any, and can be undone.
 - **Calculations.** `#: 3ft * 4ft` shows `12 ft^2`; `#=: 2 * (3ft + 4ft)` shows the working; `$rate = $150/hr` defines a variable for later lines; `{{Rates#Single > Fortnightly}}` uses a data-table value; ```` ```math ```` blocks show a result per line. Powered by math.js, bundled.
+- **Update rates.** Settings › *Update rates…* reads DSS Social Security Guide rates pages saved in Edge (Ctrl+S, `.html` or `.mht`) or a pasted table, and writes each rates table as a data table in a note in `Rates/`. It previews which figures changed, keeps your own text in those notes, and can be undone. Nothing is downloaded.
 - **Clip.** Strips navigation, ads, styling, tracking parameters, layout tables and remote images down to plain Markdown.
 - **Slow or synced drives.** Writes, reads and renames that fail because a sync client is holding a file are retried for about six seconds before an error shows. A drive that's slow to show our own write never looks like a conflict.
 - **Settings** (Ctrl+,): theme, text size, line width, column width, hover previews, live web pages, plus per-folder options. With Edge's *Allow on every visit*, the last folder reopens on load.
@@ -78,6 +79,7 @@ node tests/e2e/editing.mjs  # links, menus, refactoring, folder notes, find/repl
 | `src/embeds.js` | `![[embeds]]`, `{{values}}`, data tables |
 | `src/htmlmd.js` | HTML → Markdown (turndown + Readability) and clip clean-up |
 | `src/calc.js` | Calculations (math.js) |
+| `src/rates.js` | Payment rates import |
 | `src/refactor.js` | Extract section / merge linked note |
 | `src/findreplace.js` | Find and replace matching |
 | `src/importers/` | OneNote (worker + WASM), MHT, HTML, DOCX, zip |

@@ -13,6 +13,7 @@ import { htmlToMarkdown, distillHtml, isRichHtml } from './htmlmd.js';
 import { embedded, embeddedText } from './assets.js';
 import { Importer } from './importers/index.js';
 import { parseMht } from './importers/mht.js';
+import { ratesFromHtml, tablesFromText, buildRatesNote, diffRates, pageTitle } from './rates.js';
 import { drawGraph } from './graph.js';
 import { merge3 } from './merge.js';
 import { extractSection, mergeLinked, headingsOf } from './refactor.js';
@@ -103,7 +104,7 @@ const state = {
   openDirs: new Set(JSON.parse(localStorage.getItem('sak.openDirs') || '[]')),
   searchMode: 'hybrid',
   selectedTag: null,
-  settings: { dailyFolder: 'Journal', attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true },
+  settings: { dailyFolder: 'Journal', attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true, ratesFolder: 'Rates' },
   usage: {}, // path -> {opens, last, since}, everyone's opens summed
   myUsage: {}, // this person's own counts (.sak/usage.<userId>.json)
   log: [], // search log, everyone's (.sak/search-log.<userId>.json)
@@ -465,6 +466,7 @@ function initUi() {
   initHoverCards();
   initFind();
   initSettings();
+  initRates();
   initLinkEditor();
   initGlobalReplace();
   if (IS_POPUP) { $('#app').classList.add('no-side', 'no-insp'); }
@@ -1435,6 +1437,7 @@ const COMMANDS = [
   ['search', 'Search notes', 'Ctrl+Shift+F', () => { sideTab('search'); $('#search-input').focus(); }],
   ['import', 'Import OneNote, web pages, Word…', '', () => openImport()],
   ['clip', 'Clip a web page (HTML → Markdown)', '', () => openClip()],
+  ['rates', 'Update payment rates from saved DSS Guide pages', '', () => openRates()],
   ['graph', 'Open graph view', '', () => openGraph()],
   ['autolink', 'Link all mentions in this note', '', () => runCommand('autolink')],
   ['alias', 'Add an alias to this note', '', () => runCommand('alias')],
@@ -3035,6 +3038,7 @@ function initSettings() {
     syncSettingsLabels();
   });
   d.addEventListener('input', (e) => { if (e.target.type === 'range') { setPref(e.target.dataset.pref, Number(e.target.value)); syncSettingsLabels(); } });
+  $('#set-rates-go').onclick = () => { d.close(); openRates(); };
   $('#set-reset-frames').onclick = () => { localStorage.removeItem('sak.noFrame'); toast('Forgot the sites that open in the browser'); };
 }
 function openSettings() {
@@ -3052,8 +3056,142 @@ function syncSettingsLabels() {
   $('#set-colw-v').textContent = prefs.columnWidth + ' px';
 }
 
+// ---------------------------------------------------------------- payment rates import
+// Saved DSS Guide pages (or a pasted table) → rates notes made of data tables.
+let ratesPlan = [];
+function initRates() {
+  const paste = $('#rates-paste');
+  paste.addEventListener('paste', async (e) => {
+    e.preventDefault();
+    const html = e.clipboardData.getData('text/html'), plain = e.clipboardData.getData('text/plain');
+    let page = html ? ratesFromHtml(html) : null;
+    if (!page?.tables.length) page = { title: '', url: '', asAt: null, tables: tablesFromText(plain) };
+    paste.textContent = page.tables.length ? `Pasted ${page.tables.length} rates table${page.tables.length === 1 ? '' : 's'}` : 'No table with amounts found in what was pasted';
+    if (!page.tables.length) return;
+    $('#rates-name-row').hidden = false;
+    const name = $('#rates-name');
+    if (!name.value) name.value = page.title || page.tables[0].heading || 'Payment rates';
+    page.pasted = true;
+    await planRates([page]);
+  });
+  paste.addEventListener('input', () => { if (!paste.textContent.trim()) paste.textContent = ''; });
+  $('#rates-name').addEventListener('change', () => { const p = ratesPlan.filter((x) => x.page.pasted).map((x) => x.page); if (p.length) planRates(p); });
+  $('#rates-file').onclick = async () => {
+    let handles;
+    try { handles = await showOpenFilePicker({ multiple: true, types: [{ description: 'Saved web pages', accept: { 'text/html': ['.html', '.htm'], 'multipart/related': ['.mht', '.mhtml'] } }] }); } catch { return; }
+    const pages = [];
+    for (const fh of handles) {
+      const f = await fh.getFile();
+      pages.push(await readRatesFile(f));
+    }
+    await planRates(pages);
+  };
+  $('#rates-go').onclick = applyRates;
+}
+async function readRatesFile(f) {
+  let html, url = '';
+  if (/\.mht(ml)?$/i.test(f.name)) { const r = parseMht(new Uint8Array(await f.arrayBuffer())); html = r.html || ''; url = r.url || ''; }
+  else html = await f.text();
+  const page = ratesFromHtml(html);
+  // Edge's "saved from url" comment in .html files
+  page.url ||= url || (html.match(/<!-- saved from url=\(\d+\)(\S+?) -->/)?.[1] ?? '');
+  page.title ||= pageTitle(f.name.replace(/\.(html?|mht(ml)?)$/i, ''));
+  page.file = f.name;
+  return page;
+}
+function openRates() {
+  if (!state.vault) return toast('Open a folder first');
+  ratesPlan = [];
+  $('#rates-paste').textContent = '';
+  $('#rates-name').value = '';
+  $('#rates-name-row').hidden = true;
+  $('#rates-preview').replaceChildren();
+  $('#rates-summary').textContent = '';
+  $('#rates-go').disabled = true;
+  $('#rates-dialog').showModal();
+}
+/** Where a page's rates go: an existing note from the same source URL or title, else a new note in the rates folder. */
+function ratesTarget(page) {
+  const folder = (state.settings.ratesFolder || 'Rates').replace(/^\/+|\/+$/g, '');
+  const title = page.pasted ? $('#rates-name').value.trim() || page.title || 'Payment rates' : page.title || 'Payment rates';
+  const norm = (u) => String(u || '').replace(/^https?:\/\/(www\.)?/, '').replace(/[#?].*$/, '').replace(/\/+$/, '').toLowerCase();
+  if (page.url) for (const [p, n] of state.index.notes) if (n.data?.source && norm(n.data.source) === norm(page.url)) return { path: p, title: n.title };
+  const path = joinPath(folder, safeName(title) + '.md');
+  return { path, title };
+}
+async function planRates(pages) {
+  const keep = ratesPlan.filter((x) => !pages.some((p) => (p.pasted && x.page.pasted) || (p.file && p.file === x.page.file)));
+  const fresh = [];
+  for (const page of pages) {
+    if (!page.tables.length) { fresh.push({ page, empty: true }); continue; }
+    const t = ratesTarget(page);
+    const before = await state.vault.readTextOrNull(t.path);
+    const after = buildRatesNote({ ...page, title: t.title, today: today() }, before);
+    fresh.push({ page, ...t, before, after, diff: before == null ? null : diffRates(before, after) });
+  }
+  ratesPlan = [...keep, ...fresh];
+  renderRatesPlan();
+}
+function renderRatesPlan() {
+  const box = $('#rates-preview');
+  box.replaceChildren();
+  let notes = 0, changed = 0;
+  for (const it of ratesPlan) {
+    const src = it.page.file || 'Pasted table';
+    if (it.empty) { box.append(h('div', { class: 'rp-page bad' }, h('b', {}, src), h('div', { class: 'muted' }, 'No rates tables found. Save the page itself (Ctrl+S in Edge), not a search result or print preview.'))); continue; }
+    notes++;
+    const d = it.diff;
+    const tables = it.page.tables.length;
+    const head = h('div', { class: 'rp-head' }, h('b', {}, it.title), h('span', { class: 'chip' }, it.before == null ? 'New note' : 'Update'), h('span', { class: 'muted' }, `${it.path} · ${tables} table${tables === 1 ? '' : 's'}${it.page.asAt ? ` · rates as at ${it.page.asAt}` : ''}`));
+    const body = h('div', { class: 'rp-body' });
+    if (d) {
+      changed += d.changes.length;
+      if (!d.changes.length && !d.added.length && !d.removed.length) body.append(h('div', { class: 'muted' }, 'No figures changed.'));
+      for (const c of d.changes.slice(0, 40)) body.append(h('div', { class: 'rp-change' }, h('span', {}, `${c.row} › ${c.col}`), h('span', { class: 'rp-from' }, c.from ?? '(new)'), '→', h('span', { class: 'rp-to' }, c.to)));
+      if (d.changes.length > 40) body.append(h('div', { class: 'muted' }, `…and ${d.changes.length - 40} more`));
+      if (d.added.length) body.append(h('div', { class: 'muted' }, `New tables: ${d.added.map((x) => '^' + x).join(', ')}`));
+      if (d.removed.length) body.append(h('div', { class: 'rp-warn' }, `Tables no longer on the page: ${d.removed.map((x) => '^' + x).join(', ')}. Values quoted from them will show as missing.`));
+      if (d.same) body.append(h('div', { class: 'muted' }, `${d.same} figure${d.same === 1 ? '' : 's'} unchanged.`));
+    } else {
+      body.append(h('div', { class: 'muted' }, it.page.tables.map((t) => t.heading || 'Table').join(' · ')));
+    }
+    box.append(h('div', { class: 'rp-page' }, head, body));
+  }
+  $('#rates-summary').textContent = notes ? `${notes} note${notes === 1 ? '' : 's'}${changed ? `, ${changed} figure${changed === 1 ? '' : 's'} changed` : ''}` : '';
+  $('#rates-go').disabled = !notes;
+}
+async function applyRates() {
+  const done = [];
+  for (const it of ratesPlan) {
+    if (it.empty) continue;
+    try {
+      if (it.before == null && !(await state.vault.exists(it.path))) {
+        await state.vault.write(it.path, it.after);
+        done.push({ path: it.path, before: null, after: it.after });
+      } else {
+        // rebuild from whatever is on disk now, so edits made meanwhile are kept
+        let before = null;
+        const out = await state.vault.editNote(it.path, (t) => { before = t; return buildRatesNote({ ...it.page, title: it.title, today: today() }, t); });
+        if (out != null) done.push({ path: it.path, before, after: out });
+      }
+    } catch (e) { toast(`${it.title}: ${e.message}`, { bad: true }); }
+  }
+  $('#rates-dialog').close();
+  await scan();
+  renderTree();
+  if (state.current && done.some((c) => c.path === state.current.path)) { const t = await state.vault.readTextOrNull(state.current.path); state.current.text = state.current.base = t; loadDoc(t); }
+  toast(`Updated ${done.length} rates note${done.length === 1 ? '' : 's'}`, { action: 'Undo', ms: 12000, onAction: async () => {
+    for (const c of done) {
+      if (c.before == null) { if ((await state.vault.readTextOrNull(c.path)) === c.after) await state.vault.trash(c.path); }
+      else await state.vault.editNote(c.path, (t) => (t === c.after ? c.before : t)).catch(() => {});
+    }
+    await scan(); renderTree();
+    toast('Rates update undone');
+  } });
+}
+
 // ---------------------------------------------------------------- start
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

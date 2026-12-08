@@ -565,3 +565,16 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .calc-block { font-family: var(--mono); font-size: .9em; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; margin: 1em 0; }
 .calc-row { display: flex; justify-content: space-between; gap: 16px; white-space: pre-wrap; }
 .calc-block .calc-line { margin-left: auto; }
+
+/* payment rates import */
+.rates-paste { min-height: 38px; border: 1px dashed var(--line-2); border-radius: 10px; padding: 8px 12px; outline: 0; font-size: 13px; color: var(--ink-2); }
+.rates-paste:empty::before { content: attr(data-placeholder); color: var(--ink-3); }
+.rates-paste:focus { border-color: var(--accent); }
+.rates-preview { max-height: 46vh; overflow: auto; display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+.rp-page { border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+.rp-page.bad { border-color: var(--bad, #c0392b); }
+.rp-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
+.rp-change { display: grid; grid-template-columns: 1fr auto auto auto; gap: 8px; padding: 2px 0; font-variant-numeric: tabular-nums; }
+.rp-from { color: var(--ink-3); text-decoration: line-through; }
+.rp-to { font-weight: 600; }
+.rp-warn { color: var(--bad, #c0392b); }
