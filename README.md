@@ -20,7 +20,17 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Shared folders.** Per-person data (usage, search log, dismissals, semantic cache) goes in `.sak/<name>.<userId>.json`, so people never overwrite each other's files; SAK reads and merges everyone's.
 - **HTML → Markdown distillation.** Pasting rich text or a web page converts it to clean Markdown, and pasted images are saved as attachments. **Clip** (or importing `.html`/`.mht`) runs Mozilla Readability first to keep only the main article.
 - **Import.** OneNote `.one` sections, `.onepkg` packages, notebook folders, and OneDrive `.zip` downloads, plus `.mht`/`.mhtml`, `.html` (with local images), Word `.docx`, Markdown and text. Zips are unpacked. Notebook/section structure becomes folders, and page dates go into front matter. To-do tags become task lists, ink becomes SVG images, embedded files and images become attachments, and links between OneNote pages become `[[wiki links]]`.
-- **Organise.** File tree with drag-and-drop, inline rename and context menus. Also tags with counts, a quick switcher (Ctrl+P), a command palette (Ctrl+K), a daily journal (Ctrl+Shift+D), a graph view, back/forward history, light and dark themes, and an outline and properties panel.
+- **Organise.** File tree with drag-and-drop, inline rename and context menus. Also tags with counts, a quick switcher (Ctrl+P), a command palette (Ctrl+/), a daily journal (Ctrl+Shift+D), a graph view, back/forward buttons (Ctrl+[ / Ctrl+]), light and dark themes, and an outline and properties panel.
+
+- **Links.** Clicking a link opens it in both modes: notes in the same pane, web links in a new browser tab. Middle-click opens a note in a small window with no sidebars. Ctrl+K (or right-click › *Edit link*) creates, edits or removes a link. Hovering a link shows a preview card. `[[Note#Heading]]` autocompletes headings.
+- **Column view.** Links open in a column to the right (Miller columns); click a column to edit it. Web links load as live pages in a column (Settings › *Show web pages inside columns*, on by default). Sites that refuse to be shown inside another page open in the browser instead: SAK keeps a list of common ones and remembers any you send to the browser with *Open in browser*.
+- **Context menu.** Right-click in the editor for links, formatting, paragraph styles, inserts, find, and refactoring: *Extract this section to a new note* (leaves a link behind) and *Merge linked note here* (links elsewhere are updated, with Undo).
+- **Folder notes.** `Folder/Folder.md` becomes the folder's own note: clicking the folder opens it and it isn't listed separately. Add, remove or convert from the tree's context menu.
+- **Find and replace.** Ctrl+F / Ctrl+H in either mode. *Replace in all notes* (Ctrl+Shift+H) previews every match, lets you untick any, and can be undone.
+- **Calculations.** `#: 3ft * 4ft` shows `12 ft^2`; `#=: 2 * (3ft + 4ft)` shows the working; `$rate = $150/hr` defines a variable for later lines; `{{Rates#Single > Fortnightly}}` uses a data-table value; ```` ```math ```` blocks show a result per line. Powered by math.js, bundled.
+- **Clip.** Strips navigation, ads, styling, tracking parameters, layout tables and remote images down to plain Markdown.
+- **Slow or synced drives.** Writes, reads and renames that fail because a sync client is holding a file are retried for about six seconds before an error shows. A drive that's slow to show our own write never looks like a conflict.
+- **Settings** (Ctrl+,): theme, text size, line width, column width, hover previews, live web pages, plus per-folder options. With Edge's *Allow on every visit*, the last folder reopens on load.
 
 Press **F1** in the app for all shortcuts.
 
@@ -48,6 +58,7 @@ npm test                # unit tests
 node tests/e2e/smoke.mjs   # end-to-end test in headless Chrome (CHROME=/path/to/chrome)
 node tests/e2e/features.mjs   # end-to-end test of search, embeds, review and duplicates
 node tests/e2e/shared.mjs  # two tabs editing one vault: merge, conflict copy, recovery
+node tests/e2e/editing.mjs  # links, menus, refactoring, folder notes, find/replace, columns, calculations
 ```
 
 `DEV=1 npm run build` makes an unminified build with inline source maps.
@@ -65,7 +76,10 @@ node tests/e2e/shared.mjs  # two tabs editing one vault: merge, conflict copy, r
 | `src/search.js`, `src/embed.js`, `src/sparse.js` | Hybrid search: keyword, shimmer sparse, blink-8M dense |
 | `src/vocab.js` | Vocabulary note parsing and query expansion |
 | `src/embeds.js` | `![[embeds]]`, `{{values}}`, data tables |
-| `src/htmlmd.js` | HTML → Markdown (turndown + Readability) |
+| `src/htmlmd.js` | HTML → Markdown (turndown + Readability) and clip clean-up |
+| `src/calc.js` | Calculations (math.js) |
+| `src/refactor.js` | Extract section / merge linked note |
+| `src/findreplace.js` | Find and replace matching |
 | `src/importers/` | OneNote (worker + WASM), MHT, HTML, DOCX, zip |
 | `third_party/onenote-converter/` | Joplin's OneNote parser/renderer (Rust, MPL-2.0), patched to use an in-memory file system in the browser |
 | `scripts/prepare-model.mjs` | Downloads (pinned, SHA-256 checked), verifies and packs the two models |
@@ -77,4 +91,4 @@ The app code is yours to license. Bundled third-party components:
 - OneNote converter: `@joplin/onenote-converter`, based on `onenote.rs` / `one2html` by Markus Siemens. MPL-2.0. The source, including the SAK patch in `parser-utils/node_functions.js` and `wasm_driver.rs`, is in `third_party/onenote-converter/`.
 - blink-8M and shimmer models, MinishLab. MIT.
 - stemmer, double-metaphone (Titus Wormer): MIT.
-- Tiptap, ProseMirror, CodeMirror, marked, turndown, turndown-plugin-gfm, fflate, MiniSearch, js-yaml: MIT. @mozilla/readability: Apache-2.0. mammoth: BSD-2-Clause.
+- Tiptap, ProseMirror, CodeMirror, marked, turndown, turndown-plugin-gfm, fflate, MiniSearch, js-yaml: MIT. @mozilla/readability, mathjs: Apache-2.0. mammoth: BSD-2-Clause.

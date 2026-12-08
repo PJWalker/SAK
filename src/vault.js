@@ -52,13 +52,56 @@ export function safeName(name, fallback = 'Untitled') {
   return s.slice(0, 120) || fallback;
 }
 
+// ---- retries for slow or busy file systems (network drives, sync clients) ----
+// Errors that usually clear up after a moment: a file locked by a sync client,
+// a rename that hasn't settled, a handle that went stale.
+const TRANSIENT = new Set(['NoModificationAllowedError', 'InvalidModificationError', 'InvalidStateError', 'NotReadableError', 'AbortError', 'UnknownError', 'QuotaExceededError']);
+export const RETRY_MS = 6000;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Run fn, retrying transient failures with backoff for up to `ms`.
+ * `notFound: true` also retries NotFoundError (for a path we just wrote or moved).
+ */
+export async function retrying(fn, { ms = RETRY_MS, notFound = false, onRetry } = {}) {
+  const t0 = Date.now();
+  for (let i = 0; ; i++) {
+    try { return await fn(); } catch (e) {
+      const transient = TRANSIENT.has(e?.name) || (notFound && e?.name === 'NotFoundError');
+      if (!transient || Date.now() - t0 > ms) throw e;
+      onRetry?.(e, i);
+      await wait(Math.min(1200, 120 * 2 ** i));
+    }
+  }
+}
+
 export class Vault {
   /** @param {FileSystemDirectoryHandle} root */
   constructor(root, kind) {
     this.root = root;
     this.kind = kind; // 'folder' | 'browser'
     this.name = kind === 'browser' ? 'Browser storage' : root.name;
+    // path -> [{text, t}]: versions this window wrote recently. A slow file system can
+    // keep serving one of these for a few seconds; that is not someone else's edit.
+    this.recent = new Map();
+    this.pending = new Map(); // path -> time it was created or moved here (reads may lag)
+    this.gone = new Map(); // path -> time it was moved or trashed away (listings may lag)
+    this.onSlow = null; // called when an operation needs retries (UI can show "Saving…")
   }
+
+  /** Remember that we wrote `text` to `path`. */
+  noteWritten(path, text) {
+    const now = Date.now();
+    const list = (this.recent.get(path) || []).filter((x) => now - x.t < 120000 && x.text !== text);
+    list.push({ text, t: now });
+    this.recent.set(path, list.slice(-6));
+  }
+  /** Is `text` a version of `path` this window wrote in the last two minutes? */
+  isOwnRecent(path, text) { return (this.recent.get(path) || []).some((x) => x.text === text && Date.now() - x.t < 120000); }
+  /** Is `text` an older version we wrote, not the newest one? (a stale read) */
+  isStale(path, text) { const l = this.recent.get(path) || []; return l.length > 1 && l.slice(0, -1).some((x) => x.text === text) && l[l.length - 1].text !== text; }
+  _expect(path) { this.pending.set(path, Date.now()); for (const g of [...this.gone.keys()]) if (path === g || path.startsWith(g + '/') || g.startsWith(path + '/')) this.gone.delete(g); }
+  _expected(path) { const t = this.pending.get(path); return t && Date.now() - t < RETRY_MS * 2; }
+  _retry(fn, path) { return retrying(fn, { notFound: path != null && this._expected(path), onRetry: () => this.onSlow?.() }); }
 
   static supported() { return 'showDirectoryPicker' in window; }
 
@@ -126,14 +169,18 @@ export class Vault {
       try { await this.dir(path); return true; } catch { return false; }
     }
   }
-  async readFile(path) { return (await this.fileHandle(path)).getFile(); }
+  async readFile(path) { return this._retry(async () => (await this.fileHandle(path)).getFile(), path); }
   async readText(path) { return (await this.readFile(path)).text(); }
   async write(path, data) {
-    const h = await this.fileHandle(path, true);
-    const w = await h.createWritable();
-    await w.write(data);
-    await w.close();
-    return (await h.getFile()).lastModified;
+    const lm = await this._retry(async () => {
+      const h = await this.fileHandle(path, true);
+      const w = await h.createWritable();
+      try { await w.write(data); await w.close(); } catch (e) { await w.abort?.().catch(() => {}); throw e; }
+      return (await h.getFile()).lastModified;
+    });
+    if (typeof data === 'string') this.noteWritten(path, data);
+    this._expect(path);
+    return lm;
   }
   async mkdir(path) { await this.dir(path, true); }
 
@@ -148,8 +195,10 @@ export class Vault {
   }
 
   async remove(path, recursive = true) {
-    const parent = await this.dir(dirOf(path));
-    await parent.removeEntry(baseName(path), { recursive });
+    await this._retry(async () => {
+      const parent = await this.dir(dirOf(path));
+      await parent.removeEntry(baseName(path), { recursive });
+    });
   }
 
   /** Move to .trash/ (recoverable) rather than deleting. */
@@ -171,19 +220,46 @@ export class Vault {
     for await (const [name] of src.entries()) await this.copyTree(joinPath(from, name), joinPath(to, name));
   }
 
+  /**
+   * Move/rename a file or folder. Native rename where possible, retried while the
+   * file system is busy. Copy+delete is only used when rename isn't supported, and
+   * a half-finished copy is rolled back, so a slow rename never leaves two copies.
+   */
   async move(from, to) {
     if (from === to) return;
-    // Use native move where available for files (Chromium 110+), else copy+delete.
-    try {
-      const h = await this.fileHandle(from);
-      if (typeof h.move === 'function') {
-        const dest = await this.dir(dirOf(to), true);
-        await h.move(dest, baseName(to));
+    let fh = null, dh = null;
+    try { fh = await this._retry(() => this.fileHandle(from), from); } catch (e) { if (e.name !== 'TypeMismatchError' && e.name !== 'NotFoundError') throw e; }
+    if (!fh) dh = await this._retry(() => this.dir(from), from);
+    const h = fh || dh;
+    if (typeof h.move === 'function') {
+      try {
+        await this._retry(async () => {
+          const dest = await this.dir(dirOf(to), true);
+          if (dirOf(from) === dirOf(to)) await h.move(baseName(to)); else await h.move(dest, baseName(to));
+        });
+        this._moved(from, to);
         return;
+      } catch (e) {
+        // a slow rename may have gone through after all
+        if (await this.exists(to) && !(await this.exists(from))) { this._moved(from, to); return; }
+        if (fh) throw e;
+        // some versions can't move folders: copy instead (below)
       }
-    } catch { /* fall through */ }
+    }
     await this.copyTree(from, to);
-    await this.remove(from, true);
+    try { await this._retry(() => this.remove(from, true)); } catch (e) {
+      await this.remove(to, true).catch(() => {}); // roll back so nothing is duplicated
+      throw e;
+    }
+    this._moved(from, to);
+  }
+  /** Was `path` moved or deleted by us a moment ago? (a slow listing may still show it) */
+  recentlyGone(path) { for (const [p, t] of this.gone) if ((path === p || path.startsWith(p + '/')) && Date.now() - t < RETRY_MS * 2) return true; return false; }
+  _moved(from, to) {
+    this._expect(to);
+    this.gone.set(from, Date.now());
+    this.pending.delete(from);
+    for (const [p, v] of [...this.recent]) if (p === from || p.startsWith(from + '/')) { this.recent.delete(p); this.recent.set(to + p.slice(from.length), v); }
   }
 
   // ---- safe writes for shared folders ----
@@ -195,7 +271,7 @@ export class Vault {
     return id;
   }
 
-  async readTextOrNull(path) { try { return await this.readText(path); } catch { return null; } }
+  async readTextOrNull(path) { try { return await this.readText(path); } catch (e) { if (e?.name && e.name !== 'NotFoundError' && e.name !== 'TypeMismatchError') throw e; return null; } }
 
   /**
    * Conflict-checked note write. Writes only if the file on disk still equals
@@ -203,9 +279,19 @@ export class Vault {
    * {conflict: true, theirs} (theirs is null if the file was deleted/moved).
    */
   async writeNote(path, text, base) {
-    const disk = await this.readTextOrNull(path);
-    if (base != null && disk !== base) return { conflict: true, theirs: disk };
-    if (base == null && disk != null) return { conflict: true, theirs: disk };
+    let disk = await this.readTextOrNull(path);
+    // A slow file system may still show a version we wrote earlier, or not show the
+    // file yet. Give it a few seconds before calling it someone else's change.
+    const t0 = Date.now();
+    while (Date.now() - t0 < RETRY_MS && (base != null && disk !== base) && (disk == null ? this._expected(path) : this.isOwnRecent(path, disk))) {
+      this.onSlow?.();
+      await wait(250);
+      disk = await this.readTextOrNull(path);
+    }
+    // Still an older version of our own: nobody else changed it, so it is safe to write.
+    const ours = disk != null && this.isOwnRecent(path, disk);
+    if (base != null && disk !== base && !ours) return { conflict: true, theirs: disk };
+    if (base == null && disk != null && !ours) return { conflict: true, theirs: disk };
     return { lastModified: await this.write(path, text) };
   }
 
@@ -265,10 +351,11 @@ export class Vault {
     } catch { return null; }
   }
   async writeMeta(name, data) {
-    const d = await this.root.getDirectoryHandle(META_DIR, { create: true });
-    const h = await d.getFileHandle(name, { create: true });
-    const w = await h.createWritable();
-    await w.write(data);
-    await w.close();
+    await this._retry(async () => {
+      const d = await this.root.getDirectoryHandle(META_DIR, { create: true });
+      const h = await d.getFileHandle(name, { create: true });
+      const w = await h.createWritable();
+      try { await w.write(data); await w.close(); } catch (e) { await w.abort?.().catch(() => {}); throw e; }
+    });
   }
 }

@@ -1,0 +1,447 @@
+// End-to-end tests for the editing batch: links (click, Ctrl+K, hover, headings, popups),
+// context menu + refactoring, history, folder notes, slow file systems, find/replace,
+// clipping, columns, settings and calculations. All note content is made up.
+import { chromium } from 'playwright-core';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const root = path.resolve('dist');
+const srv = http.createServer((req, res) => { const f = path.join(root, decodeURIComponent(req.url.split('?')[0])); fs.existsSync(f) ? (res.writeHead(200, { 'content-type': 'text/html' }), fs.createReadStream(f).pipe(res)) : (res.writeHead(404), res.end()); }).listen(0);
+const port = srv.address().port;
+// a stand-in "web site" on another origin, for column view
+const web = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<h1>External page</h1>'); }).listen(0);
+const webUrl = `http://127.0.0.1:${web.address().port}/page`;
+const shots = process.env.SHOTS || '/tmp';
+
+const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+const page = await ctx.newPage();
+const errors = [];
+const watch = (pg) => {
+  pg.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  pg.on('pageerror', (e) => errors.push('pageerror: ' + e.stack));
+};
+watch(page);
+page.on('request', (r) => { if (!/^(data|blob):/.test(r.url()) && !r.url().startsWith(`http://localhost:${port}/`) && r.url() !== webUrl) errors.push('NETWORK: ' + r.url()); });
+const step = async (name, fn) => { try { await fn(); console.log('ok  ', name); } catch (e) { console.log('FAIL', name, e.message.split('\n').filter((l) => !/Call log|waiting for/.test(l)).slice(0, 8).join('\n     ')); errors.push(name); } };
+const ev = (fn, ...a) => page.evaluate(fn, ...a);
+const write = (p, t) => ev(async ([p, t]) => { await __sak.vault.write(p, t); await __sakTest.scan(); }, [p, t]);
+const read = (p) => ev((p) => __sak.vault.readTextOrNull(p), p);
+const open = (p) => ev((p) => __sakTest.openNote(p), p);
+const cur = () => ev(() => __sak.current?.path);
+const until = (fn, arg, ms = 8000) => page.waitForFunction(fn, arg, { timeout: ms }).catch((e) => { throw new Error(`timed out: ${String(fn).slice(0, 160)}`); });
+const menuClick = async (...labels) => {
+  for (const l of labels) {
+    const btn = page.locator(`.menu:not([hidden]) button:has(> .ml:text-is(${JSON.stringify(l)}))`).last();
+    try { await btn.hover({ timeout: 4000 }); await btn.click({ timeout: 4000 }); } catch (e) {
+      const dump = await ev(() => [...document.querySelectorAll('.menu')].map((m) => `${m.id || m.className} hidden=${m.hidden} :: ${[...m.querySelectorAll('button')].map((b) => b.textContent).join(' | ')}`).join('\n'));
+      throw new Error(`menu item “${l}”: ${e.message.split('\n').slice(0, 6).join(' ')}\n${dump}`);
+    }
+  }
+};
+
+const NOTES = {
+  'Payments/Payments.md': '# Payments\n\nOverview of the payment notes.\n',
+  'Payments/JobSeeker.md': '## Question\nWho can get it?\n\n## Answer\nPeople looking for work. See [[Rates#Single]] and [[Contact centre]].\n\n## Rates\n\nThe single rate.\n\n### Couples\n\nCouples get less each.\n\n## History\n\nIt replaced an older payment.\n',
+  'Rates.md': '# Rates\n\nMade-up numbers.\n\n## Single\n\n| Situation | Fortnightly | Hours |\n| --- | --- | --- |\n| Single | $100.00 | 38 hours |\n| Couple | $90.00 | 38 hours |\n\n^rates\n',
+  'Contact centre.md': '---\ntags: [contact]\n---\nCall the made-up line on 1800 000 000.\n',
+  'Web links.md': `A [web link](${webUrl}) and [Example site](https://example.com/info?utm_source=x).\n`,
+  'Calc.md': 'Area `#: 3ft * 4ft` here.\n\nWorking `#=: 2 * (3ft + 4ft)`.\n\nRate `$rate = $150/hr` then `#: $rate * 40hr`.\n\nTable `#: {{Rates#Single}} * 2` and `#=: {{Rates#Couple > Fortnightly}} * 26`.\n\n```math\nweeks = 52\n$rate * 38 hr * weeks\n```\n',
+};
+
+await page.goto(`http://localhost:${port}/sak.html`);
+await step('open vault', async () => {
+  await page.click('#btn-browser');
+  await until(() => __sak.index.notes.size >= 3);
+  for (const [p, t] of Object.entries(NOTES)) await ev(([p, t]) => __sak.vault.write(p, t), [p, t]);
+  await ev(() => __sakTest.scan());
+  await ev(() => __sakTest.setMode('rich'));
+});
+
+// ---------------------------------------------------------------- 2, 7: shortcuts, history
+await step('Ctrl+/ opens the command palette, Ctrl+K edits links', async () => {
+  await open('Payments/JobSeeker.md');
+  await page.click('.ProseMirror');
+  await page.keyboard.press('Control+/');
+  await until(() => document.querySelector('#palette').open && document.querySelector('#palette-input').value === '>');
+  await page.keyboard.press('Escape');
+  await page.click('.ProseMirror p');
+  await page.keyboard.press('Control+k');
+  await until(() => !document.querySelector('#link-editor').hidden);
+  await page.keyboard.press('Escape');
+  await until(() => document.querySelector('#link-editor').hidden);
+});
+
+// ---------------------------------------------------------------- 4, 11: clicking links, heading links
+await step('click opens wiki links (WYSIWYG) and scrolls to headings', async () => {
+  await open('Payments/JobSeeker.md');
+  await page.click('.rich .wikilink >> text=Rates › Single');
+  await until(() => __sak.current?.path === 'Rates.md');
+  await page.waitForTimeout(200);
+  const sel = await ev(() => __sakTest.rich().editor.state.selection.$from.parent.textContent);
+  if (sel !== 'Single') throw new Error('cursor not at heading: ' + sel);
+});
+await step('back/forward buttons and Ctrl+[ / Ctrl+]', async () => {
+  if (await ev(() => document.querySelector('#btn-back').disabled)) throw new Error('back disabled');
+  await page.click('#btn-back');
+  await until(() => __sak.current?.path === 'Payments/JobSeeker.md');
+  await page.keyboard.press('Control+]');
+  await until(() => __sak.current?.path === 'Rates.md');
+  await page.keyboard.press('Control+[');
+  await until(() => __sak.current?.path === 'Payments/JobSeeker.md');
+});
+await step('click opens links in Code mode; web links go to the browser', async () => {
+  await ev(() => __sakTest.setMode('code'));
+  await open('Payments/JobSeeker.md');
+  await page.click('.cm-content >> text=Contact centre');
+  await until(() => __sak.current?.path === 'Contact centre.md');
+  await open('Web links.md');
+  await ev(() => { window.__opened = []; window.__realOpen ||= window.open; window.open = (u) => { window.__opened.push(u); return {}; }; });
+  await page.click('.cm-content >> text=Example site');
+  await until(() => __opened.length === 1);
+  if (!/^https:\/\/example\.com\/info/.test(await ev(() => __opened[0]))) throw new Error(await ev(() => __opened[0]));
+  await ev(() => __sakTest.setMode('rich'));
+  await page.click('.rich a >> text=Example site');
+  await until(() => __opened.length === 2);
+  await ev(() => { window.open = window.__realOpen; });
+});
+await step('[[Note# autocompletes headings', async () => {
+  await write('Scratch.md', 'Start\n');
+  await open('Scratch.md');
+  await ev(() => __sakTest.rich().editor.commands.focus('end'));
+  await page.keyboard.type('See [[JobSeeker#Ra');
+  await until(() => [...document.querySelectorAll('.suggest .suggest-item')].some((x) => x.textContent.startsWith('Rates')));
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(900);
+  const md = await ev(() => __sakTest.docText());
+  if (!md.includes('[[JobSeeker#Rates]]')) throw new Error(md);
+});
+await step('Ctrl+K link editor: create, edit and remove links', async () => {
+  await write('Links.md', 'Call the centre today.\n');
+  await open('Links.md');
+  // select "centre"
+  await ev(() => { const r = __sakTest.rich(); let from = null; r.editor.state.doc.descendants((n, p) => { if (n.isText && from == null) { const i = n.text.indexOf('centre'); if (i >= 0) from = p + i; } }); r.editor.commands.setTextSelection({ from, to: from + 6 }); r.focus(); });
+  await page.keyboard.press('Control+k');
+  await page.fill('#le-target', 'Contact');
+  await until(() => document.querySelectorAll('#le-sugg .suggest-item').length > 0);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(900);
+  let md = await ev(() => __sakTest.docText());
+  if (!md.includes('[[Contact centre|centre]]')) throw new Error('create: ' + md);
+  // edit it into a web link
+  await ev(() => { const r = __sakTest.rich(); let pos = null; r.editor.state.doc.descendants((n, p) => { if (n.type.name === 'wikiLink') pos = p; }); r.editor.commands.setNodeSelection(pos); r.focus(); });
+  await page.keyboard.press('Control+k');
+  await page.fill('#le-target', 'https://example.org/help');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(900);
+  md = await ev(() => __sakTest.docText());
+  if (!md.includes('[centre](https://example.org/help)')) throw new Error('edit: ' + md);
+  // remove it from the right-click menu
+  await page.click('.rich a >> text=centre', { button: 'right' });
+  await menuClick('Remove link');
+  await page.waitForTimeout(900);
+  md = await ev(() => __sakTest.docText());
+  if (md.trim() !== 'Call the centre today.') throw new Error('remove: ' + md);
+});
+
+// ---------------------------------------------------------------- 10: hover previews
+await step('hovering a link shows a preview card', async () => {
+  await open('Payments/JobSeeker.md');
+  await page.hover('.rich .wikilink >> text=Contact centre');
+  await until(() => !document.querySelector('#hover-card').hidden);
+  const t = await ev(() => document.querySelector('#hover-card').textContent);
+  if (!/Contact centre/.test(t) || !/1800 000 000/.test(t) || !/#contact/.test(t)) throw new Error(t);
+  await page.hover('.rich .wikilink >> text=Rates › Single');
+  await until(() => /Rates › Single/.test(document.querySelector('#hover-card').textContent));
+  await page.screenshot({ path: shots + '/e10-hover.png' });
+  await page.mouse.move(5, 5);
+  await page.mouse.down(); await page.mouse.up();
+});
+
+// ---------------------------------------------------------------- 3, 6: context menu, formatting, refactoring
+await step('context menu formats the selection', async () => {
+  await write('Format.md', 'make this bold\n');
+  await open('Format.md');
+  await ev(() => { const r = __sakTest.rich(); r.editor.commands.setTextSelection({ from: 6, to: 10 }); r.focus(); });
+  await page.click('.ProseMirror p', { button: 'right', position: { x: 50, y: 8 } });
+  await until(() => !document.querySelector('#ctx-menu').hidden);
+  await page.screenshot({ path: shots + '/e03-context-menu.png' });
+  await menuClick('Format', 'Bold');
+  await page.waitForTimeout(900);
+  const md = await ev(() => __sakTest.docText());
+  if (!md.includes('**this**')) throw new Error(md);
+});
+await step('extract a section to its own note (and update links)', async () => {
+  await write('Links to rates.md', 'See [[JobSeeker#Rates]] and [[JobSeeker#Couples]].\n');
+  await open('Payments/JobSeeker.md');
+  await page.click('.ProseMirror p >> text=The single rate.', { button: 'right' });
+  await menuClick('Refactor', 'Extract “Rates” to a new note');
+  await until(() => __sak.index.notes.has('Payments/Rates.md'));
+  const n = await read('Payments/Rates.md');
+  if (!/The single rate\.\n\n## Couples\n\nCouples get less each\./.test(n)) throw new Error('new note: ' + n);
+  const j = await ev(() => __sakTest.docText());
+  if (!/## Rates\n\n\[\[Rates 2\]\]|## Rates\n\n\[\[Rates\]\]/.test(j) && !j.includes('[[Rates')) throw new Error('source: ' + j);
+  if (j.includes('Couples get less')) throw new Error('section still in source');
+  await page.waitForTimeout(300);
+  const l = await read('Links to rates.md');
+  if (!/\[\[Rates( 2)?\]\]/.test(l) || !/\[\[Rates( 2)?#Couples\]\]/.test(l)) throw new Error('links: ' + l);
+});
+await step('merge a linked note into this one', async () => {
+  await write('Hub.md', '# Hub\n\nIntro.\n\n- [[Contact centre]]\n\nEnd.\n');
+  await write('Elsewhere.md', 'Ring [[Contact centre]].\n');
+  await open('Hub.md');
+  await page.click('.rich .wikilink >> text=Contact centre', { button: 'right' });
+  await menuClick('Refactor', 'Merge “Contact centre” into this note');
+  await until(() => !__sak.index.notes.has('Contact centre.md'));
+  const t = await ev(() => __sakTest.docText());
+  if (!/## Contact centre\n\nCall the made-up line/.test(t)) throw new Error('merged: ' + t);
+  if (!/aliases:\n\s+- Contact centre/.test(t) || !/tags:\n\s+- contact/.test(t)) throw new Error('front matter: ' + t);
+  const e = await read('Elsewhere.md');
+  if (!e.includes('[[Hub#Contact centre|Contact centre]]')) throw new Error('relink: ' + e);
+  await page.waitForTimeout(500);
+  // the merged-away note is in .trash (recoverable)
+  const trashed = await ev(async () => { const d = await __sak.vault.root.getDirectoryHandle('.trash'); let n = 0; for await (const x of d.keys()) n++; return n; });
+  if (!trashed) throw new Error('not in trash');
+});
+
+// ---------------------------------------------------------------- 5: popup windows
+await step('middle-click opens a note in a popup window without sidebars', async () => {
+  await open('Payments/JobSeeker.md');
+  const [pop] = await Promise.all([ctx.waitForEvent('page'), page.click('.rich .wikilink >> nth=0', { button: 'middle' })]);
+  watch(pop);
+  await pop.waitForFunction(() => window.__sak?.current?.path, null, { timeout: 15000 });
+  const r = await pop.evaluate(() => ({ path: __sak.current.path, popup: document.documentElement.classList.contains('popup'), side: getComputedStyle(document.querySelector('.sidebar')).display, insp: getComputedStyle(document.querySelector('.inspector')).display }));
+  if (r.path !== 'Rates.md' || !r.popup || r.side !== 'none' || r.insp !== 'none') throw new Error(JSON.stringify(r));
+  await pop.setViewportSize({ width: 760, height: 700 });
+  await pop.screenshot({ path: shots + '/e05-popup.png' });
+  await pop.close();
+});
+
+// ---------------------------------------------------------------- 8: folder notes
+await step('folder notes: hidden in the list, opened by the folder', async () => {
+  await ev(() => { __sak.openDirs.add('Payments'); });
+  await ev(() => __sakTest.scan());
+  await ev(() => document.querySelector('#tree') && null);
+  await open('Rates.md');
+  const listed = await ev(() => !!document.querySelector('#tree .tree-item[data-path="Payments/Payments.md"]'));
+  if (listed) throw new Error('folder note listed separately');
+  await page.click('#tree .tree-item.dir[data-path="Payments"] .name');
+  await until(() => __sak.current?.path === 'Payments/Payments.md');
+  if (!(await ev(() => document.querySelector('#tree .tree-item.dir[data-path="Payments"]').classList.contains('active')))) throw new Error('folder not highlighted');
+  // remove, then add again from the context menu
+  await page.click('#tree .tree-item.dir[data-path="Payments"] .name', { button: 'right' });
+  await menuClick('Remove folder note');
+  await until(() => !__sak.index.notes.has('Payments/Payments.md') && !document.querySelector('#tree .tree-item.dir[data-path="Payments"]').dataset.note);
+  await page.click('#tree .tree-item.dir[data-path="Payments"] .name', { button: 'right' });
+  await menuClick('Add folder note');
+  await until(() => __sak.current?.path === 'Payments/Payments.md');
+  // renaming the folder renames its note
+  await ev(() => __sakTest.renameFolder('Payments', 'Benefits'));
+  await until(() => __sak.index.notes.has('Benefits/Benefits.md'));
+  await page.screenshot({ path: shots + '/e08-folder-note.png' });
+});
+
+// ---------------------------------------------------------------- 9: slow file system
+await step('a busy file system: saves and renames are retried, nothing duplicated', async () => {
+  await write('Slow.md', 'one\n');
+  await open('Slow.md');
+  await ev(() => {
+    // the next 3 writes and 2 renames fail as if a sync client had the file locked
+    const W = FileSystemFileHandle.prototype.createWritable;
+    let fails = 3;
+    FileSystemFileHandle.prototype.createWritable = function (...a) { if (fails-- > 0) return Promise.reject(new DOMException('locked', 'NoModificationAllowedError')); return W.apply(this, a); };
+    const M = FileSystemHandle.prototype.move;
+    let mf = 2;
+    FileSystemHandle.prototype.move = function (...a) { if (mf-- > 0) return Promise.reject(new DOMException('busy', 'InvalidStateError')); return M.apply(this, a); };
+    window.__restoreFs = () => { FileSystemFileHandle.prototype.createWritable = W; FileSystemHandle.prototype.move = M; };
+  });
+  await ev(() => __sakTest.replaceDoc('one two\n'));
+  await ev(() => __sakTest.saveNow());
+  if ((await read('Slow.md')) !== 'one two\n') throw new Error('not saved: ' + (await read('Slow.md')));
+  await ev(() => __sakTest.renameCurrent('Slow renamed'));
+  await until(() => __sak.current?.path === 'Slow renamed.md');
+  const files = await ev(() => [...__sak.files.keys()].filter((p) => /^Slow/.test(p)));
+  if (files.join() !== 'Slow renamed.md') throw new Error('files: ' + files);
+  const toasts = await ev(() => [...document.querySelectorAll('.toast.bad')].map((t) => t.textContent));
+  if (toasts.length) throw new Error('error shown: ' + toasts);
+  await ev(() => __restoreFs());
+});
+await step('a file system that is slow to show our writes causes no false conflicts', async () => {
+  await write('Lag.md', 'v1\n');
+  await open('Lag.md');
+  await ev(() => {
+    // reads keep returning the previous contents for a second after each write
+    const G = FileSystemFileHandle.prototype.getFile, W = FileSystemFileHandle.prototype.createWritable;
+    const old = new Map();
+    FileSystemFileHandle.prototype.createWritable = async function (...a) { if (this.name === 'Lag.md') { const f = await G.call(this); old.set(this.name, { file: new File([await f.text()], f.name, { lastModified: f.lastModified }), until: Date.now() + 1000 }); } return W.apply(this, a); };
+    FileSystemFileHandle.prototype.getFile = async function () { const o = old.get(this.name); if (o && Date.now() < o.until) return o.file; return G.call(this); };
+    window.__restoreFs = () => { FileSystemFileHandle.prototype.getFile = G; FileSystemFileHandle.prototype.createWritable = W; };
+  });
+  for (const t of ['v2\n', 'v3\n', 'v4\n']) { await ev((t) => __sakTest.replaceDoc(t), t); await ev(() => __sakTest.saveNow()); }
+  await page.waitForTimeout(1200);
+  await ev(() => __sakTest.scan());
+  await ev(() => __restoreFs());
+  const files = await ev(() => [...__sak.files.keys()].filter((p) => /^Lag/.test(p)));
+  if (files.join() !== 'Lag.md') throw new Error('files: ' + files);
+  if ((await read('Lag.md')) !== 'v4\n') throw new Error('content: ' + (await read('Lag.md')));
+  if ((await ev(() => __sakTest.docText())) !== 'v4\n') throw new Error('editor reverted');
+});
+
+// ---------------------------------------------------------------- 15: find & replace
+await step('find and replace in WYSIWYG', async () => {
+  await write('Find.md', 'apple pie, Apple tart and pineapple.\n\n- apple\n');
+  await open('Find.md');
+  await page.keyboard.press('Control+f');
+  await page.keyboard.type('apple');
+  await until(() => document.querySelector('#find-count').textContent === '1 of 4');
+  await page.click('[data-opt="wholeWord"]');
+  await until(() => / of 3$/.test(document.querySelector('#find-count').textContent));
+  await page.click('[data-opt="caseSensitive"]');
+  await until(() => / of 2$/.test(document.querySelector('#find-count').textContent));
+  await page.screenshot({ path: shots + '/e15-find.png' });
+  await page.keyboard.press('Control+h');
+  await page.fill('#find-r', 'pear');
+  await page.click('#find-all');
+  await page.waitForTimeout(900);
+  const md = await ev(() => __sakTest.docText());
+  if (md !== 'pear pie, Apple tart and pineapple.\n\n- pear\n') throw new Error(JSON.stringify(md));
+  await page.keyboard.press('Escape');
+});
+await step('find and replace across all notes, with undo', async () => {
+  await write('G1.md', 'The made-up line is 1800 000 000.\n');
+  await write('G2.md', '---\nnote: 1800 000 000\n---\nPhone 1800 000 000 or 1800 000 000.\n');
+  await ev(() => __sakTest.openGlobalReplace('1800 000 000', '1800 111 111'));
+  await until(() => /Replace \d+ in \d+ notes/.test(document.querySelector('#gr-go').textContent));
+  await page.screenshot({ path: shots + '/e15-global-replace.png' });
+  // untick the second match in G2
+  await ev(() => { const g = [...document.querySelectorAll('.gr-group')].find((x) => x.textContent.includes('G2')); g.querySelectorAll('.gr-hit input')[1].click(); });
+  await page.click('#gr-go');
+  await page.waitForTimeout(500);
+  if ((await read('G1.md')) !== 'The made-up line is 1800 111 111.\n') throw new Error(await read('G1.md'));
+  if ((await read('G2.md')) !== '---\nnote: 1800 000 000\n---\nPhone 1800 111 111 or 1800 000 000.\n') throw new Error(await read('G2.md'));
+  await page.locator('.toast:has-text("Replaced") button:text-is("Undo")').last().click();
+  await page.waitForTimeout(500);
+  if ((await read('G1.md')) !== 'The made-up line is 1800 000 000.\n') throw new Error('undo: ' + (await read('G1.md')));
+});
+
+// ---------------------------------------------------------------- 13: clipping
+await step('clip strips page clutter down to clean Markdown', async () => {
+  await ev(() => document.querySelector('#btn-clip').click());
+  const html = `<html><head><title>Made-up guide</title><style>p{color:red}</style></head><body>
+    <nav><a href="/">Home</a> <a href="/a">About</a></nav>
+    <div class="cookie-banner">We use cookies <button>OK</button></div>
+    <article><h1>Made-up guide</h1>
+      <p><span style="font-family:Arial;color:#333"><font size="3">How to <b>update</b> an <u>address</u>.</font></span></p>
+      <h2><strong>Steps</strong></h2>
+      <ul><li><span>Open the <a href="https://example.com/x?utm_source=mail&amp;id=4">online account</a></span></li><li>Choose&nbsp;&nbsp;details</li></ul>
+      <p><img src="https://example.com/tracker.gif"></p>
+      <div class="share-buttons"><a href="#">Share</a></div>
+      <table><tr><td><table><tr><td>Layout cell</td></tr></table></td></tr></table>
+      <p>&nbsp;</p>
+    </article>
+    <aside>Related links</aside><footer>Footer stuff</footer></body></html>`;
+  await ev((html) => {
+    const dt = new DataTransfer(); dt.setData('text/html', html); dt.setData('text/plain', 'x');
+    document.querySelector('#clip-in').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, html);
+  await page.waitForTimeout(400);
+  const md = await ev(() => document.querySelector('#clip-out').value);
+  const bad = ['Home', 'cookies', 'Share', 'Related', 'Footer', 'utm_source', 'tracker', '<', 'font', 'color'].filter((x) => md.includes(x));
+  if (bad.length) throw new Error('kept: ' + bad + '\n' + md);
+  for (const want of ['How to **update** an address.', '## Steps', '- Open the [online account](https://example.com/x?id=4)', 'Layout cell']) if (!md.includes(want)) throw new Error('missing ' + want + ':\n' + md);
+  if (/^# Made-up guide/m.test(md)) throw new Error('title kept as heading');
+  await page.screenshot({ path: shots + '/e13-clip.png' });
+});
+await ev(() => document.querySelector('#clip-dialog').close());
+
+// ---------------------------------------------------------------- 14: columns
+await step('column view: links open to the right, click a column to edit it', async () => {
+  await ev(() => __sakTest.setPref('liveExternal', true));
+  await open('Payments/JobSeeker.md').catch(() => {});
+  await open('Benefits/JobSeeker.md');
+  await page.click('#btn-columns');
+  await until(() => document.querySelectorAll('#columns .col').length === 1);
+  await page.click('.rich .wikilink >> text=Rates › Single');
+  await until(() => document.querySelectorAll('#columns .col').length === 2);
+  if ((await cur()) !== 'Benefits/JobSeeker.md') throw new Error('editor moved');
+  const pv = await ev(() => document.querySelector('#columns .col:nth-child(2) .col-preview').textContent);
+  if (!/Made-up numbers/.test(pv)) throw new Error(pv);
+  // a link in the preview opens a third column; clicking the second edits it
+  await write('Rates.md', '# Rates\n\nMade-up numbers. See [[Web links]].\n\n## Single\n\n| Situation | Fortnightly | Hours |\n| --- | --- | --- |\n| Single | $100.00 | 38 hours |\n| Couple | $90.00 | 38 hours |\n\n^rates\n');
+  await page.click('#columns .col:nth-child(2) .col-preview a >> text=Web links');
+  await until(() => document.querySelectorAll('#columns .col').length === 3);
+  await page.click('#columns .col:nth-child(3) .col-preview p');
+  await until(() => __sak.current?.path === 'Web links.md');
+  if (!(await ev(() => document.querySelector('#columns .col:nth-child(3)').contains(document.querySelector('#pane-edit'))))) throw new Error('editor not in column 3');
+  // web link → live page in a fourth column
+  await page.click('.rich a >> text=web link');
+  await until(() => !!document.querySelector('#columns .col.web iframe'));
+  if ((await ev(() => document.querySelector('#columns .col.web iframe').src)) !== webUrl) throw new Error('iframe src');
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: shots + '/e14-columns.png' });
+  // a site known to refuse framing opens in the browser instead
+  await ev(() => { window.__opened = []; window.__realOpen ||= window.open; window.open = (u) => { window.__opened.push(u); return {}; }; });
+  await ev(() => __sakTest.openLink({ kind: 'md', url: 'https://www.google.com/search?q=x' }));
+  await ev(() => { window.open = window.__realOpen; });
+  if ((await ev(() => __opened.length)) !== 1) throw new Error('google not sent to browser');
+  await page.click('#btn-columns');
+  await until(() => !document.querySelector('#columns') && !document.querySelector('#doc').hidden);
+});
+
+// ---------------------------------------------------------------- 18, 12, 16, 17: settings, help, chrome
+await step('settings dialog changes this computer and this folder', async () => {
+  await page.keyboard.press('Control+,');
+  await until(() => document.querySelector('#settings-dialog').open);
+  await page.screenshot({ path: shots + '/e18-settings.png' });
+  await page.fill('#set-font', '19');
+  await page.locator('#set-font').dispatchEvent('change');
+  if ((await ev(() => getComputedStyle(document.querySelector('.ProseMirror')).fontSize)) !== '19px') throw new Error('font size');
+  await page.click('#set-template');
+  await page.waitForTimeout(300);
+  const s = JSON.parse(await ev(async () => (await (await __sak.vault.readMeta('settings.json')).text())));
+  if (s.template !== false) throw new Error('vault setting: ' + JSON.stringify(s));
+  await page.click('#set-template');
+  await page.keyboard.press('Escape');
+});
+await step('help describes vocabulary, data tables and calculations', async () => {
+  await page.keyboard.press('F1');
+  const t = await ev(() => document.querySelector('#help-dialog').textContent);
+  for (const w of ['Edit vocabulary', 'JobSeeker Payment = JSP', 'Insert a data table', '{{Payment rates#Single}}', '#: 3ft * 4ft', '$rate = $150/hr', '```math']) if (!t.includes(w)) throw new Error('help missing ' + w);
+  await page.screenshot({ path: shots + '/e12-help.png' });
+  await page.keyboard.press('Escape');
+});
+await step('vault chevron is vertically centred; palette icon is a terminal', async () => {
+  const d = await ev(() => { const b = document.querySelector('#vault-name').getBoundingClientRect(); const s = getComputedStyle(document.querySelector('#vault-name'), '::after'); return { display: getComputedStyle(document.querySelector('#vault-name')).display, h: s.height, mask: s.webkitMaskImage || s.maskImage, bh: b.height }; });
+  if (!/flex/.test(d.display) || !/svg/.test(d.mask)) throw new Error(JSON.stringify(d));
+  await page.locator('.side-head').screenshot({ path: shots + '/e16-chevron.png' });
+  await page.locator('.topbar').screenshot({ path: shots + '/e17-topbar.png' });
+});
+
+// ---------------------------------------------------------------- calculations
+await step('calculations: inline results, equations, variables, tables, math blocks', async () => {
+  await open('Calc.md');
+  await page.waitForTimeout(200);
+  const outs = await ev(() => [...document.querySelectorAll('.rich .calc-out')].map((x) => x.textContent));
+  const want = ['12 ft^2', '2 * (3 ft + 4 ft) = 14 ft', '$6,000.00', '$200.00', '{{Rates#Couple > Fortnightly}} * 26 = $2,340.00', '52', '$296,400.00'];
+  if (JSON.stringify(outs) !== JSON.stringify(want)) throw new Error(JSON.stringify(outs));
+  await page.screenshot({ path: shots + '/e19-calc.png' });
+  // a table change updates the result
+  await write('Rates.md', (await read('Rates.md')).replace('$100.00', '$110.00'));
+  await ev(() => __sakTest.rich().refreshEmbeds());
+  await until(() => [...document.querySelectorAll('.rich .calc-out')].some((x) => x.textContent === '$220.00'));
+  // clicking a result shows the source for editing
+  await page.click('.rich .calc-result >> text=12 ft^2');
+  await until(() => [...document.querySelectorAll('.rich code')].some((c) => c.textContent === '#: 3ft * 4ft' && getComputedStyle(c.firstElementChild || c).display !== 'none'));
+  // code mode shows the source with results beside it
+  await ev(() => __sakTest.setMode('code'));
+  await until(() => [...document.querySelectorAll('.cm-content .calc-out')].some((x) => x.textContent === '= 12 ft^2'));
+  await ev(() => __sakTest.setMode('rich'));
+});
+
+await step('no unexpected network requests or errors', async () => { if (errors.length) throw new Error(errors.join(' | ')); });
+console.log(errors.length ? '\nERRORS:\n' + errors.join('\n') : '\nno errors');
+await b.close();
+srv.close(); web.close();
+process.exit(errors.length ? 1 : 0);

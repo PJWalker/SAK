@@ -8,8 +8,10 @@ import Image from '@tiptap/extension-image';
 import { TaskList, TaskItem } from '@tiptap/extension-list';
 import { TableKit } from '@tiptap/extension-table';
 import { Placeholder } from '@tiptap/extensions';
-import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection, NodeSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { findAll } from './findreplace.js';
+import { Calc, parseInline, isMathLang } from './calc.js';
 
 const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 
@@ -65,8 +67,8 @@ const WikiLink = Node.create({
         dom.addEventListener('mousedown', (e) => {
           if (e.button !== 0) return;
           const l = e.target.closest('[data-open]');
-          if (l) { e.preventDefault(); onOpen(l.dataset.open, null); return; }
-          if (e.target.closest('.rt-head')) { e.preventDefault(); onOpen(a.target, a.heading && !a.heading.startsWith('^') ? a.heading : null); }
+          if (l) { e.preventDefault(); onOpen({ kind: 'wiki', target: l.dataset.open, heading: null }, {}); return; }
+          if (e.target.closest('.rt-head')) { e.preventDefault(); onOpen({ kind: 'wiki', target: a.target, heading: a.heading && !a.heading.startsWith('^') ? a.heading : null }, {}); }
         });
         return { dom, stopEvent: (e) => !!e.target.closest?.('.rt-body') && e.type !== 'mousedown', ignoreMutation: () => true };
       }
@@ -75,8 +77,13 @@ const WikiLink = Node.create({
       const p = resolve(a.target);
       if (!p && a.target) dom.classList.add('broken');
       dom.textContent = a.label || (a.target ? a.target + (a.heading ? ' › ' + a.heading : '') : a.heading || '');
-      dom.title = p ? `Open “${a.target}”` : `Create “${a.target}”`;
-      dom.addEventListener('mousedown', (e) => { if (e.button === 0) { e.preventDefault(); onOpen(a.target, a.heading); } });
+      dom.dataset.target = a.target;
+      dom.dataset.heading = a.heading || '';
+      const link = { kind: 'wiki', target: a.target, heading: a.heading, label: a.label };
+      dom.addEventListener('mousedown', (e) => {
+        if (e.button === 0 && !e.shiftKey) { e.preventDefault(); onOpen(link, {}); }
+        else if (e.button === 1) { e.preventDefault(); onOpen(link, { popup: true }); }
+      });
       return { dom };
     };
   },
@@ -213,6 +220,120 @@ const SakDecorations = Extension.create({
   },
 });
 
+// ---------------------------------------------------------------- calculations: `#: 3ft * 4ft`, `#=: …`, `$x = …`, ```math
+const calcKey = new PluginKey('sakCalc');
+function calcWidget(text, cls, title, onDown) {
+  const el = document.createElement('span');
+  el.className = 'calc-out ' + cls;
+  el.textContent = text;
+  if (title) el.title = title;
+  el.contentEditable = 'false';
+  if (onDown) el.addEventListener('mousedown', onDown);
+  return el;
+}
+function buildCalc(state, view) {
+  const { doc, selection } = state;
+  const calc = new Calc();
+  const decos = [];
+  const touching = (from, to) => selection.from <= to && selection.to >= from;
+  doc.descendants((node, pos) => {
+    if (node.type.name === 'codeBlock') {
+      if (!isMathLang(node.attrs.language)) return false;
+      let off = pos + 1;
+      for (const line of node.textContent.split('\n')) {
+        const r = calc.runLine(line);
+        const end = off + line.length;
+        if (r) decos.push(Decoration.widget(end, () => calcWidget(r.error ? '⚠ ' + r.error : r.text, r.error ? 'calc-err calc-line' : 'calc-line'), { side: 1, key: 'l' + end + (r.text || r.error) }));
+        off = end + 1;
+      }
+      return false;
+    }
+    if (!node.isTextblock) return true;
+    // runs of inline-code text inside this paragraph
+    let run = null;
+    const flush = () => {
+      if (!run) return;
+      const p = parseInline(run.text);
+      if (p) {
+        const r = calc.run(p.expr, p.mode);
+        const { from, to } = run;
+        const editing = touching(from, to);
+        const down = (e) => { e.preventDefault(); view?.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, Math.min(to - 1, from + 1)))); view?.focus(); };
+        if (p.mode === 'define') decos.push(Decoration.inline(from, to, { class: 'calc-def' + (r.error ? ' calc-bad' : ''), title: r.error ? r.error : `= ${r.text}` }));
+        else if (r.error) decos.push(Decoration.inline(from, to, { class: 'calc-bad', title: r.error }), Decoration.widget(to, () => calcWidget('⚠', 'calc-err', r.error), { side: 1 }));
+        else if (editing) decos.push(Decoration.widget(to, () => calcWidget('= ' + r.text, 'calc-editing'), { side: 1, key: 'e' + to + r.text }));
+        else decos.push(Decoration.inline(from, to, { class: 'calc-hide' }), Decoration.widget(to, () => calcWidget(r.text, 'calc-result' + (p.mode === 'equation' ? ' calc-eq' : ''), `${p.expr.trim()} · click to edit`, down), { side: -1, key: 'r' + to + r.text }));
+      }
+      run = null;
+    };
+    node.forEach((child, offset) => {
+      const from = pos + 1 + offset;
+      const isCode = child.isText && child.marks.some((m) => m.type.name === 'code');
+      if (isCode && run && run.to === from) { run.text += child.text; run.to = from + child.nodeSize; }
+      else { flush(); if (isCode) run = { from, to: from + child.nodeSize, text: child.text }; }
+    });
+    flush();
+    return false;
+  });
+  return DecorationSet.create(doc, decos);
+}
+const SakCalc = Extension.create({
+  name: 'sakCalc',
+  addProseMirrorPlugins() {
+    let view = null;
+    return [new Plugin({
+      key: calcKey,
+      view(v) { view = v; return {}; },
+      state: {
+        init: (_, state) => buildCalc(state, null),
+        apply: (tr, old, _o, state) => (tr.docChanged || tr.selectionSet || tr.getMeta(calcKey) ? buildCalc(state, view) : old),
+      },
+      props: { decorations: (state) => calcKey.getState(state) },
+    })];
+  },
+});
+
+// ---------------------------------------------------------------- find (the app's find bar drives this)
+const findKey = new PluginKey('sakFind');
+/** Matches of `re` in the visible text: [{from, to, text, groups}] in document positions. */
+function findMatches(doc, re) {
+  const out = [];
+  if (!re) return out;
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true;
+    const start = pos + 1;
+    const text = doc.textBetween(start, pos + node.nodeSize - 1, null, '\ufffc');
+    for (const m of findAll(text, re)) out.push({ from: start + m.index, to: start + m.index + m.length, text: m.text, groups: m.groups, index: m.index, length: m.length });
+    return false;
+  });
+  return out.slice(0, 10000);
+}
+const SakFind = Extension.create({
+  name: 'sakFind',
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: findKey,
+      state: {
+        init: () => ({ re: null, matches: [] }),
+        apply(tr, v) {
+          const meta = tr.getMeta(findKey);
+          const re = meta !== undefined ? meta : v.re;
+          if (meta === undefined && !(tr.docChanged && re)) return v;
+          return { re, matches: findMatches(tr.doc, re) };
+        },
+      },
+      props: {
+        decorations(state) {
+          const { matches } = findKey.getState(state);
+          if (!matches.length) return null;
+          const sel = state.selection;
+          return DecorationSet.create(state.doc, matches.map((m) => Decoration.inline(m.from, m.to, { class: m.from === sel.from && m.to === sel.to ? 'find-hit find-cur' : 'find-hit' })));
+        },
+      },
+    })];
+  },
+});
+
 // ---------------------------------------------------------------- [[ and # autocomplete
 function fuzzyScore(q, label) {
   if (!q) return 0;
@@ -223,7 +344,7 @@ function fuzzyScore(q, label) {
   return score - t.length / 100;
 }
 
-function suggestPlugin({ getNotes, getTags, getEmbeds = () => [], onOpenChange }) {
+function suggestPlugin({ getNotes, getTags, getEmbeds = () => [], getHeadings = () => [], onOpenChange }) {
   const key = new PluginKey('sakSuggest');
   let menu = null, items = [], sel = 0, active = null, view = null;
 
@@ -233,14 +354,21 @@ function suggestPlugin({ getNotes, getTags, getEmbeds = () => [], onOpenChange }
     if (!it || !active) return;
     const { state, dispatch } = view;
     let tr;
-    if (active.kind === 'value') {
+    if (active.kind === 'value' && state.selection.$from.marks().some((mk) => mk.type.name === 'code')) {
+      // inside inline code (a calculation): keep {{…}} as plain text
+      tr = state.tr.insertText(it.value.startsWith('{{') ? it.value : `{{${it.value}}}`, active.from, active.to);
+      const end = tr.mapping.map(active.to);
+      if (tr.doc.textBetween(end, Math.min(tr.doc.content.size, end + 2)) === '}}') tr.delete(end, end + 2);
+    } else if (active.kind === 'value') {
       const m = /^(!?)\[\[([^\]#|]*)(?:#([^\]|]*))?\]\]$/.exec(it.value);
       const node = m ? state.schema.nodes.wikiLink.create({ target: m[2], heading: m[3] || null, embed: true }) : state.schema.nodes.dataRef.create({ ref: it.value.replace(/^\{\{|\}\}$/g, '') });
       tr = state.tr.replaceWith(active.from, active.to, node);
       const after = tr.doc.textBetween(tr.mapping.map(active.to), Math.min(tr.doc.content.size, tr.mapping.map(active.to) + 2));
       if (after === '}}') tr.delete(tr.mapping.map(active.to), tr.mapping.map(active.to) + 2);
-    } else if (active.kind === 'link') {
-      const node = state.schema.nodes.wikiLink.create({ target: it.value, embed: !!active.embed });
+    } else if (active.kind === 'link' || active.kind === 'heading') {
+      const node = active.kind === 'heading'
+        ? state.schema.nodes.wikiLink.create({ target: active.target, heading: it.value, embed: !!active.embed })
+        : state.schema.nodes.wikiLink.create({ target: it.value, embed: !!active.embed });
       tr = state.tr.replaceWith(active.from, active.to, node);
       // swallow auto-closed "]]"
       const after = tr.doc.textBetween(tr.mapping.map(active.to), Math.min(tr.doc.content.size, tr.mapping.map(active.to) + 2));
@@ -257,6 +385,8 @@ function suggestPlugin({ getNotes, getTags, getEmbeds = () => [], onOpenChange }
     const q = active.query.toLowerCase();
     items = active.kind === 'value'
       ? getEmbeds().map((e) => ({ ...e, score: fuzzyScore(q, e.label) })).filter((e) => e.score > -1).sort((a, b) => b.score - a.score).slice(0, 14).map((e) => ({ label: e.label, value: e.insert, detail: e.detail || e.kind }))
+      : active.kind === 'heading'
+      ? getHeadings(active.target).filter((x) => !q || x.text.toLowerCase().includes(q)).slice(0, 14).map((x) => ({ label: x.text, value: x.text, detail: 'H' + x.level }))
       : active.kind === 'link'
       ? getNotes().filter((n) => !q || n.label.toLowerCase().includes(q)).sort((a, b) => (b.label.toLowerCase().startsWith(q) - a.label.toLowerCase().startsWith(q)) || a.label.localeCompare(b.label)).slice(0, 12)
       : getTags().filter(([t]) => !q || t.includes(q)).slice(0, 12).map(([t, n]) => ({ label: '#' + t, value: '#' + t, detail: String(n) }));
@@ -300,6 +430,8 @@ function suggestPlugin({ getNotes, getTags, getEmbeds = () => [], onOpenChange }
     const before = $from.parent.textBetween(Math.max(0, $from.parentOffset - 80), $from.parentOffset, null, '￼');
     let m = /\{\{([^{}\n￼]*)$/.exec(before);
     if (m) { const from = $from.pos - m[0].length; if (active?.kind !== 'value' || active.from !== from) sel = 0; active = { kind: 'value', from, to: $from.pos, query: m[1] }; return render(); }
+    m = /(!?)\[\[([^\[\]\n|#￼]*)#([^\[\]\n|#￼]*)$/.exec(before);
+    if (m) { const from = $from.pos - m[0].length; if (active?.kind !== 'heading' || active.from !== from) sel = 0; active = { kind: 'heading', from, to: $from.pos, target: m[2], query: m[3], embed: !!m[1] }; return render(); }
     m = /(!?)\[\[([^\[\]\n|￼]*)$/.exec(before);
     if (m) { const from = $from.pos - m[0].length; if (active?.kind !== 'link' || active.from !== from) sel = 0; active = { kind: 'link', from, to: $from.pos, query: m[2], embed: !!m[1] }; return render(); }
     m = /(?:^|[\s(,;])#([\p{L}\p{N}_\-/]*)$/u.exec(before);
@@ -310,7 +442,7 @@ function suggestPlugin({ getNotes, getTags, getEmbeds = () => [], onOpenChange }
 
 const SakSuggest = Extension.create({
   name: 'sakSuggest',
-  addOptions: () => ({ getNotes: () => [], getTags: () => [], getEmbeds: () => [] }),
+  addOptions: () => ({ getNotes: () => [], getTags: () => [], getEmbeds: () => [], getHeadings: () => [] }),
   addProseMirrorPlugins() { return [suggestPlugin(this.options)]; },
 });
 
@@ -318,6 +450,11 @@ const SakSuggest = Extension.create({
  * @param {HTMLElement} parent
  * @param {{getIndex, getPath, onChange(md), onOpenLink(target, heading), onOpenPath(path), onPaste(e, api), onDropFiles(files, api), loadAsset(src)}} ctx
  */
+function linkFromAnchor(a) {
+  const href = a.getAttribute('href') || '';
+  return { kind: 'md', url: href, text: a.textContent };
+}
+
 export function createRichEditor(parent, ctx) {
   let suppress = false;
   const editor = new Editor({
@@ -330,7 +467,9 @@ export function createRichEditor(parent, ctx) {
       TaskList,
       TaskItem.configure({ nested: true }),
       TableKit.configure({ table: { resizable: false } }),
-      WikiLink.configure({ resolve: (t) => ctx.getIndex().resolve(t, ctx.getPath()), loadAsset: (src) => ctx.loadAsset(src), onOpen: (t, h) => ctx.onOpenLink(t, h), renderEmbed: (t, h) => ctx.renderEmbed?.(t, h) }),
+      WikiLink.configure({ resolve: (t) => ctx.getIndex().resolve(t, ctx.getPath()), loadAsset: (src) => ctx.loadAsset(src), onOpen: (l, o) => ctx.onOpenLink(l, o), renderEmbed: (t, h) => ctx.renderEmbed?.(t, h) }),
+      SakFind,
+      SakCalc,
       DataRef.configure({ resolveValue: (ref) => ctx.resolveValue?.(ref), onOpen: (ref) => ctx.onOpenValue?.(ref) }),
       SakDecorations.configure({ getCtx: () => ({ index: ctx.getIndex(), path: ctx.getPath() }) }),
       SakSuggest.configure({
@@ -345,6 +484,7 @@ export function createRichEditor(parent, ctx) {
         },
         getTags: () => ctx.getIndex().tags(),
         getEmbeds: () => ctx.getEmbeds?.() || [],
+        getHeadings: (t) => ctx.getHeadings?.(t) || [],
       }),
       Placeholder.configure({ placeholder: 'Start writing…  type [[ to link a note, # to tag, or paste a web page' }),
     ],
@@ -364,24 +504,39 @@ export function createRichEditor(parent, ctx) {
         if ((e.ctrlKey || e.metaKey) && t.closest?.('.rich-mention')) { ctx.onOpenPath(t.closest('.rich-mention').dataset.path); return true; }
         if (t.closest?.('.rich-tag') && (e.ctrlKey || e.metaKey)) { ctx.onTag?.(t.closest('.rich-tag').dataset.tag); return true; }
         const a = t.closest?.('a[href]');
-        if (a && (e.ctrlKey || e.metaKey || !view.editable)) {
-          const href = a.getAttribute('href');
-          if (/^[a-z]+:/i.test(href)) window.open(href, '_blank', 'noopener');
-          else ctx.onOpenLink(decodeURI(href.split('#')[0]), href.split('#')[1]);
-          return true;
-        }
+        // A plain click opens the link; edit it with Ctrl+K or the context menu.
+        if (a && !e.shiftKey && !e.altKey && view.state.selection.empty) { ctx.onOpenLink(linkFromAnchor(a), {}); return true; }
         return false;
+      },
+      handleDOMEvents: {
+        mousedown: (view, e) => {
+          if (e.button !== 1) return false;
+          const a = e.target.closest?.('a[href]');
+          const m = e.target.closest?.('.rich-mention');
+          if (a) { e.preventDefault(); ctx.onOpenLink(linkFromAnchor(a), { popup: true }); return true; }
+          if (m) { e.preventDefault(); ctx.onOpenPath(m.dataset.path, { popup: true }); return true; }
+          return false;
+        },
+        auxclick: (view, e) => { if (e.button === 1) e.preventDefault(); return false; },
+        contextmenu: (view, e) => {
+          const hit = view.posAtCoords({ left: e.clientX, top: e.clientY });
+          const sel = view.state.selection;
+          let pos = hit ? hit.pos : sel.from;
+          const wl = e.target.closest?.('.wikilink');
+          if (wl && hit?.inside >= 0) pos = hit.inside;
+          if (sel.empty || pos < sel.from || pos > sel.to) {
+            if (wl && hit?.inside >= 0) view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, hit.inside)));
+            else view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
+          }
+          const m = e.target.closest?.('.rich-mention');
+          ctx.onContextMenu?.(e, { pos, link: api.linkAtCursor(), mention: m ? { path: m.dataset.path, from: null } : null });
+          e.preventDefault();
+          return true;
+        },
       },
       handleKeyDown: (view, e) => {
         if (e.altKey && e.key === 'Enter') return linkMentionAtCursor();
-        if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-          // Ctrl+K: wrap selection as [[link]]
-          const { from, to, empty } = view.state.selection;
-          const text = view.state.doc.textBetween(from, to);
-          if (!empty && text) { view.dispatch(view.state.tr.replaceWith(from, to, view.state.schema.nodes.wikiLink.create({ target: text }))); return true; }
-          view.dispatch(view.state.tr.insertText('[[', from, to));
-          return true;
-        }
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); ctx.onEditLink?.(); return true; }
         return false;
       },
     },
@@ -447,11 +602,14 @@ export function createRichEditor(parent, ctx) {
     },
     focus: () => editor.commands.focus(),
     refreshDecorations: () => editor.view.dispatch(editor.state.tr.setMeta(decoKey, true)),
-    refreshEmbeds: () => parent.querySelectorAll('.rich-transclusion, .rich-value').forEach((el) => el.sakRefresh?.()),
-    scrollToHeading(text) {
-      let target = null;
-      editor.state.doc.descendants((n, pos) => { if (target == null && n.type.name === 'heading' && n.textContent.trim().toLowerCase() === text.trim().toLowerCase()) target = pos + 1; return target == null; });
-      if (target != null) this.scrollToPos(target);
+    refreshEmbeds: () => { parent.querySelectorAll('.rich-transclusion, .rich-value').forEach((el) => el.sakRefresh?.()); editor.view.dispatch(editor.state.tr.setMeta(calcKey, true)); },
+    scrollToHeading(text, nth = 0) {
+      let target = null, n = 0;
+      editor.state.doc.descendants((node, pos) => { if (target == null && node.type.name === 'heading' && node.textContent.trim().toLowerCase() === text.trim().toLowerCase()) { if (n++ === nth) target = pos + 1; } return target == null; });
+      if (target == null) return;
+      this.scrollToPos(target);
+      const dom = editor.view.nodeDOM(target - 1);
+      if (dom?.classList) { dom.classList.remove('flash'); void dom.offsetWidth; dom.classList.add('flash'); }
     },
     scrollToText(needle) { const p = findText(needle); if (p != null) this.scrollToPos(p); },
     scrollToPos(p) {
@@ -460,8 +618,138 @@ export function createRichEditor(parent, ctx) {
       (dom.nodeType === 1 ? dom : dom.parentElement)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     },
     destroy: () => editor.destroy(),
+    /** Selection: {from, to, text} in document positions. */
+    selection() { const { from, to } = editor.state.selection; return { from, to, text: editor.state.doc.textBetween(from, to, ' ') }; },
+    /** The link at the cursor: a [[wiki link]] node or a link mark. Ranges are document positions. */
+    linkAtCursor() {
+      const { state } = editor;
+      const sel = state.selection;
+      if (sel instanceof NodeSelection && sel.node.type.name === 'wikiLink') return { kind: 'wiki', from: sel.from, to: sel.to, ...sel.node.attrs };
+      const $p = state.doc.resolve(sel.from);
+      for (const n of [$p.nodeAfter, $p.nodeBefore]) {
+        if (n?.type.name === 'wikiLink' && sel.empty) { const from = n === $p.nodeAfter ? sel.from : sel.from - 1; return { kind: 'wiki', from, to: from + 1, ...n.attrs }; }
+      }
+      const markType = state.schema.marks.link;
+      const mark = markType && ($p.marks().find((m) => m.type === markType) || $p.nodeAfter?.marks.find((m) => m.type === markType));
+      if (mark) {
+        const r = getMarkRangeAt(state.doc, sel.from, markType) || getMarkRangeAt(state.doc, sel.from + 1, markType);
+        if (r) return { kind: 'md', from: r.from, to: r.to, url: mark.attrs.href, text: state.doc.textBetween(r.from, r.to) };
+      }
+      return null;
+    },
+    linkAtElement(el) {
+      const w = el.closest?.('.wikilink');
+      if (w && parent.contains(w)) return { kind: 'wiki', target: w.dataset.target ?? w.dataset.open ?? '', heading: w.dataset.heading || null };
+      const a = el.closest?.('a[href]');
+      if (a && parent.contains(a)) return linkFromAnchor(a);
+      return null;
+    },
+    /** Replace [from, to) with a link. spec: {kind:'wiki', target, heading, label} or {kind:'md', url, text}. */
+    setLink(from, to, spec) {
+      const { state } = editor;
+      let tr;
+      if (spec.kind === 'wiki') {
+        tr = state.tr.replaceWith(from, to, state.schema.nodes.wikiLink.create({ target: spec.target, heading: spec.heading || null, label: spec.label || null, embed: !!spec.embed }));
+      } else {
+        const text = spec.text || spec.url;
+        const marks = state.doc.resolve(from).marks().filter((m) => m.type.name !== 'link');
+        tr = state.tr.replaceWith(from, to, state.schema.text(text, [...marks, state.schema.marks.link.create({ href: spec.url })]));
+      }
+      editor.view.dispatch(tr.scrollIntoView());
+      editor.commands.focus();
+    },
+    /** Turn a link back into plain text. */
+    unlink(l) {
+      const { state } = editor;
+      if (l.kind === 'wiki') editor.view.dispatch(state.tr.insertText(l.label || l.target || l.heading || '', l.from, l.to));
+      else editor.view.dispatch(state.tr.removeMark(l.from, l.to, state.schema.marks.link));
+      editor.commands.focus();
+    },
+    /** Which occurrence (0-based) of this kind of thing is at `pos`, for mapping to the Markdown. */
+    occurrence(pos, kind, key) {
+      let n = 0, found = -1;
+      editor.state.doc.descendants((node, p) => {
+        if (found >= 0) return false;
+        const match = kind === 'wiki' ? node.type.name === 'wikiLink' && node.attrs.target === key.target && (node.attrs.heading || null) === (key.heading || null)
+          : kind === 'heading' ? node.type.name === 'heading' && node.textContent.trim() === key
+          : false;
+        if (match) { if (pos >= p && pos <= p + node.nodeSize) found = n; else n++; }
+        return true;
+      });
+      return found;
+    },
+    headingAt(pos) {
+      const $p = editor.state.doc.resolve(Math.min(pos, editor.state.doc.content.size));
+      for (let d = $p.depth; d > 0; d--) if ($p.node(d).type.name === 'heading') return { text: $p.node(d).textContent.trim(), level: $p.node(d).attrs.level, pos: $p.before(d) };
+      // otherwise the nearest heading above
+      let last = null;
+      editor.state.doc.forEach((node, offset) => { if (offset <= pos && node.type.name === 'heading') last = { text: node.textContent.trim(), level: node.attrs.level, pos: offset }; });
+      return last;
+    },
+    format(cmd) {
+      const c = editor.chain().focus();
+      const map = {
+        bold: () => c.toggleBold(), italic: () => c.toggleItalic(), strike: () => c.toggleStrike(), code: () => c.toggleCode(), highlight: () => c.toggleHighlight(),
+        h1: () => c.toggleHeading({ level: 1 }), h2: () => c.toggleHeading({ level: 2 }), h3: () => c.toggleHeading({ level: 3 }), paragraph: () => c.setParagraph(),
+        bullet: () => c.toggleBulletList(), ordered: () => c.toggleOrderedList(), task: () => c.toggleTaskList(), quote: () => c.toggleBlockquote(), codeblock: () => c.toggleCodeBlock(),
+        hr: () => c.setHorizontalRule(), table: () => c.insertTable({ rows: 3, cols: 2, withHeaderRow: true }), clear: () => c.unsetAllMarks().clearNodes(),
+      };
+      map[cmd]?.().run();
+    },
+    isActive: (name, attrs) => editor.isActive(name, attrs),
+    findSet(re) { editor.view.dispatch(editor.state.tr.setMeta(findKey, re)); return findKey.getState(editor.state).matches.length; },
+    findInfo() { const { matches } = findKey.getState(editor.state); const { from, to } = editor.state.selection; return { count: matches.length, index: matches.findIndex((m) => m.from === from && m.to === to) }; },
+    findGo(dir = 1) {
+      const { matches } = findKey.getState(editor.state);
+      if (!matches.length) return;
+      const { from, to } = editor.state.selection;
+      let i;
+      if (dir >= 0) { i = dir === 0 ? matches.findIndex((m) => m.from >= from) : matches.findIndex((m) => m.from >= to || m.from > from); if (i < 0) i = 0; }
+      else { i = -1; for (let k = matches.length - 1; k >= 0; k--) if (matches[k].from < from) { i = k; break; } if (i < 0) i = matches.length - 1; }
+      const m = matches[i];
+      editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, m.from, m.to)).scrollIntoView());
+      const dom = editor.view.domAtPos(m.from).node;
+      (dom.nodeType === 1 ? dom : dom.parentElement)?.scrollIntoView({ block: 'center' });
+    },
+    findReplace(expand) {
+      const { matches } = findKey.getState(editor.state);
+      const { from, to } = editor.state.selection;
+      const m = matches.find((x) => x.from === from && x.to === to);
+      if (m) { const ins = expand(m); const tr = ins ? editor.state.tr.insertText(ins, m.from, m.to) : editor.state.tr.delete(m.from, m.to); editor.view.dispatch(tr); }
+      this.findGo(1);
+    },
+    findReplaceAll(expand) {
+      const { matches } = findKey.getState(editor.state);
+      if (!matches.length) return 0;
+      let tr = editor.state.tr;
+      for (const m of [...matches].reverse()) { const ins = expand(m); tr = ins ? tr.insertText(ins, m.from, m.to) : tr.delete(m.from, m.to); }
+      editor.view.dispatch(tr);
+      return matches.length;
+    },
   };
   return api;
+}
+
+/** Range of a mark of `type` around `pos`. */
+function getMarkRangeAt(doc, pos, type) {
+  const $p = doc.resolve(pos);
+  const parent = $p.parent, start = $p.start();
+  let from = null, to = null, offset = 0;
+  const hits = [];
+  parent.forEach((child, off) => { hits.push({ child, from: start + off, to: start + off + child.nodeSize }); });
+  for (let i = 0; i < hits.length; i++) {
+    const h = hits[i];
+    if (!(h.from <= pos && pos <= h.to)) continue;
+    const mark = h.child.marks.find((m) => m.type === type);
+    if (!mark) continue;
+    let a = i, b = i;
+    while (a > 0 && mark.isInSet(hits[a - 1].child.marks)) a--;
+    while (b < hits.length - 1 && mark.isInSet(hits[b + 1].child.marks)) b++;
+    from = hits[a].from; to = hits[b].to;
+    break;
+  }
+  void offset;
+  return from == null ? null : { from, to };
 }
 
 export { TextSelection };

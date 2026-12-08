@@ -42,7 +42,7 @@ await step('open vault', async () => {
 });
 
 await step('vocabulary: starter note + expansion', async () => {
-  await page.keyboard.press('Control+k'); await page.keyboard.type('vocabulary'); await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+/'); await page.keyboard.type('vocabulary'); await page.keyboard.press('Enter');
   await page.waitForFunction(() => __sak.current?.path === 'Vocabulary.md');
   await page.waitForFunction(() => __sak.search.vocab.size > 5);
   let r = await search('dole while studying');
@@ -120,7 +120,7 @@ await step('{{ autocomplete inserts a value', async () => {
 await step('insert data table command', async () => {
   await open('Template test.md');
   await ev(() => __sakTest.rich().editor.commands.focus('end'));
-  await page.keyboard.press('Control+k'); await page.keyboard.type('insert a data table'); await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+/'); await page.keyboard.type('insert a data table'); await page.keyboard.press('Enter');
   await page.waitForTimeout(400);
   const md = await ev(() => __sakTest.docText());
   if (!/\| Item\s+\| Value\s+\|[\s\S]*\^example-rates/.test(md)) throw new Error(JSON.stringify(md));
