@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Calc, calcMarkdown, parseInline } from '../src/calc.js';
+import { Calc, calcMarkdown, parseValue, scanValues } from '../src/calc.js';
 
 test('inline results, equations and dollar variables', () => {
   const c = new Calc();
@@ -14,20 +14,40 @@ test('inline results, equations and dollar variables', () => {
   assert.ok(c.run('import({})').error);
 });
 
-test('parseInline recognises the triggers', () => {
-  assert.deepEqual(parseInline('#: 1+1'), { mode: 'result', expr: '1+1' });
-  assert.deepEqual(parseInline('#=: 1+1'), { mode: 'equation', expr: '1+1' });
-  assert.equal(parseInline('$rate = $150/hr').mode, 'define');
-  assert.equal(parseInline('npm install'), null);
-  assert.equal(parseInline('$a == 1'), null);
+test('parseValue tells the kinds of {{ }} apart', () => {
+  assert.deepEqual(parseValue('= 1+1'), { kind: 'calc', expr: '1+1', working: false });
+  assert.deepEqual(parseValue('= 2 * 3 ='), { kind: 'calc', expr: '2 * 3', working: true });
+  assert.deepEqual(parseValue('= a >= 3'), { kind: 'calc', expr: 'a >= 3', working: false });
+  assert.deepEqual(parseValue('= a == 3'), { kind: 'calc', expr: 'a == 3', working: false });
+  assert.deepEqual(parseValue('$rate = $150/hr'), { kind: 'define', name: '$rate', expr: '$150/hr', working: false });
+  assert.deepEqual(parseValue('$rate'), { kind: 'show', name: '$rate' });
+  assert.deepEqual(parseValue('$income = ?'), { kind: 'ask', name: '$income', choices: [] });
+  assert.deepEqual(parseValue('$s = ? single | partnered'), { kind: 'ask', name: '$s', choices: ['single', 'partnered'] });
+  assert.deepEqual(parseValue('Rates#Single > Rate'), { kind: 'ref', ref: 'Rates#Single > Rate' });
 });
 
-test('calcMarkdown runs a note in order, sharing variables with math blocks', () => {
-  const md = 'Rate: `$rate = $150/hr`\n\n```math\nhours = 40 hr\n# a comment\n$rate * hours\n```\n\nTotal `#: $rate * hours * 2`, and `code`.\n';
+test('scanValues balances nested braces and stays on one line', () => {
+  assert.deepEqual(scanValues('a {{= 1 + {{R#x}}}} b {{c}} {{open\n}}'), [{ from: 2, to: 19, inner: '= 1 + {{R#x}}' }, { from: 22, to: 27, inner: 'c' }]);
+});
+
+test('calcMarkdown runs a note in order, sharing variables with calc blocks', () => {
+  const md = 'Rate: {{$rate = $150/hr}}\n\n```calc\nhours = 40 hr\n// a comment\n$rate * hours\n$rate * 2hr =\n```\n\nTotal {{= $rate * hours * 2}}, `{{= 1}}` and {{Rates#Single}}.\n';
   const r = calcMarkdown(md);
-  assert.deepEqual(r.map((x) => x.text), ['$150.00/hr', '40 hr', '$6,000.00', '$12,000.00']);
-  assert.equal(md.slice(r[3].from, r[3].to), '`#: $rate * hours * 2`');
-  assert.equal(r[0].mode, 'define');
+  assert.deepEqual(r.map((x) => x.text), ['$150.00/hr', '40 hr', '$6,000.00', '$rate * 2 hr = $300.00', '$12,000.00']);
+  assert.equal(md.slice(r[4].from, r[4].to), '{{= $rate * hours * 2}}');
+  assert.equal(r[0].vkind, 'define');
+});
+
+test('answers given during a call feed later values, and plain numbers meet amounts', async () => {
+  const { setRefResolver } = await import('../src/calc.js');
+  setRefResolver((r) => (r === 'Rates#Limit' ? '$1,000.00' : null));
+  const c = new Calc();
+  assert.equal(c.value('$income = ?').pending, true);
+  assert.equal(c.value('$income = ?', { $income: '850' }).text, '850');
+  assert.equal(c.value('= $income > {{Rates#Limit}}').text, 'false');
+  assert.equal(c.value('= {{Rates#Limit}} - $income').text, '$150.00');
+  assert.equal(c.value('$s = ? single | partnered', { $s: 'single' }).text, 'single');
+  setRefResolver(null);
 });
 
 test('data table values can be used in calculations', async () => {

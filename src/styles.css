@@ -599,6 +599,12 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .calc-line::before { content: "= "; opacity: .55; font-weight: 400; }
 .calc-def, .rich .calc-def, .cm-calc-def { color: var(--accent-ink); }
 .calc-bad { text-decoration: underline wavy var(--bad); }
+.sak-expr { font-family: var(--mono); font-size: .9em; color: var(--accent-ink); }
+.sak-expr .calc-out:not(.calc-brace) { font-family: var(--font); font-size: calc(1em / .9); }
+.calc-brace { font-family: var(--mono); font-size: .85em; color: var(--ink-3); }
+.calc-ask { color: var(--accent-ink); border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 6px; padding: 0 6px; font-size: .9em; cursor: text; }
+.calc-defined { font-weight: 550; }
+.calc-ask-out { color: var(--ink-3); margin-left: 18px; }
 .calc-block { font-family: var(--mono); font-size: .9em; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; margin: 1em 0; }
 .calc-row { display: flex; justify-content: space-between; gap: 16px; white-space: pre-wrap; }
 .calc-block .calc-line { margin-left: auto; }

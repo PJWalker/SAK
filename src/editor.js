@@ -59,14 +59,15 @@ class CalcResult extends WidgetType {
   toDOM() { const s = document.createElement('span'); s.className = 'calc-out ' + this.cls; s.textContent = this.text; if (this.title) s.title = this.title; return s; }
   ignoreEvent() { return false; }
 }
-/** Results of `#: …` calculations and math blocks, shown beside the source. */
+/** Results of {{= …}} values and ```calc blocks, shown beside the source. */
 const calcPlugin = ViewPlugin.fromClass(class {
   constructor(v) { this.decorations = this.build(v); }
   update(u) { if (u.docChanged) this.decorations = this.build(u.view); }
   build(view) {
     const out = [];
     for (const r of calcMarkdown(view.state.doc.toString())) {
-      if (r.mode === 'define' && !r.error) { out.push(Decoration.mark({ class: 'cm-calc-def', attributes: { title: '= ' + r.text } }).range(r.from, r.to)); continue; }
+      if (r.vkind === 'ask' && r.pending) continue;
+      if (r.vkind === 'define' && !r.error) out.push(Decoration.mark({ class: 'cm-calc-def' }).range(r.from, r.to));
       out.push(Decoration.widget({ widget: new CalcResult(r.error ? '⚠ ' + r.error : (r.kind === 'line' ? '' : '= ') + r.text, r.error ? 'calc-err' : r.kind === 'line' ? 'calc-line' : 'calc-editing', r.error), side: 1 }).range(r.to));
     }
     return Decoration.set(out, true);

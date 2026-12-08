@@ -2,7 +2,7 @@
 import { Vault, kvGet, kvSet, joinPath, dirOf, baseName, stem, extOf, safeName } from './vault.js';
 import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, plainText, maskCode } from './notes.js';
 import { createEditor } from './editor.js';
-import { createRichEditor } from './rich.js';
+import { createRichEditor, valueLook } from './rich.js';
 import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
@@ -18,7 +18,7 @@ import { drawGraph } from './graph.js';
 import { merge3 } from './merge.js';
 import { extractSection, mergeLinked, headingsOf } from './refactor.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
-import { Calc, parseInline, isMathLang, setRefResolver } from './calc.js';
+import { Calc, isMathLang, setRefResolver, scanValues, codeRanges } from './calc.js';
 import { HISTORY_DIR, historyName, addVersion, expand as expandHistory, makeDiff, changeSize } from './history.js';
 import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker, setSpeller, suggest as suggestSpelling, readingAge, markdownBlocks } from './writing.js';
 import nspell from 'nspell';
@@ -2644,43 +2644,63 @@ function sanitize(html) {
   t.content.querySelectorAll('*').forEach((e) => { for (const a of [...e.attributes]) if (/^on/i.test(a.name) || (/^(href|src|xlink:href)$/i.test(a.name) && /^\s*javascript:/i.test(a.value))) e.removeAttribute(a.name); });
   return t.content;
 }
-/** Show calculation results in rendered Markdown (previews, columns, embeds). */
-function renderCalcs(root, from) {
+/** Replace each {{…}} outside code with a placeholder span; the values go in `store`. */
+function markValues(md, store) {
+  const code = codeRanges(md);
+  let out = '', pos = 0;
+  for (const v of scanValues(md)) {
+    if (code.some(([a, b]) => v.from >= a && v.from < b)) continue;
+    out += md.slice(pos, v.from) + `<span class="sak-v" data-i="${store.length}"></span>`;
+    store.push(v.inner);
+    pos = v.to;
+  }
+  return out + md.slice(pos);
+}
+/** Show live values in rendered Markdown (previews, columns, embeds), in document order. */
+function renderCalcs(root, from, store = []) {
   const calc = new Calc();
   setRefResolver((ref) => resolveValue(ref, from)?.value ?? null);
-  for (const code of root.querySelectorAll('code')) {
-    const pre = code.parentElement?.tagName === 'PRE' ? code.parentElement : null;
-    if (pre) {
-      if (!isMathLang((code.className.match(/language-(\S+)/) || [])[1])) continue;
-      const rows = code.textContent.replace(/\n$/, '').split('\n').map((line) => { const r = calc.runLine(line); return h('div', { class: 'calc-row' }, h('span', {}, line || ' '), r ? h('span', { class: 'calc-out ' + (r.error ? 'calc-err' : 'calc-line'), title: r.error || '' }, r.error ? '⚠' : r.text) : null); });
-      pre.replaceWith(h('div', { class: 'calc-block' }, rows));
+  for (const el of root.querySelectorAll('span.sak-v, pre > code')) {
+    if (el.tagName === 'CODE') {
+      if (!isMathLang((el.className.match(/language-(\S+)/) || [])[1])) continue;
+      const rows = el.textContent.replace(/\n$/, '').split('\n').map((line) => { const r = calc.runLine(line); const show = r && !(r.kind === 'ask' && r.pending); return h('div', { class: 'calc-row' }, h('span', {}, line || ' '), show ? h('span', { class: 'calc-out ' + (r.error ? 'calc-err' : 'calc-line'), title: r.error || '' }, r.error ? '⚠' : r.text) : null); });
+      el.parentElement.replaceWith(h('div', { class: 'calc-block' }, rows));
       continue;
     }
-    const p = parseInline(code.textContent);
-    if (!p) continue;
-    const r = calc.run(p.expr, p.mode);
-    if (p.mode === 'define') { code.classList.add('calc-def'); code.title = r.error || '= ' + r.text; continue; }
-    code.replaceWith(h('span', { class: 'calc-out ' + (r.error ? 'calc-err' : 'calc-result' + (p.mode === 'equation' ? ' calc-eq' : '')), title: r.error || p.expr.trim() }, r.error ? `⚠ ${p.expr.trim()}` : r.text));
+    const inner = store[+el.dataset.i] ?? '';
+    const r = calc.value(inner);
+    if (r.kind === 'ref') {
+      const v = resolveValue(inner.trim(), from);
+      el.replaceWith(v ? h('span', { class: 'rich-value', title: `From ${v.title}` }, v.value) : h('span', { class: 'rich-value broken' }, `{{${inner}}}`));
+      continue;
+    }
+    const look = valueLook(r);
+    el.replaceWith(h('span', { class: 'calc-out ' + look.cls, title: look.title || '' }, look.text));
   }
   setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 }
 function embedHtml(md, from, depth) {
   const esc2 = (s) => esc(s);
+  const store = [];
   md = md
     .replace(/^\s*\^[\w-]+\s*$/gm, '')
     .replace(/\s\^[\w-]+\s*$/gm, '')
-    // {{values}} outside code (inside code they belong to calculations)
-    .replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)|\{\{([^{}\n]+?)\}\}/g, (all, code, ref) => { if (code) return all; const v = resolveValue(ref, from); return v ? `<span class="rich-value" title="From ${esc2(v.title)}">${esc2(v.value)}</span>` : `<span class="rich-value broken">${esc2(all)}</span>`; })
     .replace(/(!?)\[\[([^\[\]\n|#]*)(?:#([^\[\]\n|]*))?(?:\|([^\[\]\n]*))?\]\]/g, (all, bang, target, head, label) => {
       if (bang && depth < 1 && !/\.(png|jpe?g|gif|webp|svg)$/i.test(target)) {
         const p = state.index.resolve(target, from);
         const inner = p ? embedMarkdown(state.index.text.get(p) || '', head) : null;
-        if (inner != null) return `\n\n<div class="rt-nested">${marked.parse(inner.replace(/\{\{([^{}\n]+?)\}\}/g, (a2, r2) => resolveValue(r2, p)?.value ?? a2), { gfm: true })}</div>\n\n`;
+        if (inner != null) {
+          const st2 = [];
+          const f2 = sanitize(marked.parse(markValues(inner, st2), { gfm: true }));
+          renderCalcs(f2, p, st2);
+          const d = document.createElement('div'); d.append(f2);
+          return `\n\n<div class="rt-nested">${d.innerHTML}</div>\n\n`;
+        }
       }
       return `<a class="wikilink" data-open="${esc2(target)}">${esc2(label || target + (head ? ' › ' + head : ''))}</a>`;
     });
-  const frag = sanitize(marked.parse(md, { gfm: true }));
-  renderCalcs(frag, from);
+  const frag = sanitize(marked.parse(markValues(md, store), { gfm: true }));
+  renderCalcs(frag, from, store);
   return frag;
 }
 function renderEmbed(target, heading) {

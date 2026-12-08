@@ -49,7 +49,7 @@ const NOTES = {
   'Rates.md': '# Rates\n\nMade-up numbers.\n\n## Single\n\n| Situation | Fortnightly | Hours |\n| --- | --- | --- |\n| Single | $100.00 | 38 hours |\n| Couple | $90.00 | 38 hours |\n\n^rates\n',
   'Contact centre.md': '---\ntags: [contact]\n---\nCall the made-up line on 1800 000 000.\n',
   'Web links.md': `A [web link](${webUrl}) and [Example site](https://example.com/info?utm_source=x).\n`,
-  'Calc.md': 'Area `#: 3ft * 4ft` here.\n\nWorking `#=: 2 * (3ft + 4ft)`.\n\nRate `$rate = $150/hr` then `#: $rate * 40hr`.\n\nTable `#: {{Rates#Single}} * 2` and `#=: {{Rates#Couple > Fortnightly}} * 26`.\n\n```math\nweeks = 52\n$rate * 38 hr * weeks\n```\n',
+  'Calc.md': 'Area {{= 3ft * 4ft}} here.\n\nWorking {{= 2 * (3ft + 4ft) =}}.\n\nRate {{$rate = $150/hr}} then {{= $rate * 40hr}}.\n\nTable {{= {{Rates#Single}} * 2}} and {{= {{Rates#Couple > Fortnightly}} * 26 =}}.\n\nAsk {{$income = ?}} and `{{= 1}}` stays code.\n\n```calc\nweeks = 52\n$rate * 38 hr * weeks\n```\n',
 };
 
 await page.goto(`http://localhost:${port}/sak.html`);
@@ -473,11 +473,11 @@ await step('vault chevron is vertically centred; palette icon is a terminal', as
 });
 
 // ---------------------------------------------------------------- calculations
-await step('calculations: inline results, equations, variables, tables, math blocks', async () => {
+await step('calculations: inline results, equations, variables, tables, inputs, calc blocks', async () => {
   await open('Calc.md');
   await page.waitForTimeout(200);
   const outs = await ev(() => [...document.querySelectorAll('.rich .calc-out')].map((x) => x.textContent));
-  const want = ['12 ft^2', '2 * (3 ft + 4 ft) = 14 ft', '$6,000.00', '$200.00', '{{Rates#Couple > Fortnightly}} * 26 = $2,340.00', '52', '$296,400.00'];
+  const want = ['12 ft^2', '2 * (3 ft + 4 ft) = 14 ft', '$150.00/hr', '$6,000.00', '$200.00', '{{Rates#Couple > Fortnightly}} * 26 = $2,340.00', '$income', '52', '$296,400.00'];
   if (JSON.stringify(outs) !== JSON.stringify(want)) throw new Error(JSON.stringify(outs));
   await page.screenshot({ path: shots + '/e19-calc.png' });
   // a table change updates the result
@@ -486,7 +486,15 @@ await step('calculations: inline results, equations, variables, tables, math blo
   await until(() => [...document.querySelectorAll('.rich .calc-out')].some((x) => x.textContent === '$220.00'));
   // clicking a result shows the source for editing
   await page.click('.rich .calc-result >> text=12 ft^2');
-  await until(() => [...document.querySelectorAll('.rich code')].some((c) => c.textContent === '#: 3ft * 4ft' && getComputedStyle(c.firstElementChild || c).display !== 'none'));
+  await until(() => [...document.querySelectorAll('.rich .sak-expr')].some((c) => c.textContent === '= 3ft * 4ft' && getComputedStyle(c).display !== 'none'));
+  // typing a value closes it into a live result, and the file keeps the plain syntax
+  await page.keyboard.press('End');
+  await page.keyboard.type(' and {{= 2 * 3}}');
+  await page.keyboard.press('ArrowDown');
+  await until(() => [...document.querySelectorAll('.rich .calc-out')].some((x) => x.textContent === '6'));
+  await until(async () => /Area \{\{= 3ft \* 4ft\}\} here\. and \{\{= 2 \* 3\}\}/.test(await __sak.vault.readTextOrNull('Calc.md')), null, 6000);
+  const saved = await read('Calc.md');
+  for (const w of ['{{$rate = $150/hr}}', '{{= {{Rates#Single}} * 2}}', '{{$income = ?}}', '`{{= 1}}`']) if (!saved.includes(w)) throw new Error('saved file lost ' + w + '\n' + saved);
   // code mode shows the source with results beside it
   await ev(() => __sakTest.setMode('code'));
   await until(() => [...document.querySelectorAll('.cm-content .calc-out')].some((x) => x.textContent === '= 12 ft^2'));
