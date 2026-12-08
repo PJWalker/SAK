@@ -41,15 +41,17 @@ const WikiLink = Node.create({
   inline: true,
   atom: true,
   selectable: true,
-  addOptions: () => ({ resolve: () => null, loadAsset: async () => null, onOpen: () => {}, renderEmbed: () => null }),
+  addOptions: () => ({ resolve: () => null, loadAsset: async () => null, onOpen: () => {}, renderEmbed: () => null, renderFileEmbed: () => null }),
   addAttributes: () => ({ target: { default: '' }, heading: { default: null }, label: { default: null }, embed: { default: false } }),
   parseHTML: () => [{ tag: 'span[data-wikilink]', getAttrs: (el) => ({ target: el.dataset.target, heading: el.dataset.heading || null, label: el.dataset.label || null, embed: el.dataset.embed === '1' }) }],
   renderHTML: ({ node, HTMLAttributes }) => ['span', mergeAttributes(HTMLAttributes, { 'data-wikilink': '', 'data-target': node.attrs.target, 'data-heading': node.attrs.heading || '', 'data-label': node.attrs.label || '', 'data-embed': node.attrs.embed ? '1' : '' }), node.attrs.label || node.attrs.target],
   renderText: ({ node }) => node.attrs.label || node.attrs.target,
   addNodeView() {
     return ({ node }) => {
-      const { resolve, loadAsset, onOpen, renderEmbed } = this.options;
+      const { resolve, loadAsset, onOpen, renderEmbed, renderFileEmbed } = this.options;
       const a = node.attrs;
+      const file = a.embed && renderFileEmbed(a.target, a.heading);
+      if (file) return { dom: file, ignoreMutation: () => true, stopEvent: () => false };
       if (a.embed && IMG_EXT.test(a.target)) {
         const img = document.createElement('img');
         img.className = 'rich-embed';
@@ -573,6 +575,8 @@ function suggestPlugin({ getNotes, getTags, getEmbeds = () => [], getHeadings = 
     const c = view.coordsAtPos(active.from);
     menu.style.left = Math.min(c.left, innerWidth - 300) + 'px';
     menu.style.top = c.bottom + 6 + 'px';
+    // keep the chosen suggestion in view when the list scrolls
+    menu.children[sel]?.scrollIntoView({ block: 'nearest' });
   };
 
   return new Plugin({
@@ -634,7 +638,7 @@ export function createRichEditor(parent, ctx) {
       TaskList,
       TaskItem.configure({ nested: true }),
       TableKit.configure({ table: { resizable: false } }),
-      WikiLink.configure({ resolve: (t) => ctx.getIndex().resolve(t, ctx.getPath()), loadAsset: (src) => ctx.loadAsset(src), onOpen: (l, o) => ctx.onOpenLink(l, o), renderEmbed: (t, h) => ctx.renderEmbed?.(t, h) }),
+      WikiLink.configure({ resolve: (t) => ctx.getIndex().resolve(t, ctx.getPath()), loadAsset: (src) => ctx.loadAsset(src), onOpen: (l, o) => ctx.onOpenLink(l, o), renderEmbed: (t, h) => ctx.renderEmbed?.(t, h), renderFileEmbed: (t, h) => ctx.renderFileEmbed?.(t, h) }),
       SakFind,
       SakWriting.configure({ getCtx: () => ({ opts: ctx.getWriting?.(), check: ctx.checkWriting }) }),
       SakFold.configure({ onChange: (keys) => { if (!suppress) ctx.onFoldChange?.(keys); } }),

@@ -138,6 +138,20 @@
       </div>
     </div>
     <div class="doc-wrap" id="doc-wrap">
+      <div class="pdf-view" id="pdf-view" hidden>
+        <div class="pdf-bar" role="toolbar" aria-label="PDF">
+          <span class="pdf-name" id="pdf-name"></span>
+          <span class="pdf-find"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/></svg><input id="pdf-find" placeholder="Find in this PDF" spellcheck="false" autocomplete="off"><span class="muted" id="pdf-count"></span><button type="button" class="icon-btn" id="pdf-prev" title="Previous match (Shift+Enter)"><svg viewBox="0 0 20 20"><path d="M5 12l5-5 5 5"/></svg></button><button type="button" class="icon-btn" id="pdf-next" title="Next match (Enter)"><svg viewBox="0 0 20 20"><path d="M5 8l5 5 5-5"/></svg></button></span>
+          <span class="spacer"></span>
+          <span class="muted pdf-page" id="pdf-page"></span>
+          <button type="button" class="icon-btn" id="pdf-out" title="Zoom out (Ctrl+-)"><svg viewBox="0 0 20 20"><path d="M5 10h10"/></svg></button>
+          <button type="button" class="btn small ghost" id="pdf-fit" title="Fit to width">Fit</button>
+          <button type="button" class="icon-btn" id="pdf-in" title="Zoom in (Ctrl+=)"><svg viewBox="0 0 20 20"><path d="M10 5v10M5 10h10"/></svg></button>
+          <button type="button" class="icon-btn" id="pdf-edge" title="Open in Edge’s PDF viewer"><svg viewBox="0 0 20 20"><path d="M11 4h5v5M16 4l-7 7M14 12v4H4V6h4"/></svg></button>
+          <button type="button" class="icon-btn" id="pdf-close" title="Close (Esc)"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+        </div>
+        <div class="pdf-body"><div class="pdf-scroll" id="pdf-scroll"></div></div>
+      </div>
       <div class="empty" id="empty-state">
         <svg viewBox="0 0 120 90" width="120"><rect x="18" y="10" width="64" height="74" rx="8" class="e1"/><rect x="38" y="4" width="64" height="74" rx="8" class="e2"/><path d="M50 24h40M50 34h30M50 44h36M50 54h22" class="e3"/></svg>
         <h2>Nothing open</h2>
@@ -439,6 +453,7 @@
       <h2>General <span class="muted set-scope">on this computer</span></h2>
       <div class="set-grid">
         <label for="set-colw">Column width</label><span class="row"><input type="range" id="set-colw" data-pref="columnWidth" min="360" max="900" step="20"><span id="set-colw-v" class="muted"></span></span>
+        <label for="set-rerank">Search</label><span><label class="check"><input type="checkbox" id="set-rerank" data-pref="rerank"> Re-rank the best matches by reading them (ms-marco MiniLM)</label><span class="muted set-help">A small language model reads the top 20 results against what you typed and puts the most relevant first. It runs on this computer; nothing is sent anywhere.</span></span>
         <label for="set-hover">Link previews</label><label class="check"><input type="checkbox" id="set-hover" data-pref="hoverPreviews"> Show a preview when hovering a link</label>
         <label>Bars</label><span class="set-col"><label class="check"><input type="checkbox" data-pref="formatBar"> Formatting bar</label><label class="check"><input type="checkbox" data-pref="statusBar"> Status bar</label></span>
         <label for="set-lines">Code mode</label><label class="check"><input type="checkbox" id="set-lines" data-pref="lineNumbers"> Show line numbers</label>

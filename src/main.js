@@ -6,6 +6,7 @@ import { createRichEditor } from './rich.js';
 import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
+import { Reranker } from './rerank.js';
 import { parseValueRef, lookupValue, embedMarkdown, embedCatalog, findSection, parseTables, valueRefFor } from './embeds.js';
 import { VOCAB_STARTER, slugTag, normPhrase } from './vocab.js';
 import { marked } from 'marked';
@@ -83,7 +84,7 @@ function toast(msg, { action, onAction, bad, ms = 3800 } = {}) {
 const popupParams = (() => { const m = /^#popup=([^&]*)(?:&h=(.*))?$/.exec(location.hash); return m ? { path: decodeURIComponent(m[1]), heading: m[2] ? decodeURIComponent(m[2]) : null } : null; })();
 const IS_POPUP = !!popupParams;
 /** Settings that belong to this computer (the folder's settings live in .sak/settings.json). */
-const PREF_DEFAULTS = { pinsOpen: true, theme: 'system', fontSize: 16, uiFont: '', uiSize: 14, textFont: '', monoFont: '', monoSize: 14, accent: '', lineNumbers: false, keys: {}, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
+const PREF_DEFAULTS = { pinsOpen: true, theme: 'system', fontSize: 16, uiFont: '', uiSize: 14, textFont: '', monoFont: '', monoSize: 14, accent: '', lineNumbers: false, keys: {}, rerank: true, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
 const prefs = { ...PREF_DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('sak.prefs') || '{}'); } catch { return {}; } })() };
 if (!localStorage.getItem('sak.prefs') && localStorage.getItem('sak.theme')) prefs.theme = localStorage.getItem('sak.theme');
 prefs.writing = { ...WRITING_DEFAULTS, ...(prefs.writing || {}) };
@@ -478,6 +479,7 @@ function initUi() {
     onDropFiles: (files) => handleDropFiles(files),
     loadAsset: (src) => (state.current ? assetUrl(joinPath(dirOf(state.current.path), src)).then((u) => u || assetUrl(findAsset(src))) : Promise.resolve(null)),
     renderEmbed: (t, hd) => renderEmbed(t, hd),
+    renderFileEmbed: (t, hd) => (/\.pdf$/i.test(t) ? renderPdfEmbed(t, hd) : null),
     resolveValue: (ref) => resolveValue(ref),
     onOpenValue: (ref) => { const r = resolveValue(ref); if (r) openNote(r.path); },
     getEmbeds: () => embedCatalogAll(),
@@ -485,6 +487,7 @@ function initUi() {
   });
   initFormatBar();
   initHelp();
+  initPdf();
   $('#pins-head').onclick = () => { setPref('pinsOpen', !prefs.pinsOpen); renderPins(); };
 
   // side tabs
@@ -981,9 +984,86 @@ function buildMenu(m, items) {
   };
 }
 
-async function openAsset(p) {
+async function openAsset(p, opts) {
+  if (/\.pdf$/i.test(p)) return openPdf(p, opts);
   const url = await assetUrl(p);
   if (url) window.open(url, '_blank');
+}
+
+// ---------------------------------------------------------------- inline PDFs
+let pdfApi = null, pdfPath = null;
+async function openPdf(p, { page, find } = {}) {
+  const view = $('#pdf-view');
+  closePdf();
+  pdfPath = p;
+  view.hidden = false;
+  $('#pdf-name').textContent = baseName(p);
+  $('#pdf-name').title = p;
+  $('#pdf-count').textContent = '';
+  $('#pdf-page').textContent = '';
+  $('#crumbs').replaceChildren(h('span', { class: 'cur' }, p));
+  try {
+    const bytes = new Uint8Array(await (await state.vault.readFile(p)).arrayBuffer());
+    const { createPdfViewer } = await import('./pdfview.js');
+    if (pdfPath !== p) return;
+    pdfApi = await createPdfViewer($('#pdf-scroll'), bytes, {
+      onFind: (m) => { const q = $('#pdf-find').value.trim(); $('#pdf-count').textContent = !q ? '' : m.total ? `${m.current} of ${m.total}` : 'No matches'; },
+      onPage: (n, total) => { $('#pdf-page').textContent = `Page ${n} of ${total}`; },
+    });
+    $('#pdf-page').textContent = `Page 1 of ${pdfApi.pages}`;
+    if (page) setTimeout(() => pdfApi?.goTo(page), 200);
+    if (find) { $('#pdf-find').value = find; setTimeout(() => pdfApi?.find(find), 300); }
+    $('#pdf-find').focus();
+  } catch (e) {
+    console.error(e);
+    $('#pdf-scroll').replaceChildren(h('div', { class: 'hint' }, `Couldn’t show this PDF: ${e.message || e}`));
+  }
+}
+function closePdf() {
+  pdfApi?.destroy();
+  pdfApi = null;
+  if (!pdfPath) return;
+  pdfPath = null;
+  $('#pdf-view').hidden = true;
+  $('#pdf-find').value = '';
+  renderCrumbs();
+}
+function initPdf() {
+  const f = $('#pdf-find');
+  f.addEventListener('input', debounce(() => pdfApi?.find(f.value.trim()), 150));
+  f.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); pdfApi?.find(f.value.trim(), { previous: e.shiftKey }); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (f.value) { f.value = ''; pdfApi?.find(''); } else closePdf(); }
+  });
+  $('#pdf-next').onclick = () => pdfApi?.find(f.value.trim());
+  $('#pdf-prev').onclick = () => pdfApi?.find(f.value.trim(), { previous: true });
+  $('#pdf-in').onclick = () => pdfApi?.zoom(1);
+  $('#pdf-out').onclick = () => pdfApi?.zoom(-1);
+  $('#pdf-fit').onclick = () => pdfApi?.zoom('width');
+  $('#pdf-close').onclick = () => closePdf();
+  $('#pdf-edge').onclick = async () => { const u = pdfPath && await assetUrl(pdfPath); if (u) window.open(u, '_blank'); };
+  $('#pdf-view').addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); e.stopPropagation(); f.focus(); f.select(); }
+    else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) { e.preventDefault(); pdfApi?.zoom(1); }
+    else if ((e.ctrlKey || e.metaKey) && e.key === '-') { e.preventDefault(); pdfApi?.zoom(-1); }
+    else if (e.key === 'Escape' && e.target === document.body) closePdf();
+  }, true);
+}
+/** ![[file.pdf]] in a note: a card with the first page; click opens the PDF here. */
+function renderPdfEmbed(target, hash) {
+  const p = joinPath(dirOf(state.current?.path || ''), target);
+  const page = Number(/page=(\d+)/.exec(hash || '')?.[1]) || null;
+  const card = h('div', { class: 'pdf-embed', title: `Open ${baseName(target)}`, contenteditable: 'false' }, h('div', { class: 'pe-ph' }, 'PDF'), h('div', {}, h('div', { class: 'pe-t' }, baseName(target)), h('div', { class: 'pe-s' }, state.files.has(p) ? 'Click to open it here' : 'File not found')));
+  card.addEventListener('mousedown', (e) => { if (e.button === 0) { e.preventDefault(); if (state.files.has(p)) openPdf(p, { page }); } });
+  if (state.files.has(p)) (async () => {
+    try {
+      const { pdfThumbnail } = await import('./pdfview.js');
+      const t = await pdfThumbnail(new Uint8Array(await (await state.vault.readFile(p)).arrayBuffer()), 84);
+      card.firstChild.replaceWith(h('img', { src: t.url, alt: '' }));
+      card.querySelector('.pe-s').textContent = `${t.pages} page${t.pages === 1 ? '' : 's'}${page ? ` · opens at page ${page}` : ''} · click to open`;
+    } catch { /* leave the placeholder */ }
+  })();
+  return card;
 }
 
 // ---------------------------------------------------------------- notes: open / save
@@ -1004,6 +1084,7 @@ function showEmpty() {
 }
 
 async function openNote(path, { heading, offset, noHistory, focusTitle, column, highlight, keepFocus } = {}) {
+  closePdf();
   if (!path) return;
   // In column view, opening a note from anywhere but a column starts the columns over
   if (state.miller.on && !column) { state.miller.cols = [{ type: 'note', path }]; state.miller.active = 0; }
@@ -1710,14 +1791,43 @@ function showTag(t) {
 }
 
 // ---------------------------------------------------------------- search pane
-function runSearch() {
+// ---------------------------------------------------------------- reranking (cross-encoder)
+const reranker = new Reranker();
+const RERANK_TOP = 20;
+let rerankSeq = 0;
+/** The text the reranker reads for a result: title, other names, then the passage that matched. */
+function rerankPassage(r, idx) {
+  const n = state.index.notes.get(r.path);
+  const names = n?.aliases?.length ? ` (${n.aliases.join(', ')})` : '';
+  return `${titleOf(r.path)}${names}. ${state.index.snippet(r.path, Math.max(0, idx), idx >= 0 ? 220 : 440)}`;
+}
+const rerankSoon = debounce((q, res, idxs) => {
+  const seq = ++rerankSeq;
+  const top = res.slice(0, RERANK_TOP);
+  reranker.score(q.trim(), top.map((r) => rerankPassage(r, idxs.get(r.path) ?? -1))).then((scores) => {
+    if (!scores || seq !== rerankSeq || $('#search-input').value !== q) return;
+    $('#search-results').dataset.reranked = q;
+    const exact = (r) => titleOf(r.path).toLowerCase() === q.trim().toLowerCase();
+    // a note whose title is exactly what was typed stays first
+    const order = top.map((r, i) => ({ r, s: scores[i], i })).sort((a, b) => exact(b.r) - exact(a.r) || b.s - a.s || a.i - b.i).map((x) => ({ ...x.r, rerank: x.s }));
+    if (order.every((r, i) => r.path === top[i].path)) return;
+    const focused = document.activeElement?.closest?.('#search-results .result')?.dataset.path;
+    runSearch([...order, ...res.slice(RERANK_TOP)]);
+    if (focused) $$('#search-results .result').find((x) => x.dataset.path === focused)?.focus({ preventScroll: true });
+  });
+}, 220);
+
+function runSearch(reranked) {
   const q = $('#search-input').value;
   const box = $('#search-results');
+  if (!reranked) { rerankSeq++; delete box.dataset.reranked; }
   box.replaceChildren();
   if (!q.trim()) { box.append(h('div', { class: 'hint' }, state.searchMode === 'semantic' ? 'Describe what you are looking for, in your own words.' : 'Type to search titles, tags and text.')); return; }
   if (state.searchMode !== 'keyword' && !state.embedder) box.append(h('div', { class: 'hint' }, 'Semantic model still loading: showing keyword matches.'));
-  const res = state.search.search(q, state.searchMode);
-  trackQuery(q, res.length);
+  const res = reranked || state.search.search(q, state.searchMode);
+  if (!reranked) trackQuery(q, res.length);
+  box.classList.toggle('reranked', !!reranked);
+  const idxs = new Map();
   if (!res.length) { box.append(h('div', { class: 'hint' }, 'No matches.'), h('button', { class: 'btn', style: 'margin:6px 10px', onclick: () => newNote(undefined, q.trim(), null, [q.trim()]) }, `New note for “${q.trim()}”`)); return; }
   const terms = [...new Set(res.flatMap((r) => r.kw?.terms || []))].filter((t) => t.length > 1);
   const termRe = terms.length ? new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi') : null;
@@ -1728,6 +1838,7 @@ function runSearch() {
     let hl = null;
     if (termRe) { termRe.lastIndex = 0; const m = termRe.exec(body); if (m) { idx = m.index; hl = new RegExp(`(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}]*(?:${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})[\\p{L}\\p{N}]*`, 'giu'); } }
     if (!hl && idx >= 0) hl = passageRegex(body, idx);
+    idxs.set(r.path, idx);
     const snip = state.index.snippet(r.path, Math.max(0, idx), 90);
     const sHtml = termRe ? esc(snip).replace(termRe, '<mark>$1</mark>') : esc(snip);
     const badges = [r.kw ? h('span', { class: 'badge' }, 'text') : r.lex ? h('span', { class: 'badge' }, 'words') : null, r.sem ? h('span', { class: 'badge sem', title: `similarity ${r.sem.score.toFixed(2)}` }, 'meaning') : null];
@@ -1735,6 +1846,7 @@ function runSearch() {
     box.append(h('div', { class: 'result', tabindex: '0', dataset: { path: r.path }, onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined, highlight: hl }); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
       h('div', { class: 't' }, titleOf(r.path), ...badges), h('div', { class: 'p' }, r.path), h('div', { class: 's', html: sHtml })));
   }
+  if (!reranked && prefs.rerank && res.length > 1 && q.trim().length >= 3) rerankSoon(q, res, idxs);
 }
 
 // ---------------------------------------------------------------- palette
@@ -2775,6 +2887,7 @@ function renderLinkSugg(rebuild = true) {
     }
   }
   list.replaceChildren(...linkEd.sugg.map((s, i) => h('div', { class: 'suggest-item' + (i === linkEd.sel ? ' sel' : ''), onmousedown: (e) => { e.preventDefault(); $('#le-target').value = s.value; linkEd.sel = -1; renderLinkSugg(); $('#le-target').focus(); } }, h('span', {}, s.label), h('small', {}, s.detail || ''))));
+  if (linkEd.sel >= 0) list.children[linkEd.sel]?.scrollIntoView({ block: 'nearest' });
   const res = q && !isExternalUrl(q) ? state.index.resolve(q.split('#')[0], state.current?.path) : null;
   $('#le-hint').textContent = !q ? 'A note name, Note#Heading, #Heading in this note, or a web address' : isExternalUrl(q) ? 'Web link: opens in your browser' : q.startsWith('#') ? 'A heading in this note' : res ? `Links to “${titleOf(res)}”` : `New note “${q.split('#')[0]}” (created when you open the link)`;
 }
@@ -3995,4 +4108,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { fixSafe, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
