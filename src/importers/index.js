@@ -1,6 +1,5 @@
-// Importers: MHT/MHTML, HTML (+ local assets), Word .docx, Markdown/text, and
-// zips of any of these. Everything runs locally.
-import { unzipSync } from 'fflate';
+// Importers: MHT/MHTML, HTML (+ local assets), Word .docx and Markdown/text.
+// Everything runs locally.
 import { distillHtml, htmlToMarkdown, tidy } from '../htmlmd.js';
 import { joinFrontmatter } from '../notes.js';
 import { safeName, joinPath, dirOf, baseName, stem, extOf } from '../vault.js';
@@ -10,26 +9,15 @@ import { blobFromDataTag } from '../assets.js';
 const IMG = /^(png|jpe?g|gif|webp|svg|bmp|avif|tiff?|emf|wmf)$/;
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', avif: 'image/avif' };
 
-/** Expand zips; return [{path, bytes:Uint8Array}] with "/" paths. */
+/** Read the chosen files; return [{path, bytes:Uint8Array}] with "/" paths. */
 async function expand(entries) {
   const out = [];
   for (const e of entries) {
     const bytes = e.bytes || new Uint8Array(await e.file.arrayBuffer());
-    const path = e.path.replace(/\\/g, '/').replace(/^\/+/, '');
-    if (extOf(path) === 'zip') {
-      const files = unzipSync(bytes);
-      const names = Object.keys(files).filter((n) => !n.endsWith('/') && !n.startsWith('__MACOSX/')).map(fixZipName);
-      // "Notebook.zip" containing "Notebook/…" shouldn't become "Notebook/Notebook/…"
-      const selfNamed = names.length && names.every((n) => n.startsWith(stem(path) + '/'));
-      const prefix = selfNamed ? dirOf(path) : dirOf(path) ? dirOf(path) + '/' + stem(path) : stem(path);
-      const inner = Object.entries(files).filter(([n]) => !n.endsWith('/') && !n.startsWith('__MACOSX/')).map(([n, b]) => ({ path: (prefix ? prefix + '/' : '') + fixZipName(n), bytes: b }));
-      out.push(...(await expand(inner)));
-    } else out.push({ path, bytes });
+    out.push({ path: e.path.replace(/\\/g, '/').replace(/^\/+/, ''), bytes });
   }
   return out;
 }
-// Zip names are often CP437; if it decoded as mojibake there's not much we can do, keep as is.
-const fixZipName = (n) => n.replace(/\\/g, '/');
 
 /** Strip a single shared top-level folder so imports don't nest needlessly. */
 function commonRoot(files) {

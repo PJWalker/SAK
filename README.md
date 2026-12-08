@@ -18,7 +18,7 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Duplicates and tags.** New or imported notes that repeat most of an existing note's wording are flagged, with one-click merge (the old title becomes an alias, so links keep working). The Info panel suggests tags from vocabulary terms in the note and from similar notes.
 - **Shared folders.** Per-person data (usage, search log, dismissals, semantic cache) goes in `.sak/<name>.<userId>.json`, so people never overwrite each other's files; SAK reads and merges everyone's.
 - **HTML → Markdown distillation.** Pasting rich text or a web page converts it to clean Markdown, and pasted images are saved as attachments. Importing `.html`/`.mht` runs Mozilla Readability first to keep only the main article.
-- **Import.** `.mht`/`.mhtml`, `.html` (with local images), Word `.docx`, Markdown and text. Zips are unpacked, and folder structure becomes folders.
+- **Import.** `.mht`/`.mhtml`, `.html` (with local images), Word `.docx`, Markdown and text. A chosen folder keeps its subfolders.
 - **Organise.** File tree with drag-and-drop, inline rename and context menus. Also tags with counts, a quick switcher (Ctrl+P), a command palette (Ctrl+/), a graph view, back/forward buttons (Ctrl+[ / Ctrl+]), light and dark themes, and an outline and properties panel.
 
 - **Links.** Clicking a link opens it in both modes: notes in the same pane, web links in a new browser tab. Middle-click opens a note in a small window with no sidebars. Ctrl+K (or right-click › *Edit link*) creates, edits or removes a link. Hovering a link shows a preview card. `[[Note#Heading]]` autocompletes headings.
@@ -94,7 +94,7 @@ node tests/e2e/editing.mjs  # links, menus, refactoring, folder notes, find/repl
 | `src/clipper.js` | Clip to SAK bookmarklet (built into a `javascript:` link) |
 | `src/refactor.js` | Extract section / merge linked note |
 | `src/findreplace.js` | Find and replace matching |
-| `src/importers/` | MHT, HTML, DOCX, zip |
+| `src/importers/` | MHT, HTML, DOCX |
 | `scripts/prepare-model.mjs` | Downloads (pinned, SHA-256 checked), verifies and packs the two models |
 
 ## Licences

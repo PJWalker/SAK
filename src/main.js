@@ -1957,7 +1957,7 @@ async function handleDropFiles(files, view, pos) {
   const cur = state.current;
   if (!cur) return;
   const dir = dirOf(cur.path);
-  const notesLike = files.filter((f) => /\.(zip|mht|mhtml|html?|docx)$/i.test(f.name));
+  const notesLike = files.filter((f) => /\.(mht|mhtml|html?|docx)$/i.test(f.name));
   if (notesLike.length) { openImport(dir, notesLike.map((f) => ({ path: f.name, file: f }))); return; }
   const parts = [];
   for (const f of files) {
