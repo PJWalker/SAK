@@ -29,6 +29,10 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Calculations.** `#: 3ft * 4ft` shows `12 ft^2`; `#=: 2 * (3ft + 4ft)` shows the working; `$rate = $150/hr` defines a variable for later lines; `{{Rates#Single > Fortnightly}}` uses a data-table value; ```` ```math ```` blocks show a result per line. Powered by math.js, bundled.
 - **Update rates.** Settings › *Update rates…* reads DSS Social Security Guide rates pages saved in Edge (Ctrl+S, `.html` or `.mht`) or a pasted table, and writes each rates table as a data table in a note in `Rates/`. It previews which figures changed, keeps your own text in those notes, and can be undone. Nothing is downloaded.
 - **Clip to SAK bookmarklet.** Settings › *Clip web pages* has a button to drag to Edge's favourites bar. On any page it copies the page (or the selection) as clean Markdown, stripping navigation, ads, styling, tracking parameters, layout tables and web images, with `source`/`clipped` front matter. Pasting it into a new note sets the title and front matter. Built from `src/clipper.js` at build time; it runs only on the page and sends nothing.
+- **Search jumps to the match.** Opening a result scrolls to the matching passage and highlights it until you type.
+- **Start screen.** Pinned notes (tree context menu › *Pin to start screen*) and your recent notes.
+- **Folding.** Hover a heading to fold its section (WYSIWYG), or use the fold gutter in Code mode; *Fold/Unfold all sections* in the palette.
+- **Printing** prints just the note (palette › *Print this note*).
 - **Missing pages.** Command palette › *Missing pages* lists links to notes that don't exist, who links to them, and a Create button.
 - **Pasting Markdown** text into WYSIWYG formats it.
 - **Slow or synced drives.** Writes, reads and renames that fail because a sync client is holding a file are retried for about six seconds before an error shows. A drive that's slow to show our own write never looks like a conflict.

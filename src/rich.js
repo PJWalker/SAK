@@ -334,6 +334,83 @@ const SakFind = Extension.create({
   },
 });
 
+// ---------------------------------------------------------------- collapsible headings
+// A chevron beside each top-level heading folds everything under it, up to the
+// next heading of the same or a higher level. Folding is view-only: the Markdown
+// is unchanged.
+export const foldKey = new PluginKey('sakFold');
+function foldRanges(doc, folded) {
+  const tops = [];
+  doc.forEach((node, offset) => tops.push({ node, pos: offset }));
+  const out = [];
+  tops.forEach((t, i) => {
+    if (t.node.type.name !== 'heading') return;
+    const level = t.node.attrs.level;
+    let j = i + 1;
+    while (j < tops.length && !(tops[j].node.type.name === 'heading' && tops[j].node.attrs.level <= level)) j++;
+    out.push({ pos: t.pos, level, folded: folded.has(t.pos), hide: tops.slice(i + 1, j), empty: j === i + 1 });
+  });
+  return out;
+}
+const SakFold = Extension.create({
+  name: 'sakFold',
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: foldKey,
+      state: {
+        init: () => new Set(),
+        apply(tr, set) {
+          const meta = tr.getMeta(foldKey);
+          if (meta === 'reset') return new Set();
+          let next = set;
+          if (tr.docChanged && set.size) {
+            next = new Set();
+            for (const p of set) { const m = tr.mapping.mapResult(p); if (!m.deleted && tr.doc.nodeAt(m.pos)?.type.name === 'heading') next.add(m.pos); }
+          }
+          if (meta && typeof meta.toggle === 'number') { next = new Set(next); next.has(meta.toggle) ? next.delete(meta.toggle) : next.add(meta.toggle); }
+          if (meta && meta.all !== undefined) { next = new Set(); if (meta.all) tr.doc.forEach((n, o) => { if (n.type.name === 'heading') next.add(o); }); }
+          return next;
+        },
+      },
+      props: {
+        decorations(state) {
+          const folded = foldKey.getState(state);
+          const decos = [];
+          for (const r of foldRanges(state.doc, folded)) {
+            if (r.empty) continue;
+            decos.push(Decoration.widget(r.pos + 1, (view) => {
+              const b = document.createElement('button');
+              b.className = 'fold-toggle' + (r.folded ? ' folded' : '');
+              b.contentEditable = 'false';
+              b.tabIndex = -1;
+              b.title = r.folded ? 'Show this section' : 'Fold this section';
+              b.innerHTML = '<svg viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg>';
+              b.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); view.dispatch(view.state.tr.setMeta(foldKey, { toggle: r.pos })); });
+              return b;
+            }, { side: -1, key: `fold-${r.pos}-${r.folded}`, ignoreSelection: true }));
+            if (r.folded) {
+              decos.push(Decoration.node(r.pos, r.pos + state.doc.nodeAt(r.pos).nodeSize, { class: 'is-folded', 'data-hidden': String(r.hide.length) }));
+              for (const t of r.hide) decos.push(Decoration.node(t.pos, t.pos + t.node.nodeSize, { class: 'fold-hidden' }));
+            }
+          }
+          return decos.length ? DecorationSet.create(state.doc, decos) : null;
+        },
+      },
+      // typing or moving into a folded section opens it
+      appendTransaction(trs, old, state) {
+        const folded = foldKey.getState(state);
+        if (!folded.size || !trs.some((t) => t.selectionSet || t.docChanged)) return null;
+        const { from } = state.selection;
+        for (const r of foldRanges(state.doc, folded)) {
+          if (!r.folded) continue;
+          if (r.hide.some((t) => from > t.pos && from < t.pos + t.node.nodeSize)) return state.tr.setMeta(foldKey, { toggle: r.pos });
+        }
+        return null;
+      },
+    })];
+  },
+});
+
 // ---------------------------------------------------------------- [[ and # autocomplete
 function fuzzyScore(q, label) {
   if (!q) return 0;
@@ -469,6 +546,7 @@ export function createRichEditor(parent, ctx) {
       TableKit.configure({ table: { resizable: false } }),
       WikiLink.configure({ resolve: (t) => ctx.getIndex().resolve(t, ctx.getPath()), loadAsset: (src) => ctx.loadAsset(src), onOpen: (l, o) => ctx.onOpenLink(l, o), renderEmbed: (t, h) => ctx.renderEmbed?.(t, h) }),
       SakFind,
+      SakFold,
       SakCalc,
       DataRef.configure({ resolveValue: (ref) => ctx.resolveValue?.(ref), onOpen: (ref) => ctx.onOpenValue?.(ref) }),
       SakDecorations.configure({ getCtx: () => ({ index: ctx.getIndex(), path: ctx.getPath() }) }),
@@ -591,6 +669,7 @@ export function createRichEditor(parent, ctx) {
     kind: 'rich',
     setMarkdown(md) {
       suppress = true;
+      editor.view.dispatch(editor.state.tr.setMeta(foldKey, 'reset'));
       editor.commands.setContent(md || '', { contentType: 'markdown', emitUpdate: false });
       editor.commands.setTextSelection(1);
       suppress = false;
@@ -702,6 +781,8 @@ export function createRichEditor(parent, ctx) {
     isActive: (name, attrs) => editor.isActive(name, attrs),
     can: (cmd) => { try { const c = editor.can().chain(); return ({ rowAbove: () => c.addRowBefore(), delRow: () => c.deleteRow(), delCol: () => c.deleteColumn(), undo: () => c.undo(), redo: () => c.redo() })[cmd]?.().run() ?? true; } catch { return false; } },
     inTable: () => editor.isActive('table'),
+    foldAll: (on) => editor.view.dispatch(editor.state.tr.setMeta(foldKey, { all: !!on })),
+    foldedCount: () => foldKey.getState(editor.state).size,
     undo: () => editor.chain().focus().undo().run(),
     redo: () => editor.chain().focus().redo().run(),
     findSet(re) { editor.view.dispatch(editor.state.tr.setMeta(findKey, re)); return findKey.getState(editor.state).matches.length; },

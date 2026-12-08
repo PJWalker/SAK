@@ -109,6 +109,10 @@
         <h2>Nothing open</h2>
         <p>Pick a note on the left, or press <kbd>Ctrl</kbd> <kbd>P</kbd> to jump to one.</p>
         <div class="row"><button class="btn primary" id="empty-new">New note</button></div>
+        <div class="home-lists" id="home-lists">
+          <section id="home-pinned" hidden><h3>Pinned</h3><div class="home-list" id="home-pinned-list"></div></section>
+          <section id="home-recent" hidden><h3>Recent</h3><div class="home-list" id="home-recent-list"></div></section>
+        </div>
       </div>
       <div class="doc" id="doc" hidden>
         <div class="pane-edit" id="pane-edit">
@@ -286,6 +290,7 @@
       <li>Conversions and functions: <code>`#: 5 km to mi`</code>, <code>`#: 15% * $80`</code>, <code>`#: round($1000 / 7, 2)`</code>, <code>`#: sqrt(16)`</code>.</li>
     </ul>
     <h3>Keeping notes current</h3>
+    <p class="muted">Opening a search result jumps to the matching passage and highlights it. Right-click a note in the file list › <b>Pin to start screen</b>; pinned and recent notes show when no note is open. Hover a heading and click its arrow to fold the section (or use <b>Fold all sections</b>); folding never changes the file. <b>Print this note</b> (command palette, or Print in Edge’s menu) prints just the note, without the app around it.</p>
     <p class="muted"><b>Missing pages</b> (command palette) lists links to notes that don't exist yet, with who links to them and a Create button. <b>Review queue</b> lists the notes you use most and haven't confirmed lately; <b>Still right</b> under a note's title marks it checked. Mentions of other notes' titles or aliases are underlined automatically. Add <code>autolink: false</code> to a note's front matter to opt it out, and <code>aliases: [..]</code> to give it more names.</p>
     <div class="actions"><button class="btn primary">Got it</button></div>
   </form>

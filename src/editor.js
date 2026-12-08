@@ -5,7 +5,7 @@ import { EditorView, keymap, drawSelection, highlightActiveLine, dropCursor, rec
 import { EditorState, Compartment, EditorSelection, StateField, StateEffect } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching } from '@codemirror/language';
+import { syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldGutter, foldKeymap, codeFolding, foldAll, unfoldAll } from '@codemirror/language';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { tags as t } from '@lezer/highlight';
@@ -242,6 +242,8 @@ export function createEditor(parent, ctx) {
         highlightSpecialChars(), history(), drawSelection(), dropCursor(), EditorState.allowMultipleSelections.of(true),
         indentOnInput(), bracketMatching(), closeBrackets(), rectangularSelection(), crosshairCursor(), highlightActiveLine(), highlightSelectionMatches(),
         markdown({ base: markdownLanguage, addKeymap: true }),
+        codeFolding({ placeholderText: '…' }),
+        foldGutter({ markerDOM: (open) => { const s = document.createElement('span'); s.className = 'cm-fold-marker' + (open ? '' : ' folded'); s.title = open ? 'Fold this section' : 'Show this section'; s.innerHTML = '<svg viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg>'; return s; } }),
         syntaxHighlighting(hl),
         autocompletion({ override: [completions], icons: false, activateOnTyping: true }),
         mkPlugin(wikiDeco), mkPlugin(tagDeco), mentions, frontmatterPlugin, findField, curFindDeco, calcPlugin,
@@ -257,7 +259,7 @@ export function createEditor(parent, ctx) {
           { key: 'Mod-k', run: () => { ctx.onEditLink?.(); return true; } },
           { key: 'Alt-Enter', run: linkMentionCmd },
           { key: 'Mod-Enter', run: (v) => { const l = linkAt(v.state, v.state.selection.main.head); if (l) { openLink(l); return true; } return false; } },
-          ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab,
+          ...closeBracketsKeymap, ...foldKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab,
         ]),
         EditorView.updateListener.of((u) => { if (u.docChanged) ctx.onChange(u.state.doc.toString()); }),
         EditorView.domEventHandlers({
@@ -357,6 +359,7 @@ export function createEditor(parent, ctx) {
       v.focus();
     },
     /** Find: set the query (RegExp or null); returns the number of matches. */
+    foldAll(on) { (on ? foldAll : unfoldAll)(view); },
     findSet(re) { view.dispatch({ effects: setFind.of(re) }); return view.state.field(findField).matches.length; },
     findInfo() { const f = view.state.field(findField); const sel = view.state.selection.main; return { count: f.matches.length, index: f.matches.findIndex((m) => m.index === sel.from && m.index + m.length === sel.to) }; },
     findGo(dir = 1) {

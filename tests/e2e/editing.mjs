@@ -618,6 +618,71 @@ await step('attachments folders are hidden; unused ones can be cleaned up with u
   await until(() => __sak.files.has('Pics/attachments/unused.png'));
 });
 
+await step('search opens a result at the matching passage, highlighted', async () => {
+  const filler = Array.from({ length: 60 }, (_, i) => `Filler paragraph ${i} about unrelated matters.`).join('\n\n');
+  await write('Deep.md', `# Deep\n\n${filler}\n\nThe zebracrossing procedure is explained here.\n`);
+  await page.keyboard.press('Control+Shift+f');
+  await page.fill('#search-input', 'zebracrossing');
+  await until(() => [...document.querySelectorAll('#search-results .result')].some((r) => r.dataset.path === 'Deep.md'));
+  await page.click('#search-results .result[data-path="Deep.md"]');
+  await until(() => __sak.current?.path === 'Deep.md' && !!document.querySelector('#pane-edit.search-flash .find-cur'));
+  await page.waitForTimeout(400);
+  const vis = await ev(() => { const r = document.querySelector('.find-cur').getBoundingClientRect(); const p = document.querySelector('#pane-edit').getBoundingClientRect(); return r.top >= p.top && r.bottom <= p.bottom; });
+  if (!vis) throw new Error('match not scrolled into view');
+  if ((await ev(() => document.querySelector('.find-cur').textContent.toLowerCase())) !== 'zebracrossing') throw new Error('wrong match');
+  await page.screenshot({ path: shots + '/e24-search-jump.png' });
+  // typing clears the highlight
+  await page.keyboard.press('End');
+  await page.keyboard.type('!');
+  await until(() => !document.querySelector('.find-hit') && !document.querySelector('#pane-edit.search-flash'));
+});
+
+await step('start screen shows pinned and recent notes', async () => {
+  await ev(() => __sakTest.togglePin('Calc.md'));
+  await open('Toolbar.md');
+  await ev(() => __sakTest.showEmpty());
+  const lists = await ev(() => ({ pinned: [...document.querySelectorAll('#home-pinned-list .home-item')].map((x) => x.dataset.path), recent: [...document.querySelectorAll('#home-recent-list .home-item')].map((x) => x.dataset.path) }));
+  if (lists.pinned.join() !== 'Calc.md') throw new Error('pinned ' + lists.pinned);
+  if (lists.recent[0] !== 'Toolbar.md' || lists.recent.includes('Calc.md')) throw new Error('recent ' + lists.recent);
+  await page.screenshot({ path: shots + '/e25-home.png' });
+  await page.click('#home-recent-list .home-item[data-path="Toolbar.md"]');
+  await until(() => __sak.current?.path === 'Toolbar.md');
+  await ev(() => __sakTest.showEmpty());
+  await page.hover('#home-pinned-list .home-item');
+  await page.click('#home-pinned-list .home-unpin');
+  await until(() => document.querySelector('#home-pinned').hidden);
+  const saved = await ev(async () => JSON.parse(await (await __sak.vault.readUserMeta('usage')).text()).pins);
+  if (!Array.isArray(saved)) throw new Error('pins not saved');
+});
+
+await step('headings fold in both modes', async () => {
+  await write('Fold.md', '## One\n\nalpha text\n\n### Sub\n\nbeta text\n\n## Two\n\ngamma text\n');
+  await open('Fold.md');
+  await page.hover('.rich h2');
+  await page.click('.rich h2 .fold-toggle');
+  await until(() => [...document.querySelectorAll('.rich p')].filter((p) => p.offsetParent).map((p) => p.textContent).join() === 'gamma text');
+  if ((await ev(() => document.querySelector('.rich h2.is-folded').dataset.hidden)) !== '3') throw new Error('hidden count');
+  await page.screenshot({ path: shots + '/e26-fold.png' });
+  if (!(await ev(() => __sakTest.docText())).includes('beta text')) throw new Error('fold changed the text');
+  await page.click('.rich h2 .fold-toggle');
+  await until(() => [...document.querySelectorAll('.rich p')].filter((p) => p.offsetParent).length === 3);
+  await ev(() => __sakTest.setMode('code'));
+  await until(() => document.querySelectorAll('.cm-fold-marker').length >= 2);
+  await page.locator('.cm-fold-marker:visible').first().click();
+  await until(() => !!document.querySelector('.cm-foldPlaceholder'));
+  if (await ev(() => [...document.querySelectorAll('.cm-line')].some((l) => l.textContent.includes('alpha text')))) throw new Error('code fold');
+  await ev(() => __sakTest.setMode('rich'));
+});
+
+await step('print shows just the note', async () => {
+  await open('Calc.md');
+  await page.emulateMedia({ media: 'print' });
+  const r = await ev(() => ({ side: getComputedStyle(document.querySelector('.sidebar')).display, top: getComputedStyle(document.querySelector('.topbar')).display, bar: getComputedStyle(document.querySelector('#fmt-bar')).display, doc: !!document.querySelector('.ProseMirror').offsetParent }));
+  await page.pdf({ path: shots + '/e27-print.pdf' });
+  await page.emulateMedia({ media: 'screen' });
+  if (r.side !== 'none' || r.top !== 'none' || r.bar !== 'none' || !r.doc) throw new Error(JSON.stringify(r));
+});
+
 await step('no unexpected network requests or errors', async () => { if (errors.length) throw new Error(errors.join(' | ')); });
 console.log(errors.length ? '\nERRORS:\n' + errors.join('\n') : '\nno errors');
 await b.close();

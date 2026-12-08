@@ -106,6 +106,7 @@ const state = {
   settings: { attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true, ratesFolder: 'Rates' },
   usage: {}, // path -> {opens, last, since}, everyone's opens summed
   myUsage: {}, // this person's own counts (.sak/usage.<userId>.json)
+  pins: [], // this person's pinned notes (same file)
   log: [], // search log, everyone's (.sak/search-log.<userId>.json)
   dismissed: { gaps: [], dupes: [], phrasings: [] },
   dupes: [], // [{a, b, score}]
@@ -226,8 +227,10 @@ async function openVault(vault, seed = false) {
   vault.onSlow = () => { if (state.current?.dirty || saveBusy) { $('#save-state').textContent = 'Saving…'; $('#save-state').classList.add('dirty'); } };
   await loadSettings();
   await loadMeta();
+  renderHome();
   setStatus('Reading notes…', true);
   await scan(true);
+  renderHome();
   if (seed && state.index.notes.size === 0) await seedWelcome();
   renderTree();
   renderTags();
@@ -623,7 +626,7 @@ function wireTree(tree) {
     ];
     if (it && isDir && it.dataset.note) items.push(null, ['Open folder note', () => openNote(it.dataset.note)], ['Open in a window', () => openPopup(it.dataset.note)], ['Unlink folder note…', () => unlinkFolderNote(it)], ['Delete folder note', () => del(it.dataset.note, false)]);
     else if (it && isDir) items.push(null, ['Add folder note', () => addFolderNote(p)]);
-    if (it && !isDir && isNote(p)) items.push(null, ['Open in a window', () => openPopup(p)], ['Turn into a folder note', () => makeFolderNote(p)]);
+    if (it && !isDir && isNote(p)) items.push(null, [state.pins.includes(p) ? 'Unpin from start screen' : 'Pin to start screen', () => togglePin(p)], ['Open in a window', () => openPopup(p)], ['Turn into a folder note', () => makeFolderNote(p)]);
     if (it) items.push(null, ['Rename', () => inlineRename(it)], ['Duplicate', () => duplicate(p)], [isDir ? 'Delete folder' : 'Delete', () => del(p, isDir), 'danger']);
     showMenu(e, items);
   });
@@ -767,6 +770,7 @@ function showEmpty() {
   $('#note-banner').replaceChildren();
   $('#doc').hidden = true;
   $('#empty-state').hidden = false;
+  renderHome();
   hideBanner();
   $('#crumbs').replaceChildren();
   $('#save-state').textContent = '';
@@ -776,11 +780,11 @@ function showEmpty() {
   $$('.tree-item.active').forEach((x) => x.classList.remove('active'));
 }
 
-async function openNote(path, { heading, offset, noHistory, focusTitle, column } = {}) {
+async function openNote(path, { heading, offset, noHistory, focusTitle, column, highlight } = {}) {
   if (!path) return;
   // In column view, opening a note from anywhere but a column starts the columns over
   if (state.miller.on && !column) { state.miller.cols = [{ type: 'note', path }]; state.miller.active = 0; }
-  if (state.current?.path === path) { if (state.miller.on) renderColumns(); if (heading) scrollToHeading(heading); else if (offset != null) scrollToOffset(offset); return; }
+  if (state.current?.path === path) { if (state.miller.on) renderColumns(); if (heading) scrollToHeading(heading); else if (highlight) flashPassage(highlight, offset); else if (offset != null) scrollToOffset(offset); return; }
   await saveNow();
   if (state.current?.dirty && saveNow.lastErr && Date.now() - saveNow.lastErr < 10000) { toast('This note couldn’t be saved yet, so it stays open. Try again in a moment.', { bad: true }); return; }
   let text = state.index.text.get(path);
@@ -813,10 +817,11 @@ async function openNote(path, { heading, offset, noHistory, focusTitle, column }
   $('#save-state').classList.remove('dirty');
   $('#pane-edit').scrollTop = 0;
   if (heading) setTimeout(() => scrollToHeading(heading), 50);
-  else if (offset != null) setTimeout(() => scrollToOffset(offset), 50);
+  else if (offset != null && !highlight) setTimeout(() => scrollToOffset(offset), 50);
   if (focusTitle) { $('#title-input').focus(); $('#title-input').select(); }
   else focusDoc();
   refreshFind();
+  if (highlight) setTimeout(() => flashPassage(highlight, offset), 60);
 }
 
 
@@ -846,6 +851,7 @@ const debouncedInspector = debounce(() => { renderInspector(); renderTags(); ren
 const debouncedVocab = debounce(() => refreshVocab(), 600);
 
 function onEditorChange(text) {
+  if (flashTimer) clearFlash();
   const cur = state.current;
   if (!cur) return;
   cur.text = text;
@@ -1091,7 +1097,7 @@ async function movePath(from, to) {
   for (const d of [...state.openDirs]) if (d === from || d.startsWith(from + '/')) { state.openDirs.delete(d); state.openDirs.add(to + d.slice(from.length)); }
   const cur = state.current?.path;
   state.current = null;
-  for (const [o, nw] of mapping) { state.index.delete(o); state.search.remove(o); state.files.delete(o); if (state.usage[o]) { state.usage[nw] = state.usage[o]; delete state.usage[o]; } if (state.myUsage?.[o]) { state.myUsage[nw] = state.myUsage[o]; delete state.myUsage[o]; saveMetaSoon(); } }
+  for (const [o, nw] of mapping) { state.index.delete(o); state.search.remove(o); state.files.delete(o); if (state.usage[o]) { state.usage[nw] = state.usage[o]; delete state.usage[o]; } if (state.myUsage?.[o]) { state.myUsage[nw] = state.myUsage[o]; delete state.myUsage[o]; saveMetaSoon(); } const pi = state.pins.indexOf(o); if (pi >= 0) { state.pins[pi] = nw; saveMetaSoon(); } }
   await scan();
   renderTree();
   if (cur && mapping.has(cur)) await openNote(mapping.get(cur), { noHistory: true });
@@ -1428,12 +1434,14 @@ function runSearch() {
     const text = state.index.text.get(r.path) || '';
     const { body } = splitFrontmatter(text);
     let idx = r.sem && !r.kw ? r.sem.start : -1;
-    if (termRe) { termRe.lastIndex = 0; const m = termRe.exec(body); if (m) idx = m.index; }
+    let hl = null;
+    if (termRe) { termRe.lastIndex = 0; const m = termRe.exec(body); if (m) { idx = m.index; hl = new RegExp(`(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}]*(?:${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})[\\p{L}\\p{N}]*`, 'giu'); } }
+    if (!hl && idx >= 0) hl = passageRegex(body, idx);
     const snip = state.index.snippet(r.path, Math.max(0, idx), 90);
     const sHtml = termRe ? esc(snip).replace(termRe, '<mark>$1</mark>') : esc(snip);
     const badges = [r.kw ? h('span', { class: 'badge' }, 'text') : r.lex ? h('span', { class: 'badge' }, 'words') : null, r.sem ? h('span', { class: 'badge sem', title: `similarity ${r.sem.score.toFixed(2)}` }, 'meaning') : null];
     const rank = res.indexOf(r);
-    box.append(h('div', { class: 'result', tabindex: '0', dataset: { path: r.path }, onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined }); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
+    box.append(h('div', { class: 'result', tabindex: '0', dataset: { path: r.path }, onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined, highlight: hl }); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
       h('div', { class: 't' }, titleOf(r.path), ...badges), h('div', { class: 'p' }, r.path), h('div', { class: 's', html: sHtml })));
   }
 }
@@ -1452,6 +1460,10 @@ const COMMANDS = [
   ['vocab', 'Edit vocabulary (synonyms, acronyms, lay terms)', '', () => openVocabulary()],
   ['gaps', 'Search gaps: searches that found nothing', '', () => openGaps()],
   ['review', 'Review queue: notes to re-check', '', () => openReviewQueue()],
+  ['print', 'Print this note', '', () => window.print()],
+  ['pin', 'Pin or unpin this note on the start screen', '', () => state.current && togglePin(state.current.path)],
+  ['fold', 'Fold all sections', '', () => ed()?.foldAll(true)],
+  ['unfold', 'Unfold all sections', '', () => ed()?.foldAll(false)],
   ['orphans', 'Clean up unused attachments', '', () => openOrphans()],
   ['missing', 'Missing pages: links to notes that don’t exist', '', () => openMissingPages()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
@@ -1839,7 +1851,7 @@ async function readAllUserMeta(base) {
 const createNoteSafe = (path, text) => state.vault.createFile(path, text);
 
 async function loadMeta() {
-  state.usage = {}; state.myUsage = {}; state.log = []; state.dismissed = { gaps: [], dupes: [], phrasings: [] }; state.dupes = [];
+  state.usage = {}; state.myUsage = {}; state.pins = []; state.log = []; state.dismissed = { gaps: [], dupes: [], phrasings: [] }; state.dupes = [];
   const me = userId();
   for (const { userId: u, file } of await readAllUserMeta('usage')) {
     try {
@@ -1849,13 +1861,13 @@ async function loadMeta() {
         t.opens += x.opens || 0; t.last = Math.max(t.last, x.last || 0);
         if (u === me) { t.since = x.since || 0; state.myUsage[p] = x; }
       }
-      if (u === me) Object.assign(state.dismissed, d.dismissed || {});
+      if (u === me) { Object.assign(state.dismissed, d.dismissed || {}); state.pins = Array.isArray(d.pins) ? d.pins : []; }
     } catch { /* ignore a damaged file */ }
   }
   for (const { file } of await readAllUserMeta('search-log')) { try { state.log.push(...(JSON.parse(await file.text()) || []).map((x) => ({ ...x, mine: false }))); } catch { /* ignore */ } }
   try { const f = await readUserMeta('search-log'); if (f) { const mine = JSON.parse(await f.text()) || []; const keys = new Set(mine.map((x) => x.t + x.q)); state.log = state.log.filter((x) => !keys.has(x.t + x.q)).concat(mine.map((x) => ({ ...x, mine: true }))); } } catch { /* ignore */ }
 }
-const saveMetaSoon = debounce(() => state.vault && writeUserMeta('usage', JSON.stringify({ usage: state.myUsage, dismissed: state.dismissed })), 1500);
+const saveMetaSoon = debounce(() => state.vault && writeUserMeta('usage', JSON.stringify({ usage: state.myUsage, dismissed: state.dismissed, pins: state.pins })), 1500);
 const saveLogSoon = debounce(() => {
   if (!state.vault) return;
   const mine = state.log.filter((x) => x.mine !== false).slice(-3000).map(({ mine, ...x }) => x);
@@ -2042,7 +2054,7 @@ function checkedAge(path) {
 const ageLabel = (days) => (days == null ? 'Not checked yet' : days < 1 ? 'Checked today' : days < 45 ? `Checked ${Math.round(days)} day${Math.round(days) === 1 ? '' : 's'} ago` : days < 600 ? `Checked ${Math.round(days / 30.4)} months ago` : `Checked ${(days / 365).toFixed(1)} years ago`);
 const ageClass = (days) => (days == null ? 'unknown' : days < 183 ? 'fresh' : days < 365 ? 'aging' : 'stale');
 function countOpen(path) {
-  if (state.current?.path !== path || state.usage[path]?.lastOpen === state.current.openedAt) return;
+  if (state.current?.path !== path || (state.current.openedAt && state.usage[path]?.lastOpen === state.current.openedAt)) return;
   state.current.openedAt = Date.now();
   const u = (state.usage[path] ||= { opens: 0, since: 0 });
   const m = (state.myUsage[path] ||= { opens: 0, since: 0 });
@@ -2711,6 +2723,66 @@ const expandFor = () => { const rep = $('#find-r').value; return (m) => expandRe
 function replaceOne() { ed().findReplace(expandFor()); updateFindCount(); }
 function replaceAllInNote() { const n = ed().findReplaceAll(expandFor()); toast(n ? `Replaced ${n}` : 'Nothing to replace'); updateFind(false); }
 
+// ---------------------------------------------------------------- start screen: pinned and recent notes
+function togglePin(p) {
+  const i = state.pins.indexOf(p);
+  if (i >= 0) state.pins.splice(i, 1); else state.pins.unshift(p);
+  saveMetaSoon();
+  toast(i >= 0 ? `Unpinned “${titleOf(p)}”` : `Pinned “${titleOf(p)}” to the start screen`);
+  renderHome();
+}
+function renderHome() {
+  if ($('#empty-state').hidden) return;
+  const item = (p, pinned) => h('div', { class: 'home-item', tabindex: '0', dataset: { path: p }, onclick: (e) => { if (!e.target.closest('.home-unpin')) openNote(p); }, onkeydown: (e) => { if (e.key === 'Enter') openNote(p); }, onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); openPopup(p); } } },
+    h('span', { class: 'home-ic', html: ICON.note }), h('span', { class: 'home-t' }, titleOf(p)), dirOf(p) ? h('span', { class: 'home-p' }, dirOf(p)) : null,
+    pinned ? h('button', { class: 'icon-btn home-unpin', title: 'Unpin', onclick: () => togglePin(p), html: '<svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>' }) : null);
+  const pins = state.pins.filter((p) => state.index.notes.has(p));
+  const recent = Object.entries(state.myUsage).filter(([p, u]) => u.last && state.index.notes.has(p) && !pins.includes(p)).sort((a, b) => b[1].last - a[1].last).slice(0, 8).map(([p]) => p);
+  $('#home-pinned').hidden = !pins.length;
+  $('#home-recent').hidden = !recent.length;
+  $('#home-pinned-list').replaceChildren(...pins.map((p) => item(p, true)));
+  $('#home-recent-list').replaceChildren(...recent.map((p) => item(p, false)));
+}
+
+// ---------------------------------------------------------------- jump to a search match
+/** A regex for the first words of the passage at `idx` (for matches found by meaning). */
+function passageRegex(body, idx) {
+  let line = body.slice(idx).split('\n').find((l) => plainText(l).trim()) || '';
+  const words = plainText(line).match(/[\p{L}\p{N}$']+/gu) || [];
+  if (!words.length) return null;
+  return new RegExp(words.slice(0, 10).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^\\p{L}\\p{N}$\']+'), 'giu');
+}
+let flashTimer = 0;
+/** Highlight the search matches in the open note and scroll to the first one at or after `offset`. */
+function flashPassage(re, offset) {
+  if (!state.current || !re || !$('#find-bar').hidden) return offset != null && scrollToOffset(offset);
+  const e = ed();
+  // start from the matching passage, not the top
+  if (offset != null) {
+    if (isRich()) {
+      const text = state.current.text;
+      const before = text.slice(splitFrontmatter(text).raw.length, offset);
+      rich.editor.commands.setTextSelection(1);
+      e.findSet(re);
+      const total = (before.match(new RegExp(re.source, re.flags)) || []).length; // matches before the passage
+      for (let i = 0; i <= total; i++) e.findGo(i === 0 ? 0 : 1);
+    } else {
+      editor.view.dispatch({ selection: { anchor: offset } });
+      e.findSet(re);
+      e.findGo(0);
+    }
+  } else { e.findSet(re); e.findGo(0); }
+  $('#pane-edit').classList.add('search-flash');
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(clearFlash, 8000);
+}
+function clearFlash() {
+  clearTimeout(flashTimer);
+  flashTimer = 0;
+  $('#pane-edit').classList.remove('search-flash');
+  if ($('#find-bar').hidden) { rich?.findSet(null); editor?.findSet(null); }
+}
+
 // ---------------------------------------------------------------- find & replace in all notes
 let grState = null;
 function openGlobalReplace(q = '', r = '') {
@@ -3237,4 +3309,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
