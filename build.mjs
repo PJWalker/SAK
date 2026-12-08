@@ -1,4 +1,4 @@
-// Builds dist/sak.html: one self-contained, offline file.
+// Builds dist/sak.html + dist/sak-models.js: an offline app in two files of similar size.
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { execSync } from 'node:child_process';
@@ -27,15 +27,26 @@ const payloads = [
   payload('sak-model', fs.readFileSync('build/model.bin'), false),
   payload('sak-sparse', fs.readFileSync('build/sparse.bin'), true),
   payload('sak-mermaid', Buffer.from(mermaidJs), true),
-  payload('sak-rerank', fs.readFileSync('build/hf/msmarco/model_quantized.onnx'), true),
-  payload('sak-rerank-vocab', fs.readFileSync('build/hf/msmarco/vocab.txt'), true),
-  payload('sak-rerank-worker', Buffer.from(rerankWorker.outputFiles[0].text), true),
   payload('sak-ort-wasm', fs.readFileSync('node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm'), true),
   payload('sak-pdf-worker', pdfWorker, true),
+].join('\n') + '\n<script src="sak-models.js"></script>';
+// The reranker goes in a second file, sak-models.js, so neither file is too big to copy or
+// attach (Paul has no command line to join parts). It is a plain script that adds the same
+// payload tags to the page, so it loads from file:// and network folders, fully offline.
+// Without it, everything works except search reranking.
+const jsPayload = (id, buf, gzip) => `a(${JSON.stringify(id)},${gzip ? 1 : 0},"${Buffer.from(gzip ? zlib.gzipSync(buf, { level: 9 }) : buf).toString('base64')}");`;
+const modelsJs = [
+  '/* SAK bundled models (search reranker). Keep this file in the same folder as sak.html. */',
+  '(function(d){function a(id,gz,b){var s=d.createElement("script");s.type="application/octet-stream";s.id=id;if(gz)s.setAttribute("data-encoding","gzip");s.text=b;d.head.appendChild(s);}',
+  jsPayload('sak-rerank', fs.readFileSync('build/hf/msmarco/model_quantized.onnx'), true),
+  jsPayload('sak-rerank-vocab', fs.readFileSync('build/hf/msmarco/vocab.txt'), true),
+  jsPayload('sak-rerank-worker', Buffer.from(rerankWorker.outputFiles[0].text), true),
+  '})(document);',
 ].join('\n');
 
 let html = fs.readFileSync('src/index.html', 'utf8');
 html = html.replace('__CLIPPER__', () => bookmarklet).replace('/*CSS*/', () => css).replace('<!--PAYLOADS-->', () => payloads).replace('/*JS*/', () => js);
 fs.mkdirSync('dist', { recursive: true });
 fs.writeFileSync('dist/sak.html', html);
-console.log(`dist/sak.html ${(html.length / 1e6).toFixed(1)} MB (js ${(js.length / 1e3).toFixed(0)} KB, css ${(css.length / 1e3).toFixed(0)} KB, bookmarklet ${(bookmarklet.length / 1e3).toFixed(0)} KB)`);
+fs.writeFileSync('dist/sak-models.js', modelsJs);
+console.log(`dist/sak.html ${(html.length / 1e6).toFixed(1)} MB + sak-models.js ${(modelsJs.length / 1e6).toFixed(1)} MB (js ${(js.length / 1e3).toFixed(0)} KB, css ${(css.length / 1e3).toFixed(0)} KB, bookmarklet ${(bookmarklet.length / 1e3).toFixed(0)} KB)`);

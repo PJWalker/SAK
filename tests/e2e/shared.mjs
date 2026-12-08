@@ -3,7 +3,7 @@ import { chromium } from 'playwright-core';
 import http from 'node:http';
 import fs from 'node:fs';
 
-const srv = http.createServer((q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); fs.createReadStream('dist/sak.html').pipe(r); }).listen(0);
+const srv = http.createServer((q, r) => { const js = q.url.endsWith('/sak-models.js'); r.writeHead(200, { 'content-type': js ? 'text/javascript' : 'text/html' }); fs.createReadStream(js ? 'dist/sak-models.js' : 'dist/sak.html').pipe(r); }).listen(0);
 const url = `http://localhost:${srv.address().port}/`;
 const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
 const ctx = await b.newContext({ viewport: { width: 1300, height: 850 } });

@@ -1821,6 +1821,8 @@ const rerankSoon = debounce((q, res, idxs) => {
   });
 }, 220);
 
+/** The reranker lives in sak-models.js next to sak.html; without it search simply isn't re-ranked. */
+const hasRerankModel = () => !!document.getElementById('sak-rerank');
 function runSearch(reranked) {
   const q = $('#search-input').value;
   const box = $('#search-results');
@@ -1850,7 +1852,7 @@ function runSearch(reranked) {
     box.append(h('div', { class: 'result', tabindex: '0', dataset: { path: r.path }, onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined, highlight: hl }); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
       h('div', { class: 't' }, titleOf(r.path), ...badges), h('div', { class: 'p' }, r.path), h('div', { class: 's', html: sHtml })));
   }
-  if (!reranked && prefs.rerank && res.length > 1 && q.trim().length >= 3) rerankSoon(q, res, idxs);
+  if (!reranked && prefs.rerank && hasRerankModel() && res.length > 1 && q.trim().length >= 3) rerankSoon(q, res, idxs);
 }
 
 // ---------------------------------------------------------------- palette
@@ -3754,6 +3756,7 @@ function openSettings(section) {
   for (const el of d.querySelectorAll('[data-vault]')) { const v = state.settings[el.dataset.vault]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? ''; }
   for (const el of d.querySelectorAll('[data-writing]')) { const v = prefs.writing[el.dataset.writing]; if (el.type === 'checkbox') el.checked = !!v; else el.value = Array.isArray(v) ? v.join(', ') : v; }
   $('#set-wr-age-v').textContent = prefs.writing.age;
+  $('#rerank-missing').hidden = hasRerankModel();
   renderShortcuts();
   $('#set-folder-name').textContent = state.vault?.name || 'this folder';
   syncSettingsLabels();

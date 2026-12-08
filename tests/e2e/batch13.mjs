@@ -8,7 +8,7 @@ import path from 'node:path';
 import { makePdf } from './pdf.mjs';
 
 const root = path.resolve('dist');
-const srv = http.createServer((req, res) => { const f = path.join(root, decodeURIComponent(req.url.split('?')[0])); fs.existsSync(f) ? (res.writeHead(200, { 'content-type': 'text/html' }), fs.createReadStream(f).pipe(res)) : (res.writeHead(404), res.end()); }).listen(0);
+const srv = http.createServer((req, res) => { const f = path.join(root, decodeURIComponent(req.url.split('?')[0])); fs.existsSync(f) ? (res.writeHead(200, { 'content-type': f.endsWith('.js') ? 'text/javascript' : 'text/html' }), fs.createReadStream(f).pipe(res)) : (res.writeHead(404), res.end()); }).listen(0);
 const port = srv.address().port;
 // a stand-in "web site" on another origin, for column view
 const shots = process.env.SHOTS || '/tmp';

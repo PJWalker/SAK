@@ -2,7 +2,7 @@
 
 A personal knowledge base editor that lives in **one HTML file**. Open it in Microsoft Edge, point it at a folder of Markdown files, and it reads and writes them in place. It works fully offline: a Content Security Policy blocks every network request, and the semantic search models are built into the file.
 
-**To use it:** download [`dist/sak.html`](dist/sak.html), double-click it to open in Edge, then choose **Open a folder…**.
+**To use it:** download [`dist/sak.html`](dist/sak.html) and [`dist/sak-models.js`](dist/sak-models.js) into the same folder, double-click `sak.html` to open it in Edge, then choose **Open a folder…**. `sak-models.js` holds the search reranker; without it everything works except re-ranking.
 
 ## Features
 
@@ -66,7 +66,7 @@ Edge (or another Chromium browser) is required for the File System Access API. W
 
 ```sh
 npm install
-npm run build           # writes dist/sak.html (first run downloads the models from Hugging Face)
+npm run build           # writes dist/sak.html + dist/sak-models.js (first run downloads the models from Hugging Face)
 npm test                # unit tests
 node tests/e2e/smoke.mjs   # end-to-end test in headless Chrome (CHROME=/path/to/chrome)
 node tests/e2e/features.mjs   # end-to-end test of search, embeds, review and duplicates

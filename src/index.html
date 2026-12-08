@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- Fully offline: the app fetches nothing from the network. Web links open in the browser. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src data: blob:; frame-src blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src data: blob:; frame-src blob:; base-uri 'none'; form-action 'none'">
 <title>SAK — Knowledge Base</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b5bd6'/%3E%3Cpath d='M9 10h14M9 16h10M9 22h12' stroke='white' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>/*CSS*/</style>
@@ -470,7 +470,7 @@
       <h2>General <span class="muted set-scope">on this computer</span></h2>
       <div class="set-grid">
         <label for="set-colw">Column width</label><span class="row"><input type="range" id="set-colw" data-pref="columnWidth" min="360" max="900" step="20"><span id="set-colw-v" class="muted"></span></span>
-        <label for="set-rerank">Search</label><span><label class="check"><input type="checkbox" id="set-rerank" data-pref="rerank"> Re-rank the best matches by reading them (ms-marco MiniLM)</label><span class="muted set-help">A small language model reads the top 20 results against what you typed and puts the most relevant first. It runs on this computer; nothing is sent anywhere.</span></span>
+        <label for="set-rerank">Search</label><span><label class="check"><input type="checkbox" id="set-rerank" data-pref="rerank"> Re-rank the best matches by reading them (ms-marco MiniLM)</label><span class="muted set-help">A small language model reads the top 20 results against what you typed and puts the most relevant first. It runs on this computer; nothing is sent anywhere. Needs <code>sak-models.js</code> in the same folder as <code>sak.html</code>.<span id="rerank-missing" class="warn-text" hidden> That file wasn't found, so results aren't re-ranked.</span></span></span>
         <label for="set-hover">Link previews</label><label class="check"><input type="checkbox" id="set-hover" data-pref="hoverPreviews"> Show a preview when hovering a link</label>
         <label>Bars</label><span class="set-col"><label class="check"><input type="checkbox" data-pref="formatBar"> Formatting bar</label><label class="check"><input type="checkbox" data-pref="statusBar"> Status bar</label></span>
         <label for="set-lines">Code mode</label><label class="check"><input type="checkbox" id="set-lines" data-pref="lineNumbers"> Show line numbers</label>
