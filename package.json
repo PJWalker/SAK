@@ -1,0 +1,72 @@
+{
+  "name": "sak",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "build": "node build.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PJWalker/sak.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/PJWalker/sak/issues"
+  },
+  "homepage": "https://github.com/PJWalker/sak#readme",
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@lezer/highlight": "^1.2.5",
+    "@mozilla/readability": "^0.6.0",
+    "@tiptap/core": "^3.35.1",
+    "@tiptap/extension-highlight": "^3.35.1",
+    "@tiptap/extension-image": "^3.35.1",
+    "@tiptap/extension-list": "^3.35.1",
+    "@tiptap/extension-table": "^3.35.1",
+    "@tiptap/extensions": "^3.35.1",
+    "@tiptap/markdown": "^3.35.1",
+    "@tiptap/pm": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
+    "codemirror": "^6.0.2",
+    "dictionary-en-au": "^3.0.0",
+    "double-metaphone": "^2.0.1",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.3",
+    "js-yaml": "^5.5.0",
+    "mammoth": "^1.13.0",
+    "marked": "^18.4.0",
+    "mathjs": "^15.3.0",
+    "mermaid": "12.3.0",
+    "minisearch": "^7.2.0",
+    "node-diff3": "^4.0.0",
+    "nspell": "^2.1.5",
+    "playwright-core": "^1.65.2",
+    "retext-assuming": "^2.0.1",
+    "retext-english": "^5.0.0",
+    "retext-intensify": "^7.0.0",
+    "retext-passive": "^5.0.0",
+    "retext-readability": "^8.0.0",
+    "retext-simplify": "^8.0.0",
+    "retext-syntax-urls": "^4.0.0",
+    "stemmer": "^2.0.1",
+    "turndown": "^7.2.5",
+    "turndown-plugin-gfm": "^1.0.2",
+    "unified": "^11.0.5"
+  },
+  "type": "module",
+  "dependencies": {
+    "onnxruntime-web": "^1.31.1",
+    "pdfjs-dist": "^6.5.438"
+  }
+}
