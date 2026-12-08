@@ -9,7 +9,7 @@ import { Vocabulary, VOCAB_STARTER } from '../src/vocab.js';
 
 // Made-up policy notes (no real client data).
 const NOTES = {
-  'JobSeeker Payment.md': '---\nsays: [looking for work payment]\n---\n## Question\nCan someone get JobSeeker Payment while studying part time?\n\n## Answer\nUsually yes, if they meet mutual obligation requirements.\n',
+  'JobSeeker Payment.md': '---\nphrasings: [looking for work payment]\n---\n## Question\nCan someone get JobSeeker Payment while studying part time?\n\n## Answer\nUsually yes, if they meet mutual obligation requirements.\n',
   'Carer Allowance.md': '## Question\nWho can get Carer Allowance?\n\n## Answer\nA person giving daily care to someone with a disability or medical condition.\n',
   'Family Tax Benefit.md': '## Question\nHow is Family Tax Benefit Part A worked out?\n\n## Answer\nBased on family income and the number and age of children.\n',
   'Change of address.md': '## Question\nHow does a client update their address?\n\n## Answer\nOnline account, app, or phone. Confirm identity first.\n',
@@ -47,7 +47,7 @@ test('keyword search tolerates misspellings and word forms', () => {
   assert.equal(top(s, 'carers alowance'), 'Carer Allowance.md');
   assert.equal(top(s, 'jobseeka'), 'JobSeeker Payment.md');
   assert.equal(top(s, 'adress update'), 'Change of address.md');
-  assert.equal(top(s, 'looking for work'), 'JobSeeker Payment.md'); // client phrasing in `says`
+  assert.equal(top(s, 'looking for work'), 'JobSeeker Payment.md'); // client phrasing in `phrasings`
 });
 
 const ok = fs.existsSync('build/model.bin') && fs.existsSync('build/sparse.bin');

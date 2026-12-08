@@ -1,6 +1,6 @@
 // WYSIWYG Markdown editor (Tiptap / ProseMirror). The note body round-trips
 // through Markdown; front matter is kept outside the editor by the caller.
-import { Editor, Node, Extension, mergeAttributes } from '@tiptap/core';
+import { Editor, Node, Mark, Extension, mergeAttributes } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from '@tiptap/markdown';
 import Highlight from '@tiptap/extension-highlight';
@@ -11,7 +11,8 @@ import { Placeholder } from '@tiptap/extensions';
 import { Plugin, PluginKey, TextSelection, NodeSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { findAll } from './findreplace.js';
-import { Calc, parseInline, isMathLang } from './calc.js';
+import { Calc, isMathLang, scanValues, isRefValue } from './calc.js';
+import { drawInto } from './flowchart.js';
 
 const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 
@@ -142,8 +143,32 @@ const DataRef = Node.create({
     level: 'inline',
     start: (src) => src.indexOf('{{'),
     tokenize(src) {
-      const m = /^\{\{([^{}\n]+?)\}\}/.exec(src);
-      if (m && m[1].includes('#')) return { type: 'dataRef', raw: m[0], ref: m[1].trim() };
+      if (!src.startsWith('{{')) return;
+      const v = scanValues(src.slice(0, src.indexOf('\n') < 0 ? src.length : src.indexOf('\n')))[0];
+      if (v && v.from === 0 && isRefValue(v.inner) && !v.inner.includes('{{')) return { type: 'dataRef', raw: src.slice(0, v.to), ref: v.inner.trim() };
+    },
+  },
+});
+
+// ---------------------------------------------------------------- {{= calculations}}, {{$x = …}}, {{$x = ?}}
+// Kept as editable text with a code-like mark (no Markdown escaping); SakCalc shows the result.
+const SakExpr = Mark.create({
+  name: 'sakExpr',
+  code: true,
+  excludes: '_',
+  inclusive: false,
+  parseHTML: () => [{ tag: 'span[data-expr]' }],
+  renderHTML: () => ['span', { 'data-expr': '', class: 'sak-expr', spellcheck: 'false' }, 0],
+  renderMarkdown: (node, h) => `{{${h.renderChildren(node)}}}`,
+  parseMarkdown: (token, h) => h.applyMark('sakExpr', [{ type: 'text', text: token.text }]),
+  markdownTokenizer: {
+    name: 'sakExpr',
+    level: 'inline',
+    start: (src) => src.indexOf('{{'),
+    tokenize(src) {
+      if (!src.startsWith('{{')) return;
+      const v = scanValues(src.slice(0, src.indexOf('\n') < 0 ? src.length : src.indexOf('\n')))[0];
+      if (v && v.from === 0 && (!isRefValue(v.inner) || v.inner.includes('{{'))) return { type: 'sakExpr', raw: src.slice(0, v.to), text: v.inner };
     },
   },
 });
@@ -174,7 +199,7 @@ function buildDecorations(doc, getCtx) {
   doc.descendants((node, pos, parent) => {
     if (node.type.name === 'codeBlock' || node.type.name === 'heading') return false;
     if (!node.isText) return;
-    if (node.marks.some((m) => m.type.name === 'code' || m.type.name === 'link')) return;
+    if (node.marks.some((m) => m.type.name === 'code' || m.type.name === 'link' || m.type.name === 'sakExpr')) return;
     const text = node.text;
     for (const m of text.matchAll(/(^|\s)\^[\w-]+\s*$/g)) decos.push(Decoration.inline(pos + m.index + m[1].length, pos + m.index + m[0].length, { class: 'block-id', title: 'Block id: embed this block elsewhere with ![[Note#^id]]' }));
     for (const m of text.matchAll(/(^|[\s(,;])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) {
@@ -222,7 +247,7 @@ const SakDecorations = Extension.create({
   },
 });
 
-// ---------------------------------------------------------------- calculations: `#: 3ft * 4ft`, `#=: …`, `$x = …`, ```math
+// ---------------------------------------------------------------- live values: {{= …}}, {{$x = …}}, {{$x = ?}}, ```calc
 const calcKey = new PluginKey('sakCalc');
 function calcWidget(text, cls, title, onDown) {
   const el = document.createElement('span');
@@ -232,6 +257,12 @@ function calcWidget(text, cls, title, onDown) {
   el.contentEditable = 'false';
   if (onDown) el.addEventListener('mousedown', onDown);
   return el;
+}
+/** How a value looks when the cursor isn't in it. */
+export function valueLook(r) {
+  if (r.error) return { text: '⚠', cls: 'calc-err', title: r.error };
+  if (r.kind === 'ask') return r.pending ? { text: r.name + (r.choices?.length ? ': ' + r.choices.join(' / ') : ''), cls: 'calc-ask', title: 'Asked when you follow this note' } : { text: r.text, cls: 'calc-result' };
+  return { text: r.text, cls: 'calc-result' + (r.mode === 'equation' ? ' calc-eq' : '') + (r.kind === 'define' ? ' calc-defined' : ''), title: r.kind === 'define' ? `${r.name} = ${r.expr}` : r.kind === 'calc' ? r.expr : r.name };
 }
 function buildCalc(state, view) {
   const { doc, selection } = state;
@@ -245,40 +276,81 @@ function buildCalc(state, view) {
       for (const line of node.textContent.split('\n')) {
         const r = calc.runLine(line);
         const end = off + line.length;
-        if (r) decos.push(Decoration.widget(end, () => calcWidget(r.error ? '⚠ ' + r.error : r.text, r.error ? 'calc-err calc-line' : 'calc-line'), { side: 1, key: 'l' + end + (r.text || r.error) }));
+        if (r && !(r.kind === 'ask' && r.pending)) decos.push(Decoration.widget(end, () => calcWidget(r.error ? '⚠ ' + r.error : r.text, r.error ? 'calc-err calc-line' : 'calc-line'), { side: 1, key: 'l' + end + (r.text || r.error) }));
         off = end + 1;
       }
       return false;
     }
     if (!node.isTextblock) return true;
-    // runs of inline-code text inside this paragraph
+    // runs of {{…}} text inside this paragraph
     let run = null;
     const flush = () => {
       if (!run) return;
-      const p = parseInline(run.text);
-      if (p) {
-        const r = calc.run(p.expr, p.mode);
-        const { from, to } = run;
-        const editing = touching(from, to);
-        const down = (e) => { e.preventDefault(); view?.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, Math.min(to - 1, from + 1)))); view?.focus(); };
-        if (p.mode === 'define') decos.push(Decoration.inline(from, to, { class: 'calc-def' + (r.error ? ' calc-bad' : ''), title: r.error ? r.error : `= ${r.text}` }));
-        else if (r.error) decos.push(Decoration.inline(from, to, { class: 'calc-bad', title: r.error }), Decoration.widget(to, () => calcWidget('⚠', 'calc-err', r.error), { side: 1 }));
-        else if (editing) decos.push(Decoration.widget(to, () => calcWidget('= ' + r.text, 'calc-editing'), { side: 1, key: 'e' + to + r.text }));
-        else decos.push(Decoration.inline(from, to, { class: 'calc-hide' }), Decoration.widget(to, () => calcWidget(r.text, 'calc-result' + (p.mode === 'equation' ? ' calc-eq' : ''), `${p.expr.trim()} · click to edit`, down), { side: -1, key: 'r' + to + r.text }));
+      const r = calc.value(run.text);
+      const { from, to } = run;
+      const editing = touching(from, to);
+      const down = (e) => { e.preventDefault(); view?.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, Math.min(to - 1, from + 1)))); view?.focus(); };
+      if (editing || r.error) {
+        decos.push(Decoration.widget(from, () => calcWidget('{{', 'calc-brace'), { side: -1, key: 'b' + from }));
+        decos.push(Decoration.widget(to, () => calcWidget('}}', 'calc-brace'), { side: 1, key: 'c' + to }));
+        if (r.error) decos.push(Decoration.inline(from, to, { class: 'calc-bad', title: r.error }), Decoration.widget(to, () => calcWidget('⚠', 'calc-err', r.error), { side: 1 }));
+        else if (r.text != null && !(r.kind === 'ask' && r.pending)) decos.push(Decoration.widget(to, () => calcWidget('= ' + r.text, 'calc-editing'), { side: 1, key: 'e' + to + r.text }));
+      } else {
+        const look = valueLook(r);
+        decos.push(Decoration.inline(from, to, { class: 'calc-hide' }), Decoration.widget(to, () => calcWidget(look.text, look.cls, (look.title ? look.title + ' · ' : '') + 'click to edit', down), { side: -1, key: 'r' + to + look.text + look.cls }));
       }
       run = null;
     };
     node.forEach((child, offset) => {
       const from = pos + 1 + offset;
-      const isCode = child.isText && child.marks.some((m) => m.type.name === 'code');
-      if (isCode && run && run.to === from) { run.text += child.text; run.to = from + child.nodeSize; }
-      else { flush(); if (isCode) run = { from, to: from + child.nodeSize, text: child.text }; }
+      const isExpr = child.isText && child.marks.some((m) => m.type.name === 'sakExpr');
+      if (isExpr && run && run.to === from) { run.text += child.text; run.to = from + child.nodeSize; }
+      else { flush(); if (isExpr) run = { from, to: from + child.nodeSize, text: child.text }; }
     });
     flush();
     return false;
   });
   return DecorationSet.create(doc, decos);
 }
+/** Typing the closing }} of {{…}} turns it into a live value (or a value reference). */
+function closeValue(view, from, to, text) {
+  if (text !== '}') return false;
+  const { state } = view;
+  const $from = state.doc.resolve(from);
+  if (!$from.parent.isTextblock || $from.parent.type.name === 'codeBlock' || from !== to) return false;
+  if ($from.marks().some((m) => m.type.name === 'code' || m.type.name === 'sakExpr')) return false;
+  const before = $from.parent.textBetween(0, $from.parentOffset, null, '￼') + '}';
+  if (!before.endsWith('}}')) return false;
+  const v = scanValues(before).filter((x) => x.to === before.length).pop();
+  if (!v || v.inner.includes('￼')) return false;
+  const start = from - ($from.parentOffset - v.from);
+  const { schema } = state;
+  let tr;
+  if (isRefValue(v.inner) && !v.inner.includes('{{')) tr = state.tr.replaceWith(start, to, schema.nodes.dataRef.create({ ref: v.inner.trim() }));
+  else tr = state.tr.replaceWith(start, to, schema.text(v.inner, [schema.marks.sakExpr.create()]));
+  view.dispatch(tr.setStoredMarks([]));
+  return true;
+}
+// ```mermaid blocks: the diagram is drawn under the source
+const mermaidKey = new PluginKey('sakMermaid');
+function buildMermaid(doc) {
+  const decos = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name !== 'codeBlock') return true;
+    if (/^mermaid$/i.test(node.attrs.language || '') && node.textContent.trim()) {
+      const code = node.textContent;
+      decos.push(Decoration.widget(pos + node.nodeSize, () => { const d = document.createElement('div'); d.contentEditable = 'false'; drawInto(d, code); return d; }, { side: -1, key: 'mm' + code.length + ':' + code.slice(0, 40) + code.slice(-40), ignoreSelection: true }));
+    }
+    return false;
+  });
+  return DecorationSet.create(doc, decos);
+}
+const SakMermaid = Extension.create({
+  name: 'sakMermaid',
+  addProseMirrorPlugins() {
+    return [new Plugin({ key: mermaidKey, state: { init: (_, st) => buildMermaid(st.doc), apply: (tr, old, _o, st) => (tr.docChanged ? buildMermaid(st.doc) : old) }, props: { decorations: (st) => mermaidKey.getState(st) } })];
+  },
+});
 const SakCalc = Extension.create({
   name: 'sakCalc',
   addProseMirrorPlugins() {
@@ -290,7 +362,7 @@ const SakCalc = Extension.create({
         init: (_, state) => buildCalc(state, null),
         apply: (tr, old, _o, state) => (tr.docChanged || tr.selectionSet || tr.getMeta(calcKey) ? buildCalc(state, view) : old),
       },
-      props: { decorations: (state) => calcKey.getState(state) },
+      props: { decorations: (state) => calcKey.getState(state), handleTextInput: (v, from, to, text) => closeValue(v, from, to, text) },
     })];
   },
 });
@@ -350,7 +422,7 @@ function blockText(node) {
   // code, links and atoms are masked with spaces so offsets stay 1:1 with positions
   let s = '';
   node.forEach((child) => {
-    if (child.isText) s += child.marks.some((m) => m.type.name === 'code' || m.type.name === 'link') ? ' '.repeat(child.text.length) : child.text;
+    if (child.isText) s += child.marks.some((m) => m.type.name === 'code' || m.type.name === 'link' || m.type.name === 'sakExpr') ? ' '.repeat(child.text.length) : child.text;
     else s += ' '.repeat(child.nodeSize);
   });
   return s.replace(/(^|[\s(,;])#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*/gu, (m) => m.replace(/\S/g, ' ')).replace(/\{\{[^}]*\}\}/g, (m) => ' '.repeat(m.length)).replace(/(^|\s)\^[\w-]+(?=\s|$)/g, (m) => ' '.repeat(m.length));
@@ -523,8 +595,8 @@ function suggestPlugin({ getNotes, getTags, getEmbeds = () => [], getHeadings = 
     if (!it || !active) return;
     const { state, dispatch } = view;
     let tr;
-    if (active.kind === 'value' && state.selection.$from.marks().some((mk) => mk.type.name === 'code')) {
-      // inside inline code (a calculation): keep {{…}} as plain text
+    if (active.kind === 'value' && state.selection.$from.marks().some((mk) => mk.type.name === 'sakExpr')) {
+      // inside a calculation: keep {{…}} as text in it
       tr = state.tr.insertText(it.value.startsWith('{{') ? it.value : `{{${it.value}}}`, active.from, active.to);
       const end = tr.mapping.map(active.to);
       if (tr.doc.textBetween(end, Math.min(tr.doc.content.size, end + 2)) === '}}') tr.delete(end, end + 2);
@@ -600,6 +672,7 @@ function suggestPlugin({ getNotes, getTags, getEmbeds = () => [], getHeadings = 
     if (!empty || !$from.parent.isTextblock || $from.parent.type.name === 'codeBlock') return close();
     const before = $from.parent.textBetween(Math.max(0, $from.parentOffset - 80), $from.parentOffset, null, '￼');
     let m = /\{\{([^{}\n￼]*)$/.exec(before);
+    if (m && /^\s*[=$]/.test(m[1])) return close();
     if (m) { const from = $from.pos - m[0].length; if (active?.kind !== 'value' || active.from !== from) sel = 0; active = { kind: 'value', from, to: $from.pos, query: m[1] }; return render(); }
     m = /(!?)\[\[([^\[\]\n|#￼]*)#([^\[\]\n|#￼]*)$/.exec(before);
     if (m) { const from = $from.pos - m[0].length; if (active?.kind !== 'heading' || active.from !== from) sel = 0; active = { kind: 'heading', from, to: $from.pos, target: m[2], query: m[3], embed: !!m[1] }; return render(); }
@@ -643,6 +716,8 @@ export function createRichEditor(parent, ctx) {
       SakWriting.configure({ getCtx: () => ({ opts: ctx.getWriting?.(), check: ctx.checkWriting }) }),
       SakFold.configure({ onChange: (keys) => { if (!suppress) ctx.onFoldChange?.(keys); } }),
       SakCalc,
+      SakExpr,
+      SakMermaid,
       DataRef.configure({ resolveValue: (ref) => ctx.resolveValue?.(ref), onOpen: (ref) => ctx.onOpenValue?.(ref) }),
       SakDecorations.configure({ getCtx: () => ({ index: ctx.getIndex(), path: ctx.getPath() }) }),
       SakSuggest.configure({

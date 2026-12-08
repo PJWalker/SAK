@@ -14,6 +14,8 @@ const main = await esbuild.build({ ...common, entryPoints: ['src/main.js'] });
 const rerankWorker = await esbuild.build({ ...common, entryPoints: ['src/rerank-worker.js'] });
 const pdfWorker = fs.readFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs');
 const js = main.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
+// Mermaid (diagrams and flowcharts): its own bundle, gzipped, loaded the first time a diagram is drawn
+const mermaidJs = (await esbuild.build({ ...common, entryPoints: ['src/mermaid-entry.js'] })).outputFiles[0].text;
 // the "Clip to SAK" bookmarklet: a javascript: URL the user drags to the favourites bar
 const clip = (await esbuild.build({ ...common, minify: true, sourcemap: false, entryPoints: ['src/clipper.js'] })).outputFiles[0].text.trim();
 const bookmarklet = 'javascript:' + encodeURIComponent(clip).replace(/'/g, '%27');
@@ -24,6 +26,7 @@ const payload = (id, buf, gzip) => `<script type="application/octet-stream" id="
 const payloads = [
   payload('sak-model', fs.readFileSync('build/model.bin'), false),
   payload('sak-sparse', fs.readFileSync('build/sparse.bin'), true),
+  payload('sak-mermaid', Buffer.from(mermaidJs), true),
   payload('sak-rerank', fs.readFileSync('build/hf/msmarco/model_quantized.onnx'), true),
   payload('sak-rerank-vocab', fs.readFileSync('build/hf/msmarco/vocab.txt'), true),
   payload('sak-rerank-worker', Buffer.from(rerankWorker.outputFiles[0].text), true),

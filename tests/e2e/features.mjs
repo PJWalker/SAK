@@ -24,7 +24,7 @@ const open = (p) => ev((p) => __sakTest.openNote(p), p);
 const search = async (q) => { await page.fill('#search-input', q); await page.waitForTimeout(400); return ev(() => [...document.querySelectorAll('#search-results .result')].map((x) => x.querySelector('.t').firstChild.textContent)); };
 
 const NOTES = {
-  'Payments/JobSeeker Payment.md': '---\nsays: []\nchecked: 2025-01-10\n---\n## Question\nCan someone get JobSeeker Payment while studying part time?\n\n## Answer\nUsually yes, if they meet mutual obligation requirements. The rate is {{Example rates#Single}} a fortnight.\n',
+  'Payments/JobSeeker Payment.md': '---\nphrasings: []\nchecked: 2025-01-10\n---\n## Question\nCan someone get JobSeeker Payment while studying part time?\n\n## Answer\nUsually yes, if they meet mutual obligation requirements. The rate is {{Example rates#Single}} a fortnight.\n',
   'Payments/Carer Allowance.md': '---\ntags: [carers]\n---\n## Question\nWho can get Carer Allowance?\n\n## Answer\nA person giving daily care to someone with a disability or medical condition.\n',
   'Payments/Carer Payment.md': '---\ntags: [carers]\n---\n## Question\nWhat is Carer Payment?\n\n## Answer\nIncome support for people who give constant care.\n',
   'Admin/Change of address.md': '## Question\nHow does a client update their address?\n\n## Answer\nOnline account, app, or phone. Confirm identity first.\n',

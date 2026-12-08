@@ -2,7 +2,9 @@
 import { Vault, kvGet, kvSet, joinPath, dirOf, baseName, stem, extOf, safeName } from './vault.js';
 import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, plainText, maskCode } from './notes.js';
 import { createEditor } from './editor.js';
-import { createRichEditor } from './rich.js';
+import { createRichEditor, valueLook } from './rich.js';
+import { createFollow, isFollowable } from './follow.js';
+import { flowchartOf, drawInto, nodeIdAt } from './flowchart.js';
 import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
@@ -19,7 +21,7 @@ import { drawGraph } from './graph.js';
 import { merge3 } from './merge.js';
 import { extractSection, mergeLinked, headingsOf } from './refactor.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
-import { Calc, parseInline, isMathLang, setRefResolver } from './calc.js';
+import { Calc, isMathLang, setRefResolver, scanValues, codeRanges } from './calc.js';
 import { HISTORY_DIR, historyName, addVersion, expand as expandHistory, makeDiff, changeSize } from './history.js';
 import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker, setSpeller, suggest as suggestSpelling, readingAge, markdownBlocks } from './writing.js';
 import nspell from 'nspell';
@@ -678,6 +680,7 @@ const KEY_WHEN = {
 let recordingKey = false;
 function onKey(e) {
   if (recordingKey) return;
+  if (e.key === 'Escape' && following && !e.defaultPrevented && !document.querySelector('dialog[open], .menu:not([hidden])')) { e.preventDefault(); closeFollow(true); return; }
   const combo = comboOf(e);
   if (!combo) return;
   const id = shortcutMap().get(combo);
@@ -1086,6 +1089,7 @@ function showEmpty() {
 async function openNote(path, { heading, offset, noHistory, focusTitle, column, highlight, keepFocus } = {}) {
   closePdf();
   if (!path) return;
+  closeFollow();
   // In column view, opening a note from anywhere but a column starts the columns over
   if (state.miller.on && !column) { state.miller.cols = [{ type: 'note', path }]; state.miller.active = 0; }
   if (state.current?.path === path) { if (state.miller.on) renderColumns(); if (heading) scrollToHeading(heading); else if (highlight) flashPassage(highlight, offset); else if (offset != null) scrollToOffset(offset); return; }
@@ -1343,7 +1347,7 @@ async function createFromLink(target) {
 // ---------------------------------------------------------------- note operations
 async function newNote(folder, name = 'Untitled', body = null, says = []) {
   folder = folder ?? (state.current ? dirOf(state.current.path) : '');
-  if (body == null) body = says.length ? `---\nsays: [${says.map(yamlStr).join(', ')}]\n---\n` : '';
+  if (body == null) body = says.length ? `---\nphrasings: [${says.map(yamlStr).join(', ')}]\n---\n` : '';
   const p = await state.vault.uniquePath(joinPath(folder, safeName(name) + '.md'));
   await state.vault.write(p, body);
   await scan();
@@ -1725,17 +1729,17 @@ function renderInfo() {
   if (sugg.length) {
     box.append(h('div', { class: 'tag-editor sugg' }, h('span', { class: 'muted', style: 'font-size:12px' }, 'Suggested:'), ...sugg.map(([t, why]) => h('span', { class: 'chip sugg', title: `Add #${t} (${why})`, onclick: () => setTags([...fmTags, t]) }, '+ #' + t))));
   }
-  box.append(h('div', { class: 'insp-h' }, 'Client phrasings', h('span', { class: 'n', title: 'Search finds this note for these words' }, listOf(n.data.says).length)));
+  box.append(h('div', { class: 'insp-h' }, 'Client phrasings', h('span', { class: 'n', title: 'Search finds this note for these words' }, listOf(n.data.phrasings).length)));
   const se = h('div', { class: 'tag-editor says' });
-  for (const sp of listOf(n.data.says)) se.append(h('span', { class: 'chip phr' }, sp, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); editFrontmatter(cur.path, (d) => { d.says = listOf(d.says).filter((x) => x !== sp); }).then(renderInfo); } }, '×')));
+  for (const sp of listOf(n.data.phrasings)) se.append(h('span', { class: 'chip phr' }, sp, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); editFrontmatter(cur.path, (d) => { d.phrasings = listOf(d.phrasings).filter((x) => x !== sp); }).then(renderInfo); } }, '×')));
   const sinp = h('input', { placeholder: '+ how a client might say it' });
   sinp.onkeydown = (e) => { if (e.key === 'Enter' && sinp.value.trim()) addPhrasings(cur.path, [sinp.value.trim()]); };
   se.append(sinp);
   box.append(se);
-  box.append(h('div', { class: 'insp-h' }, 'Aliases', h('span', { class: 'n', title: 'Other names for this note: links and search use them too' }, listOf(n.data.aliases ?? n.data.alias).length)));
+  box.append(h('div', { class: 'insp-h' }, 'Aliases', h('span', { class: 'n', title: 'Other names for this note: links and search use them too' }, listOf(n.data.aliases).length)));
   const ae = h('div', { class: 'tag-editor says aliases' });
-  const setAliases = (fn) => editFrontmatter(cur.path, (d) => { const l = fn(listOf(d.aliases ?? d.alias)); delete d.alias; if (l.length) d.aliases = [...new Set(l)]; else delete d.aliases; }).then(renderInfo);
-  for (const al of listOf(n.data.aliases ?? n.data.alias)) ae.append(h('span', { class: 'chip phr' }, al, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); setAliases((l) => l.filter((x) => x !== al)); } }, '×')));
+  const setAliases = (fn) => editFrontmatter(cur.path, (d) => { const l = fn(listOf(d.aliases)); if (l.length) d.aliases = [...new Set(l)]; else delete d.aliases; }).then(renderInfo);
+  for (const al of listOf(n.data.aliases)) ae.append(h('span', { class: 'chip phr' }, al, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); setAliases((l) => l.filter((x) => x !== al)); } }, '×')));
   const ainp = h('input', { placeholder: '+ another name for this note' });
   ainp.onkeydown = (e) => { if (e.key === 'Enter' && ainp.value.trim()) setAliases((l) => [...l, ...ainp.value.split(',').map((x) => x.trim()).filter(Boolean)]); };
   ae.append(ainp);
@@ -1755,7 +1759,7 @@ function renderInfo() {
   src.onblur = saveSrc;
   const srcLink = /^https?:\/\//.test(String(n.data.source || '')) ? h('a', { class: 'kv-open', href: '#', title: 'Open in Edge', onclick: (e) => { e.preventDefault(); openLink(String(n.data.source)); } }, '↗') : '';
   dl.append(h('dt', {}, 'Source'), h('dd', { class: 'kv-edit' }, src, srcLink));
-  for (const [k, v] of Object.entries(n.data)) if (!['tags', 'tag', 'aliases', 'alias', 'title', 'says', 'source'].includes(k)) add(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+  for (const [k, v] of Object.entries(n.data)) if (!['tags', 'aliases', 'title', 'phrasings', 'source'].includes(k)) add(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
   box.append(dl);
   box.append(h('div', { class: 'insp-h' }, 'Actions'));
   box.append(h('div', { class: 'row', style: 'margin:4px' },
@@ -1882,6 +1886,8 @@ const COMMANDS = [
   ['trash', 'Trash: restore deleted notes', '', () => openTrash()],
   ['fixsafe', 'Fix safe issues in this note (spelling and deletions are left to you)', '', () => fixSafe()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
+  ['follow', 'Follow this note step by step (during a call)', '', () => followNote()],
+  ['flowchart', 'Show this workflow as a flowchart', '', () => followNote(undefined, 'chart')],
   ['dupes', 'Find duplicate notes', '', () => findAllDuplicates()],
   ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
   ['table', 'Insert a data table', '', () => insertDataTable()],
@@ -2173,7 +2179,7 @@ async function runImport() {
 }
 
 // ---------------------------------------------------------------- pasted clips (from the Clip to SAK bookmarklet)
-const CLIP_RE = /^---\r?\n(?=[\s\S]*?^clipped:)[\s\S]*?\r?\n---\r?\n/m;
+const CLIP_RE = /^---\r?\n(?=[\s\S]*?^imported:)[\s\S]*?\r?\n---\r?\n/m;
 const isClip = (t) => CLIP_RE.test(t) && t.startsWith('---');
 /** Looks like Markdown someone copied (so WYSIWYG should format it rather than paste the symbols). */
 const looksLikeMarkdown = (t) => (t.match(/^(#{1,6} |\s*[-*+] |\s*\d+\. |> |\|.*\|\s*$|```)/gm) || []).length >= 2 || /\[[^\]\n]+\]\([^)\s]+\)|\*\*[^*\n]+\*\*|^#{1,6} \S/m.test(t);
@@ -2197,7 +2203,7 @@ async function pasteClip(text, pos) {
     if (title && /^Untitled( \d+)?$/i.test(stem(cur.path))) await renameCurrent(title);
     toast('Clip pasted as a new note');
   } else {
-    const src = clipData.source ? `Source: [${(() => { try { return new URL(clipData.source).host.replace(/^www\./, ''); } catch { return 'web page'; } })()}](${clipData.source})${clipData.clipped ? `, clipped ${clipData.clipped}` : ''}\n\n` : '';
+    const src = clipData.source ? `Source: [${(() => { try { return new URL(clipData.source).host.replace(/^www\./, ''); } catch { return 'web page'; } })()}](${clipData.source})${clipData.imported ? `, clipped ${clipData.imported}` : ''}\n\n` : '';
     const demoted = body.replace(/^(#{1,5}) /gm, '#$1 ');
     await insertWithImages(`${title ? `## ${title}\n\n` : ''}${src}${demoted.trim()}\n`, pos);
   }
@@ -2307,15 +2313,15 @@ async function openVocabulary() {
 }
 
 
-// ---------------------------------------------------------------- client phrasings ("says")
+// ---------------------------------------------------------------- client phrasings (front matter `phrasings`)
 async function addPhrasings(path, phrases) {
-  await editFrontmatter(path, (data) => { data.says = [...new Set([...listOf(data.says), ...phrases])]; });
+  await editFrontmatter(path, (data) => { data.phrasings = [...new Set([...listOf(data.phrasings), ...phrases])]; });
   toast(phrases.length > 1 ? `Added ${phrases.length} phrasings` : `Added “${phrases[0]}”: search will find this note for it`);
   renderInspector();
 }
 function knownNames(path) {
   const n = state.index.notes.get(path);
-  return new Set([n?.title, stem(path), ...(n?.aliases || []), ...listOf(n?.data.says)].filter(Boolean).map(normPhrase));
+  return new Set([n?.title, stem(path), ...(n?.aliases || []), ...listOf(n?.data.phrasings)].filter(Boolean).map(normPhrase));
 }
 
 // ---------------------------------------------------------------- learning search
@@ -2465,6 +2471,69 @@ function countOpen(path) {
   saveMetaSoon();
 }
 /** The "Checked … · Still right · Needs update · Opened n×" row, live (editor) or static (column previews). */
+// ---------------------------------------------------------------- Follow mode (see follow.js)
+let following = null;
+function followRender(md, from, ctx) {
+  const src = md.replace(/^(\s*[-*+]\s+)\[( |x|X)\]\s+/gm, (a, p, x) => `${p}<span class="sak-task" data-done="${x.trim() ? 1 : 0}"></span> `);
+  const frag = embedHtml(src, from, 1, ctx);
+  frag.querySelectorAll('span.sak-task').forEach((t) => { const li = t.closest('li'); li?.classList.add('task'); const lab = h('label', { class: 'follow-task' }); t.replaceWith(lab); lab.append(ctx.task(t.dataset.done === '1')); while (lab.nextSibling && !(lab.nextSibling.nodeType === 1 && /^(UL|OL)$/.test(lab.nextSibling.tagName))) lab.append(lab.nextSibling); });
+  frag.querySelectorAll('blockquote').forEach((bq) => {
+    const p = bq.querySelector('p');
+    const tn = p?.firstChild;
+    const m = tn?.nodeType === 3 && /^\s*\[!(\w+)\][+-]?[ \t]*/.exec(tn.textContent);
+    if (!m) return;
+    bq.classList.add('callout', 'callout-' + m[1].toLowerCase());
+    const rest = tn.textContent.slice(m[0].length);
+    const nl = rest.indexOf('\n');
+    const title = h('div', { class: 'callout-title' }, (nl < 0 ? rest : rest.slice(0, nl)).trim() || m[1][0].toUpperCase() + m[1].slice(1));
+    tn.textContent = nl < 0 ? '' : rest.slice(nl + 1);
+    if (nl < 0) { while (p.firstChild && p.firstChild.nodeName !== 'BR') title.append(p.firstChild); if (p.firstChild?.nodeName === 'BR') p.firstChild.remove(); }
+    bq.insertBefore(title, bq.firstChild);
+    if (!p.textContent.trim() && !p.children.length) p.remove();
+  });
+  return frag;
+}
+function followNote(path = state.current?.path, view = 'steps') {
+  if (!path) return;
+  closeFollow();
+  const box = $('#follow');
+  $('#pane-edit').hidden = true;
+  box.hidden = false;
+  document.body.classList.add('following');
+  following = createFollow(box, path, {
+    getText: (p) => (p === state.current?.path ? state.current.text : state.index.text.get(p)),
+    resolve: (t, from) => state.index.resolve(t, from),
+    titleOf,
+    render: followRender,
+    setRefs: (from) => setRefResolver((ref) => resolveValue(ref, from)?.value ?? null),
+    resetRefs: () => setRefResolver((ref) => resolveValue(ref)?.value ?? null),
+    onClose: () => closeFollow(true),
+    copy: copyText,
+    chart: (el, p, trail, pick) => {
+      const text = p === state.current?.path ? state.current.text : state.index.text.get(p) || '';
+      const { code, nodes } = flowchartOf(text, titleOf(p), trail);
+      el.onclick = (e) => { const id = nodeIdAt(e.target); if (id && nodes.has(id)) pick(nodes.get(id)); };
+      drawInto(el, code);
+    },
+  }, { view });
+  box.onclick = (e) => {
+    const a = e.target.closest('a');
+    if (!a) return;
+    e.preventDefault();
+    if (a.dataset.open != null) { const p = state.index.resolve(a.dataset.open, path); if (p) openNote(p); }
+    else if (a.getAttribute('href')) openLink({ kind: 'md', url: a.getAttribute('href') });
+  };
+}
+function closeFollow(focus) {
+  if (!following) return;
+  following = null;
+  $('#follow').hidden = true;
+  $('#follow').replaceChildren();
+  $('#pane-edit').hidden = false;
+  document.body.classList.remove('following');
+  if (focus) (isRich() ? rich : editor)?.focus?.();
+}
+
 function metaItems(path, live) {
   const n = state.index.notes.get(path);
   if (!n || path === state.settings.vocabulary) return [];
@@ -2476,6 +2545,8 @@ function metaItems(path, live) {
     h('span', { class: 'age ' + (flagged ? 'stale' : ageClass(age)), title: 'When this note was last confirmed as correct' }, flagged ? 'Needs update' : ageLabel(age)),
     u?.opens ? h('span', { class: 'muted' }, `Opened ${u.opens}×`) : null,
     btn('History', 'Earlier versions of this note', () => openPageHistory(path)),
+    live && isFollowable(state.index.text.get(path) || '') ? btn('Follow', 'Step through this note during a call', () => followNote(path)) : null,
+    live && /^>\s*\[!question\]/mi.test(state.index.text.get(path) || '') ? btn('Flowchart', 'See this workflow as a flowchart', () => followNote(path, 'chart')) : null,
   ].filter(Boolean);
 }
 const THUMB_UP = 'M7 11v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3a4 4 0 0 0 4-4V6a2 2 0 0 1 4 0v5h3a2 2 0 0 1 2 2l-1 5a2 3 0 0 1-2 2h-7a3 3 0 0 1-3-3';
@@ -2710,7 +2781,7 @@ async function mergeNotes(from, into) {
   const out = await state.vault.editNote(into, (text) => {
     const b = splitFrontmatter(text);
     const data = { ...b.data };
-    for (const k of ['tags', 'aliases', 'says']) data[k] = [...new Set([...listOf(b.data[k]), ...listOf(a.data[k])])];
+    for (const k of ['tags', 'aliases', 'phrasings']) data[k] = [...new Set([...listOf(b.data[k]), ...listOf(a.data[k])])];
     data.aliases = [...new Set([...data.aliases, fromTitle])].filter((x) => x !== intoTitle);
     return joinFrontmatter(data, b.body.replace(/\s*$/, '\n') + `\n## Merged from “${fromTitle}”\n\n` + a.body.trim() + '\n');
   });
@@ -2747,43 +2818,70 @@ function sanitize(html) {
   t.content.querySelectorAll('*').forEach((e) => { for (const a of [...e.attributes]) if (/^on/i.test(a.name) || (/^(href|src|xlink:href)$/i.test(a.name) && /^\s*javascript:/i.test(a.value))) e.removeAttribute(a.name); });
   return t.content;
 }
-/** Show calculation results in rendered Markdown (previews, columns, embeds). */
-function renderCalcs(root, from) {
-  const calc = new Calc();
+/** Replace each {{…}} outside code with a placeholder span; the values go in `store`. */
+function markValues(md, store) {
+  const code = codeRanges(md);
+  let out = '', pos = 0;
+  for (const v of scanValues(md)) {
+    if (code.some(([a, b]) => v.from >= a && v.from < b)) continue;
+    out += md.slice(pos, v.from) + `<span class="sak-v" data-i="${store.length}"></span>`;
+    store.push(v.inner);
+    pos = v.to;
+  }
+  return out + md.slice(pos);
+}
+/** Show live values in rendered Markdown (previews, columns, embeds), in document order. */
+function renderCalcs(root, from, store = [], ctx = null) {
+  const calc = ctx?.calc || new Calc();
+  const inputs = ctx?.inputs || {};
   setRefResolver((ref) => resolveValue(ref, from)?.value ?? null);
-  for (const code of root.querySelectorAll('code')) {
-    const pre = code.parentElement?.tagName === 'PRE' ? code.parentElement : null;
-    if (pre) {
-      if (!isMathLang((code.className.match(/language-(\S+)/) || [])[1])) continue;
-      const rows = code.textContent.replace(/\n$/, '').split('\n').map((line) => { const r = calc.runLine(line); return h('div', { class: 'calc-row' }, h('span', {}, line || ' '), r ? h('span', { class: 'calc-out ' + (r.error ? 'calc-err' : 'calc-line'), title: r.error || '' }, r.error ? '⚠' : r.text) : null); });
-      pre.replaceWith(h('div', { class: 'calc-block' }, rows));
+  for (const el of root.querySelectorAll('span.sak-v, pre > code')) {
+    if (el.tagName === 'CODE') {
+      if (!isMathLang((el.className.match(/language-(\S+)/) || [])[1])) continue;
+      const rows = el.textContent.replace(/\n$/, '').split('\n').map((line) => { const r = calc.runLine(line, inputs); const show = r && !(r.kind === 'ask' && r.pending); return h('div', { class: 'calc-row' }, h('span', {}, line || ' '), show ? h('span', { class: 'calc-out ' + (r.error ? 'calc-err' : 'calc-line'), title: r.error || '' }, r.error ? '⚠' : r.text) : null); });
+      el.parentElement.replaceWith(h('div', { class: 'calc-block' }, rows));
       continue;
     }
-    const p = parseInline(code.textContent);
-    if (!p) continue;
-    const r = calc.run(p.expr, p.mode);
-    if (p.mode === 'define') { code.classList.add('calc-def'); code.title = r.error || '= ' + r.text; continue; }
-    code.replaceWith(h('span', { class: 'calc-out ' + (r.error ? 'calc-err' : 'calc-result' + (p.mode === 'equation' ? ' calc-eq' : '')), title: r.error || p.expr.trim() }, r.error ? `⚠ ${p.expr.trim()}` : r.text));
+    const inner = store[+el.dataset.i] ?? '';
+    const r = calc.value(inner, inputs);
+    if (r.kind === 'ask' && ctx?.ask) {
+      const prev = el.previousSibling?.nodeType === 3 ? el.previousSibling.textContent.replace(/[:\s]+$/, '').split(/[.!?]\s/).pop().trim() : '';
+      el.replaceWith(ctx.ask(r.name, r.choices, prev || r.name.slice(1)));
+      continue;
+    }
+    if (r.kind === 'ref') {
+      const v = resolveValue(inner.trim(), from);
+      el.replaceWith(v ? h('span', { class: 'rich-value', title: `From ${v.title}` }, v.value) : h('span', { class: 'rich-value broken' }, `{{${inner}}}`));
+      continue;
+    }
+    const look = valueLook(r);
+    el.replaceWith(h('span', { class: 'calc-out ' + look.cls, title: look.title || '' }, look.text));
   }
-  setRefResolver((ref) => resolveValue(ref)?.value ?? null);
+  if (!ctx) setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 }
-function embedHtml(md, from, depth) {
+function embedHtml(md, from, depth, ctx = null) {
   const esc2 = (s) => esc(s);
+  const store = [];
   md = md
     .replace(/^\s*\^[\w-]+\s*$/gm, '')
     .replace(/\s\^[\w-]+\s*$/gm, '')
-    // {{values}} outside code (inside code they belong to calculations)
-    .replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)|\{\{([^{}\n]+?)\}\}/g, (all, code, ref) => { if (code) return all; const v = resolveValue(ref, from); return v ? `<span class="rich-value" title="From ${esc2(v.title)}">${esc2(v.value)}</span>` : `<span class="rich-value broken">${esc2(all)}</span>`; })
     .replace(/(!?)\[\[([^\[\]\n|#]*)(?:#([^\[\]\n|]*))?(?:\|([^\[\]\n]*))?\]\]/g, (all, bang, target, head, label) => {
       if (bang && depth < 1 && !/\.(png|jpe?g|gif|webp|svg)$/i.test(target)) {
         const p = state.index.resolve(target, from);
         const inner = p ? embedMarkdown(state.index.text.get(p) || '', head) : null;
-        if (inner != null) return `\n\n<div class="rt-nested">${marked.parse(inner.replace(/\{\{([^{}\n]+?)\}\}/g, (a2, r2) => resolveValue(r2, p)?.value ?? a2), { gfm: true })}</div>\n\n`;
+        if (inner != null) {
+          const st2 = [];
+          const f2 = sanitize(marked.parse(markValues(inner, st2), { gfm: true }));
+          renderCalcs(f2, p, st2);
+          const d = document.createElement('div'); d.append(f2);
+          return `\n\n<div class="rt-nested">${d.innerHTML}</div>\n\n`;
+        }
       }
       return `<a class="wikilink" data-open="${esc2(target)}">${esc2(label || target + (head ? ' › ' + head : ''))}</a>`;
     });
-  const frag = sanitize(marked.parse(md, { gfm: true }));
-  renderCalcs(frag, from);
+  const frag = sanitize(marked.parse(markValues(md, store), { gfm: true }));
+  renderCalcs(frag, from, store, ctx);
+  frag.querySelectorAll('pre > code.language-mermaid').forEach((c) => { const d = h('div'); c.parentElement.replaceWith(d); drawInto(d, c.textContent); });
   return frag;
 }
 function renderEmbed(target, heading) {
