@@ -76,7 +76,7 @@ function toast(msg, { action, onAction, bad, ms = 3800 } = {}) {
 const popupParams = (() => { const m = /^#popup=([^&]*)(?:&h=(.*))?$/.exec(location.hash); return m ? { path: decodeURIComponent(m[1]), heading: m[2] ? decodeURIComponent(m[2]) : null } : null; })();
 const IS_POPUP = !!popupParams;
 /** Settings that belong to this computer (the folder's settings live in .sak/settings.json). */
-const PREF_DEFAULTS = { theme: 'system', fontSize: 16, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, liveExternal: true, popupWidth: 760, popupHeight: 860 };
+const PREF_DEFAULTS = { theme: 'system', fontSize: 16, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, popupWidth: 760, popupHeight: 860 };
 const prefs = { ...PREF_DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('sak.prefs') || '{}'); } catch { return {}; } })() };
 if (!localStorage.getItem('sak.prefs') && localStorage.getItem('sak.theme')) prefs.theme = localStorage.getItem('sak.theme');
 function setPref(k, v) { prefs[k] = v; localStorage.setItem('sak.prefs', JSON.stringify(prefs)); applyPrefs(); }
@@ -103,7 +103,7 @@ const state = {
   openDirs: new Set(JSON.parse(localStorage.getItem('sak.openDirs') || '[]')),
   searchMode: 'hybrid',
   selectedTag: null,
-  settings: { dailyFolder: 'Journal', attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true, ratesFolder: 'Rates' },
+  settings: { attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true, ratesFolder: 'Rates' },
   usage: {}, // path -> {opens, last, since}, everyone's opens summed
   myUsage: {}, // this person's own counts (.sak/usage.<userId>.json)
   log: [], // search log, everyone's (.sak/search-log.<userId>.json)
@@ -388,7 +388,9 @@ function initUi() {
     resolveValue: (ref) => resolveValue(ref),
     onOpenValue: (ref) => { const r = resolveValue(ref); if (r) openNote(r.path); },
     getEmbeds: () => embedCatalogAll(),
+    onSelection: () => syncFormatBar(),
   });
+  initFormatBar();
 
   // side tabs
   $$('#side-tabs button').forEach((b) => (b.onclick = () => sideTab(b.dataset.tab)));
@@ -399,7 +401,6 @@ function initUi() {
 
   $('#btn-new').onclick = () => newNote();
   $('#empty-new').onclick = () => newNote();
-  $('#empty-daily').onclick = () => dailyNote();
   $('#btn-import').onclick = openImport;
   $('#btn-graph').onclick = openGraph;
   $('#btn-help').onclick = () => $('#help-dialog').showModal();
@@ -412,8 +413,10 @@ function initUi() {
   $('#btn-find').onclick = () => openFind(false);
   updateNavButtons();
   setColumns(state.miller.on, true);
-  $('#btn-toggle-side').onclick = () => $('#app').classList.toggle('no-side');
-  $('#btn-toggle-right').onclick = () => { $('#app').classList.toggle('no-insp'); $('#app').classList.add('force-insp'); };
+  $('#btn-toggle-side').onclick = () => $('#app').classList.remove('no-side');
+  $('#btn-hide-side').onclick = () => $('#app').classList.add('no-side');
+  $('#btn-hide-right').onclick = () => { $('#app').classList.add('no-insp', 'force-insp'); };
+  $('#btn-toggle-right').onclick = () => { $('#app').classList.remove('no-insp'); $('#app').classList.add('force-insp'); };
   $('#vault-name').onclick = (e) => showMenu(e, [
     ['Open another folder…', async () => { try { await saveNow(); await openVault(await Vault.pick()); } catch (err) { if (err.name !== 'AbortError') toast(err.message, { bad: true }); } }],
     ['Use browser storage', async () => { await saveNow(); openVault(await Vault.browser(), true); }],
@@ -438,7 +441,7 @@ function initUi() {
 
 
   // resizers
-  makeResizer($('#resizer-left'), '--side-w', 1, 180, 520);
+  makeResizer($('#resizer-left'), '--side-w', 1, 236, 520);
   makeResizer($('#resizer-right'), '--insp-w', -1, 220, 560);
 
   // shortcuts
@@ -472,14 +475,14 @@ function initUi() {
 function makeResizer(el, cssVar, dir, min, max) {
   el.addEventListener('pointerdown', (e) => {
     el.setPointerCapture(e.pointerId);
-    el.classList.add('drag');
+    el.classList.add('drag'); $('#app').classList.add('resizing');
     const start = e.clientX, w0 = parseInt(getComputedStyle(document.documentElement).getPropertyValue(cssVar));
     const move = (ev) => document.documentElement.style.setProperty(cssVar, Math.max(min, Math.min(max, w0 + (ev.clientX - start) * dir)) + 'px');
     el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', () => { el.removeEventListener('pointermove', move); el.classList.remove('drag'); localStorage.setItem('sak' + cssVar, getComputedStyle(document.documentElement).getPropertyValue(cssVar)); }, { once: true });
+    el.addEventListener('pointerup', () => { el.removeEventListener('pointermove', move); el.classList.remove('drag'); $('#app').classList.remove('resizing'); localStorage.setItem('sak' + cssVar, getComputedStyle(document.documentElement).getPropertyValue(cssVar)); }, { once: true });
   });
   const saved = localStorage.getItem('sak' + cssVar);
-  if (saved) document.documentElement.style.setProperty(cssVar, saved);
+  if (saved) document.documentElement.style.setProperty(cssVar, Math.max(min, Math.min(max, parseInt(saved) || min)) + 'px');
 }
 
 function sideTab(tab) {
@@ -498,6 +501,7 @@ function setMode(mode) {
   const prev = state.mode;
   const text = state.current && editor && rich ? docText() : null;
   state.mode = mode;
+  $('#fmt-bar').hidden = mode !== 'rich';
   if (!IS_POPUP) localStorage.setItem('sak.mode', mode);
   $$('#mode-toggle button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
   $('#editor').hidden = mode !== 'code';
@@ -529,7 +533,6 @@ function onKey(e) {
   else if (mod && !e.shiftKey && k === 'n') { e.preventDefault(); newNote(); }
   else if (mod && !e.shiftKey && k === 's') { e.preventDefault(); saveNow().then(() => toast('Saved')); }
   else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); sideTab('search'); $('#app').classList.remove('no-side'); $('#search-input').focus(); $('#search-input').select(); }
-  else if (mod && e.shiftKey && k === 'd') { e.preventDefault(); dailyNote(); }
   else if (mod && !e.shiftKey && k === 'e' && !e.target.closest?.('.cm-editor, .ProseMirror')) { e.preventDefault(); cycleMode(); }
   else if (mod && e.shiftKey && k === 'e') { e.preventDefault(); cycleMode(); }
   else if (mod && e.key === '\\') { e.preventDefault(); $('#app').classList.toggle(e.shiftKey ? 'no-insp' : 'no-side'); if (e.shiftKey) $('#app').classList.add('force-insp'); }
@@ -552,6 +555,7 @@ function buildTree() {
   return root;
 }
 /** "Folder/Folder.md": a note that stands for its folder. */
+const isAttachDir = (name) => name.toLowerCase() === 'attachments' || name === state.settings.attachments;
 function folderNotePath(dir) { if (!dir) return null; const p = joinPath(dir, baseName(dir) + '.md'); return state.index.notes.has(p) ? p : null; }
 const isFolderNote = (p) => !!dirOf(p) && stem(p) === baseName(dirOf(p)) && /\.md$/i.test(p);
 function countNotes(node) { let n = node.files.filter(isNote).length; for (const d of node.dirs.values()) n += countNotes(d); return n; }
@@ -562,7 +566,7 @@ function renderTree() {
   tree.replaceChildren();
   const coll = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
   const render = (node, parent) => {
-    const dirs = [...node.dirs.values()].sort((a, b) => coll.compare(a.name, b.name));
+    const dirs = [...node.dirs.values()].filter((d) => !isAttachDir(d.name)).sort((a, b) => coll.compare(a.name, b.name));
     for (const d of dirs) {
       const open = state.openDirs.has(d.path);
       const fnote = folderNotePath(d.path);
@@ -617,7 +621,7 @@ function wireTree(tree) {
       ['New folder', () => newFolder(folder)],
       ['Import into here…', () => openImport(folder)],
     ];
-    if (it && isDir && it.dataset.note) items.push(null, ['Open folder note', () => openNote(it.dataset.note)], ['Open in a window', () => openPopup(it.dataset.note)], ['Remove folder note', () => del(it.dataset.note, false)]);
+    if (it && isDir && it.dataset.note) items.push(null, ['Open folder note', () => openNote(it.dataset.note)], ['Open in a window', () => openPopup(it.dataset.note)], ['Unlink folder note…', () => unlinkFolderNote(it)], ['Delete folder note', () => del(it.dataset.note, false)]);
     else if (it && isDir) items.push(null, ['Add folder note', () => addFolderNote(p)]);
     if (it && !isDir && isNote(p)) items.push(null, ['Open in a window', () => openPopup(p)], ['Turn into a folder note', () => makeFolderNote(p)]);
     if (it) items.push(null, ['Rename', () => inlineRename(it)], ['Duplicate', () => duplicate(p)], [isDir ? 'Delete folder' : 'Delete', () => del(p, isDir), 'danger']);
@@ -650,7 +654,27 @@ function wireTree(tree) {
   });
 }
 
-function inlineRename(item) {
+/** Show a folder's hidden note as a normal file being renamed; renaming it makes it an ordinary note. */
+function unlinkFolderNote(dirItem) {
+  const note = dirItem.dataset.note;
+  const kids = dirItem.nextElementSibling;
+  if (!dirItem.classList.contains('open')) {
+    dirItem.classList.add('open');
+    if (dirItem._lazy) { dirItem._lazy(); dirItem._lazy = null; }
+    state.openDirs.add(dirItem.dataset.path);
+  }
+  const item = h('div', { class: 'tree-item unlinking', title: note, dataset: { path: note }, html: `<span style="width:14px;flex:none"></span>${ICON.note}<span class="name">${esc(stem(note))}</span>` });
+  kids.classList.remove('closed');
+  kids.prepend(item);
+  item.scrollIntoView({ block: 'nearest' });
+  inlineRename(item, {
+    unchanged: () => {
+      toast(`“${stem(note)}.md” is this folder’s note because it has the same name as the folder: clicking “${baseName(dirOf(note))}” opens it, and renaming one renames the other. Give it a different name to make it an ordinary note.`, { ms: 12000 });
+      renderTree();
+    },
+  });
+}
+function inlineRename(item, { unchanged } = {}) {
   const p = item.dataset.path;
   const nameEl = item.querySelector('.name');
   const isDir = !!item.dataset.dir;
@@ -665,10 +689,11 @@ function inlineRename(item) {
     if (ok && v && v !== (isNote(p) ? stem(p) : baseName(p))) {
       if (isDir) await renameFolder(p, safeName(v));
       else await movePath(p, joinPath(dirOf(p), safeName(v) + (isNote(p) ? '.' + extOf(p) : '')));
-    } else renderTree();
+    } else if (ok && unchanged) unchanged();
+    else renderTree();
   };
   input.onkeydown = (e) => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); e.stopPropagation(); };
-  input.onblur = () => finish(true);
+  input.onblur = () => finish(!unchanged);
 }
 
 /**
@@ -981,7 +1006,7 @@ async function followLink(target, heading) {
 
 async function createFromLink(target) {
   const name = safeName(target.split('/').pop());
-  const p = await state.vault.createFile(joinPath(target.includes('/') ? dirOf(target) : dirOf(state.current?.path || ''), name + '.md'), state.settings.template ? noteTemplate() : '');
+  const p = await state.vault.createFile(joinPath(target.includes('/') ? dirOf(target) : dirOf(state.current?.path || ''), name + '.md'), '');
   await scan();
   await openNote(p);
   toast(`Created “${name}”`);
@@ -990,7 +1015,7 @@ async function createFromLink(target) {
 // ---------------------------------------------------------------- note operations
 async function newNote(folder, name = 'Untitled', body = null, says = []) {
   folder = folder ?? (state.current ? dirOf(state.current.path) : '');
-  if (body == null) body = state.settings.template ? noteTemplate(says) : '';
+  if (body == null) body = says.length ? `---\nsays: [${says.map(yamlStr).join(', ')}]\n---\n` : '';
   const p = await state.vault.uniquePath(joinPath(folder, safeName(name) + '.md'));
   await state.vault.write(p, body);
   await scan();
@@ -1006,18 +1031,6 @@ async function newFolder(parent) {
   renderTree();
   const it = $$('#tree .tree-item').find((x) => x.dataset.path === p);
   if (it) inlineRename(it);
-}
-
-async function dailyNote() {
-  const d = new Date();
-  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const p = joinPath(state.settings.dailyFolder, iso + '.md');
-  if (!(await state.vault.exists(p))) {
-    await state.vault.createFile(p, `---\ntags: [journal]\n---\n# ${d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}\n\n`);
-    await scan();
-  }
-  await openNote(p);
-  if (isRich()) rich.editor.commands.focus('end'); else editor.view.dispatch({ selection: { anchor: editor.view.state.doc.length } });
 }
 
 async function duplicate(p) {
@@ -1107,7 +1120,7 @@ async function renameFolder(dir, name) {
 async function addFolderNote(dir) {
   const p = joinPath(dir, baseName(dir) + '.md');
   if (await state.vault.exists(p)) return openNote(p);
-  await state.vault.createFile(p, state.settings.template ? noteTemplate() : '');
+  await state.vault.createFile(p, '');
   await scan();
   renderTree();
   await openNote(p);
@@ -1152,7 +1165,6 @@ async function openLink(l, { popup = false, fromColumn = null } = {}) {
   if (url.startsWith('#')) return openLink({ kind: 'wiki', target: '', heading: decodeURIComponent(url.slice(1)) }, { popup, fromColumn });
   if (isExternalUrl(url)) {
     if (/^(javascript|data|vbscript):/i.test(url)) return;
-    if (state.miller.on && !popup && /^https?:|^www\./i.test(url)) return openInColumn(fromColumn ?? state.miller.active, { type: 'url', url: normUrl(url) });
     return openExternal(url);
   }
   // relative link to a file in the folder: [text](Other note.md#Heading)
@@ -1420,17 +1432,15 @@ function runSearch() {
     const snip = state.index.snippet(r.path, Math.max(0, idx), 90);
     const sHtml = termRe ? esc(snip).replace(termRe, '<mark>$1</mark>') : esc(snip);
     const badges = [r.kw ? h('span', { class: 'badge' }, 'text') : r.lex ? h('span', { class: 'badge' }, 'words') : null, r.sem ? h('span', { class: 'badge sem', title: `similarity ${r.sem.score.toFixed(2)}` }, 'meaning') : null];
-    const ans = answerOf(r.path);
     const rank = res.indexOf(r);
     box.append(h('div', { class: 'result', tabindex: '0', dataset: { path: r.path }, onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined }); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
-      h('div', { class: 't' }, titleOf(r.path), ...badges), h('div', { class: 'p' }, r.path), ans ? h('div', { class: 'ans' }, ans) : null, h('div', { class: 's', html: sHtml })));
+      h('div', { class: 't' }, titleOf(r.path), ...badges), h('div', { class: 'p' }, r.path), h('div', { class: 's', html: sHtml })));
   }
 }
 
 // ---------------------------------------------------------------- palette
 const COMMANDS = [
   ['new', 'New note', 'Ctrl+N', () => newNote()],
-  ['daily', "Open today's journal", 'Ctrl+Shift+D', () => dailyNote()],
   ['search', 'Search notes', 'Ctrl+Shift+F', () => { sideTab('search'); $('#search-input').focus(); }],
   ['import', 'Import OneNote, web pages, Word…', '', () => openImport()],
   ['clipper', 'Clip web pages: get the Clip to SAK bookmarklet', '', () => openSettings('clipper')],
@@ -1442,13 +1452,12 @@ const COMMANDS = [
   ['vocab', 'Edit vocabulary (synonyms, acronyms, lay terms)', '', () => openVocabulary()],
   ['gaps', 'Search gaps: searches that found nothing', '', () => openGaps()],
   ['review', 'Review queue: notes to re-check', '', () => openReviewQueue()],
+  ['orphans', 'Clean up unused attachments', '', () => openOrphans()],
   ['missing', 'Missing pages: links to notes that don’t exist', '', () => openMissingPages()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
   ['dupes', 'Find duplicate notes', '', () => findAllDuplicates()],
   ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
   ['table', 'Insert a data table', '', () => insertDataTable()],
-  ['template', 'Add Question / Context / Cause / Answer sections', '', () => applyTemplate()],
-  ['template-toggle', 'Toggle: new notes use the template', '', async () => { state.settings.template = !state.settings.template; await saveSetting('template', state.settings.template); toast(`New notes use the template: ${state.settings.template ? 'on' : 'off'}`); }],
   ['rich', 'Mode: WYSIWYG', 'Ctrl+Shift+E', () => setMode('rich')],
   // shortcuts listed for discoverability
   ['code', 'Mode: code (Markdown source)', 'Ctrl+Shift+E', () => setMode('code')],
@@ -1886,30 +1895,6 @@ async function openVocabulary() {
   openNote(p);
 }
 
-// ---------------------------------------------------------------- template
-function noteTemplate(says = []) {
-  return `---\nsays: [${says.map(yamlStr).join(', ')}]\nchecked: ${today()}\n---\n## Question\n\n\n## Context\n\n\n## Cause\n\n\n## Answer\n\n`;
-}
-const TEMPLATE_SECTIONS = ['Question', 'Context', 'Cause', 'Answer'];
-function applyTemplate() {
-  if (!state.current) return;
-  const text = docText();
-  const n = state.index.notes.get(state.current.path);
-  const have = new Set((n?.headings || []).map((x) => x.text.trim().toLowerCase()));
-  const missing = TEMPLATE_SECTIONS.filter((s) => !have.has(s.toLowerCase()));
-  if (!missing.length) return toast('This note already has all four sections');
-  replaceDoc(text.replace(/\s*$/, '\n') + missing.map((s) => `\n## ${s}\n\n`).join(''));
-  toast(`Added ${missing.join(', ')}`);
-}
-/** First ~160 characters of a note's Answer section, for result cards. */
-function answerOf(path) {
-  const text = state.index.text.get(path);
-  if (!text) return null;
-  const sec = findSection(splitFrontmatter(text).body, 'Answer');
-  if (!sec) return null;
-  const t = plainText(sec.replace(/\{\{([^{}]+)\}\}/g, (all, ref) => resolveValue(ref, path)?.value ?? all));
-  return t ? (t.length > 160 ? t.slice(0, 157).replace(/\s+\S*$/, '') + '…' : t) : null;
-}
 
 // ---------------------------------------------------------------- client phrasings ("says")
 async function addPhrasings(path, phrases) {
@@ -2133,6 +2118,38 @@ function openReviewQueue() {
   }));
 }
 
+// ---------------------------------------------------------------- unused attachments
+/** Files in attachments folders that no note mentions (by file name, plain or URL-encoded). */
+function orphanAttachments() {
+  const texts = [...state.index.text.values()].join('\n').toLowerCase();
+  const out = [];
+  for (const [p, f] of state.files) {
+    if (isNote(p) || p.startsWith('.') || !dirOf(p).split('/').some(isAttachDir)) continue;
+    const name = baseName(p).toLowerCase();
+    if (texts.includes(name) || texts.includes(encodeURI(name)) || texts.includes(encodeURIComponent(name))) continue;
+    out.push({ path: p, size: f.size || 0 });
+  }
+  return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+function openOrphans() {
+  const list = orphanAttachments();
+  const kb = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+  const total = list.reduce((a, b) => a + b.size, 0);
+  const rows = list.map((o) => h('div', { class: 'lrow' }, h('label', { class: 'l-main check' }, h('input', { type: 'checkbox', checked: true, dataset: { path: o.path } }), h('div', {}, h('div', { class: 't' }, baseName(o.path)), h('div', { class: 'p' }, `${dirOf(o.path)} · ${kb(o.size)}`)))));
+  if (list.length) rows.push(h('div', { class: 'lrow' }, h('div', { class: 'l-main' }), h('div', { class: 'l-act' }, h('button', { class: 'btn primary', id: 'orphans-go', onclick: async () => {
+    const picked = [...document.querySelectorAll('#list-body input[type=checkbox]:checked')].map((x) => x.dataset.path);
+    $('#list-dialog').close();
+    const moved = [];
+    for (const p of picked) { try { moved.push([p, await state.vault.trash(p)]); } catch (e) { toast(`${baseName(p)}: ${e.message}`, { bad: true }); } }
+    await scan(); renderTree();
+    toast(`Moved ${moved.length} unused attachment${moved.length === 1 ? '' : 's'} to .trash`, { action: 'Undo', ms: 12000, onAction: async () => {
+      for (const [p, t] of moved) await state.vault.move(t, await state.vault.uniquePath(p)).catch(() => {});
+      await scan(); renderTree(); toast('Attachments restored');
+    } });
+  } }, 'Move to .trash'))));
+  listDialog(`Unused attachments (${list.length}${list.length ? `, ${kb(total)}` : ''})`, 'Files in attachments folders that no note refers to any more. They go to the .trash folder, and Undo brings them back.', rows);
+}
+
 // ---------------------------------------------------------------- missing pages
 /** Links to notes that don't exist: [{target, name, refs: [{path, index}]}], most-linked first. */
 function missingPages() {
@@ -2162,7 +2179,7 @@ function openMissingPages() {
         $('#list-dialog').close();
         const from = notes[0];
         const name = safeName(m.name);
-        const p = await state.vault.createFile(joinPath(m.target.includes('/') ? dirOf(m.target) : dirOf(from), name + '.md'), state.settings.template ? noteTemplate() : '');
+        const p = await state.vault.createFile(joinPath(m.target.includes('/') ? dirOf(m.target) : dirOf(from), name + '.md'), '');
         await scan();
         await openNote(p);
         toast(`Created “${name}”`);
@@ -2501,6 +2518,7 @@ function editorMenu(e, info) {
   const f = (label, cmd, key) => ({ label, key, run: () => a.format(cmd) });
   items.push(
     { label: 'Format', sub: [f('Bold', 'bold', 'Ctrl+B'), f('Italic', 'italic', 'Ctrl+I'), f('Strikethrough', 'strike', 'Ctrl+Shift+X'), f('Inline code', 'code', 'Ctrl+E'), f('Highlight', 'highlight', 'Ctrl+Shift+H'), null, f('Clear formatting', 'clear')] },
+    isRich() && rich.inTable() ? { label: 'Table', sub: [f('Add row above', 'rowAbove'), f('Add row below', 'rowBelow'), f('Add column left', 'colLeft'), f('Add column right', 'colRight'), null, f('Delete row', 'delRow'), f('Delete column', 'delCol'), f('Header row on/off', 'headerRow'), null, f('Delete table', 'delTable')] } : null,
     { label: 'Paragraph', sub: [f('Heading 1', 'h1'), f('Heading 2', 'h2'), f('Heading 3', 'h3'), f('Normal text', 'paragraph'), null, f('Bulleted list', 'bullet'), f('Numbered list', 'ordered'), f('Checklist', 'task'), f('Quote', 'quote'), f('Code block', 'codeblock')] },
     { label: 'Insert', sub: [{ label: 'Link…', key: 'Ctrl+K', run: () => editLink() }, f('Table', 'table'), f('Divider', 'hr'), { label: 'Data table…', run: () => insertDataTable() }, { label: 'Embed or value…', key: '{{', run: () => openPalette('{') }] },
   );
@@ -2862,7 +2880,7 @@ function hoverContent({ link, note, mention, from }) {
     return [h('div', { class: 'hc-title' }, t), h('div', { class: 'hc-sub' }, 'File not found in this folder')];
   }
   let host = url; try { host = new URL(normUrl(url)).host.replace(/^www\./, ''); } catch { /* keep */ }
-  const where = state.miller.on && /^(https?:|www\.)/i.test(url) ? (prefs.liveExternal && !noFrame(host) ? 'Click to open it in a column' : 'Click to open in your browser') : 'Click to open in your browser';
+  const where = 'Click to open in your browser';
   return [h('div', { class: 'hc-title hc-url' }, h('span', { class: 'hc-globe', html: '<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c2.2 2 2.2 12 0 14M10 3c-2.2 2-2.2 12 0 14"/></svg>' }), host), h('div', { class: 'hc-sub hc-break' }, url), h('div', { class: 'hc-foot' }, where + ' · Ctrl+K to edit')];
 }
 function noteHover(p, heading, foot) {
@@ -2872,7 +2890,7 @@ function noteHover(p, heading, foot) {
   let md = heading ? embedMarkdown(text, heading) : null;
   if (md == null) {
     const body = splitFrontmatter(text).body;
-    md = findSection(body, 'Answer') || body;
+    md = body;
   }
   if (md.length > 1400) md = md.slice(0, 1400).replace(/\n[^\n]*$/, '') + '\n\n…';
   const age = checkedAge(p);
@@ -2885,13 +2903,6 @@ function noteHover(p, heading, foot) {
 }
 
 // ---------------------------------------------------------------- Miller columns
-const NO_FRAME = ['google.com', 'microsoft.com', 'my.gov.au', 'ato.gov.au', 'guides.dss.gov.au', 'abc.net.au', 'stackoverflow.com', 'youtube.com', 'facebook.com', 'linkedin.com', 'ndis.gov.au', 'homeaffairs.gov.au', 'github.com', 'x.com', 'twitter.com', 'instagram.com', 'reddit.com'];
-const hostOf = (u) => { try { return new URL(normUrl(u)).host.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
-function noFrame(host) {
-  const learned = JSON.parse(localStorage.getItem('sak.noFrame') || '[]');
-  return [...NO_FRAME, ...learned].some((d) => host === d || host.endsWith('.' + d));
-}
-function rememberNoFrame(host) { const l = new Set(JSON.parse(localStorage.getItem('sak.noFrame') || '[]')); l.add(host); localStorage.setItem('sak.noFrame', JSON.stringify([...l])); }
 const colPath = (i) => state.miller.cols[i]?.path ?? state.current?.path;
 function setColumns(on, init = false) {
   if (IS_POPUP) on = false;
@@ -2929,16 +2940,8 @@ function renderColumns() {
 }
 function buildColumn(c, i, key) {
   const m = state.miller;
-  const el = h('section', { class: 'col' + (c.type === 'url' ? ' web' : ''), dataset: { key, idx: String(i) } });
+  const el = h('section', { class: 'col', dataset: { key, idx: String(i) } });
   const close = i > 0 ? h('button', { class: 'icon-btn', title: 'Close this column', onclick: () => closeColumn(i), html: '<svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg>' }) : null;
-  if (c.type === 'url') {
-    const host = hostOf(c.url);
-    el.append(h('header', { class: 'col-head' }, h('span', { class: 'col-title', title: c.url }, host),
-      h('button', { class: 'btn ghost small', title: 'Open in your browser. If this site stays blank here, SAK remembers to open it in the browser next time.', onclick: () => { rememberNoFrame(host); openExternal(c.url); closeColumn(i); } }, 'Open in browser'), close));
-    el.append(h('iframe', { class: 'col-web', src: c.url, sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox', referrerpolicy: 'no-referrer', title: host }));
-    el.append(h('div', { class: 'col-note' }, 'Blank? This site doesn’t allow being shown inside other pages. Click Open in browser and SAK will remember.'));
-    return el;
-  }
   el.append(h('header', { class: 'col-head' }, h('span', { class: 'col-title' }, titleOf(c.path)),
     h('button', { class: 'icon-btn', title: 'Open in a window', onclick: () => openPopup(c.path), html: '<svg viewBox="0 0 20 20"><rect x="3" y="5" width="11" height="11" rx="2"/><path d="M9 3h8v8M17 3l-7 7"/></svg>' }), close));
   if (i === m.active) {
@@ -2986,14 +2989,7 @@ function wireColumns(box) {
 }
 async function openInColumn(fromIdx, col) {
   const m = state.miller;
-  if (col.type === 'url') {
-    const host = hostOf(col.url);
-    if (!prefs.liveExternal || noFrame(host)) {
-      openExternal(col.url);
-      if (prefs.liveExternal) toast(`${host} doesn’t allow being shown inside other pages, so it opened in your browser`);
-      return;
-    }
-  }
+  if (col.type === 'url') return openExternal(col.url);
   const next = m.cols[fromIdx + 1];
   if (next && next.type === col.type && (next.path || next.url) === (col.path || col.url)) {
     // already open right there: just show it
@@ -3046,8 +3042,6 @@ function initSettings() {
       await saveSetting(v, value);
       if (v === 'vocabulary') { vocabHash = null; refreshVocab(); }
     }
-    if (el.id === 'set-mode') setMode(val);
-    if (el.id === 'set-view') setColumns(val === 'columns');
     syncSettingsLabels();
   });
   d.addEventListener('input', (e) => { if (e.target.type === 'range') { setPref(e.target.dataset.pref, Number(e.target.value)); syncSettingsLabels(); } });
@@ -3055,14 +3049,12 @@ function initSettings() {
   bm.addEventListener('click', (e) => { e.preventDefault(); toast('Drag the button to your favourites bar, then click it on any web page'); });
   $('#set-clipper-copy').onclick = async () => { try { await navigator.clipboard.writeText(bm.getAttribute('href')); toast('Copied. In Edge: Favourites › Add this page to favourites, then edit it and paste into the URL box.'); } catch { toast('Couldn’t copy', { bad: true }); } };
   $('#set-rates-go').onclick = () => { d.close(); openRates(); };
-  $('#set-reset-frames').onclick = () => { localStorage.removeItem('sak.noFrame'); toast('Forgot the sites that open in the browser'); };
+  $('#set-orphans').onclick = () => { d.close(); openOrphans(); };
 }
 function openSettings(section) {
   const d = $('#settings-dialog');
   for (const el of d.querySelectorAll('[data-pref]')) { const v = prefs[el.dataset.pref]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v; }
   for (const el of d.querySelectorAll('[data-vault]')) { const v = state.settings[el.dataset.vault]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? ''; }
-  $('#set-mode').value = state.mode;
-  $('#set-view').value = state.miller.on ? 'columns' : 'single';
   $('#set-folder-name').textContent = state.vault?.name || 'this folder';
   syncSettingsLabels();
   d.showModal();
@@ -3207,8 +3199,42 @@ async function applyRates() {
   } });
 }
 
+// ---------------------------------------------------------------- formatting toolbar (WYSIWYG)
+const MARK_CMDS = { bold: 'bold', italic: 'italic', strike: 'strike', highlight: 'highlight', code: 'code', link: 'link', bullet: 'bulletList', ordered: 'orderedList', task: 'taskList', quote: 'blockquote', codeblock: 'codeBlock' };
+function initFormatBar() {
+  const bar = $('#fmt-bar');
+  bar.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); }); // keep the editor's selection
+  bar.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-cmd]');
+    if (!b || !isRich()) return;
+    const cmd = b.dataset.cmd;
+    if (cmd === 'link') return editLink();
+    rich.format(cmd);
+    syncFormatBar();
+  });
+  $('#fmt-style').addEventListener('change', (e) => { rich.format(e.target.value); syncFormatBar(); });
+}
+let fmtRaf = 0;
+function syncFormatBar() {
+  if (fmtRaf) return;
+  fmtRaf = requestAnimationFrame(() => {
+    fmtRaf = 0;
+    const bar = $('#fmt-bar');
+    if (!rich || !isRich()) return;
+    for (const b of bar.querySelectorAll('button[data-cmd]')) {
+      const node = MARK_CMDS[b.dataset.cmd];
+      if (node) b.classList.toggle('on', rich.isActive(node));
+    }
+    const lvl = [1, 2, 3].find((l) => rich.isActive('heading', { level: l }));
+    $('#fmt-style').value = lvl ? 'h' + lvl : 'paragraph';
+    const inTable = rich.inTable();
+    $('#fmt-table').hidden = !inTable;
+    if (inTable) for (const c of ['delRow', 'delCol']) bar.querySelector(`[data-cmd="${c}"]`).disabled = !rich.can(c);
+  });
+}
+
 // ---------------------------------------------------------------- start
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

@@ -3,9 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Fully offline: the app itself fetches nothing from the network. The only exception is a web page
-     you open from a link in column view (Settings › Columns), shown in a sandboxed frame. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src data: blob:; frame-src blob: https: http:; base-uri 'none'; form-action 'none'">
+<!-- Fully offline: the app fetches nothing from the network. Web links open in the browser. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src data: blob:; frame-src blob:; base-uri 'none'; form-action 'none'">
 <title>SAK — Knowledge Base</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b5bd6'/%3E%3Cpath d='M9 10h14M9 16h10M9 22h12' stroke='white' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>/*CSS*/</style>
@@ -34,6 +33,7 @@
 <div id="app" class="app" hidden>
   <aside class="sidebar" id="sidebar">
     <header class="side-head">
+      <button class="icon-btn" id="btn-hide-side" title="Hide sidebar (Ctrl+\)"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/></svg></button>
       <button class="vault-name" id="vault-name" title="Switch folder"></button>
       <button class="icon-btn" id="btn-new" title="New note (Ctrl+N)"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button>
     </header>
@@ -60,18 +60,20 @@
       </div>
     </div>
     <footer class="side-foot">
-      <button class="foot-btn" id="btn-import" title="Import OneNote, web pages, Word…"><svg viewBox="0 0 20 20"><path d="M10 3v10M6 9l4 4 4-4M4 16h12"/></svg>Import</button>
+      <button class="icon-btn" id="btn-import" title="Import OneNote, web pages, Word…"><svg viewBox="0 0 20 20"><path d="M10 3v10M6 9l4 4 4-4M4 16h12"/></svg></button>
       <button class="icon-btn" id="btn-graph" title="Graph view"><svg viewBox="0 0 20 20"><circle cx="5" cy="6" r="2"/><circle cx="15" cy="5" r="2"/><circle cx="11" cy="15" r="2"/><path d="M7 6.3l6-1M6 7.7l4 5.6M14.3 6.8l-2.6 6.4"/></svg></button>
+      <button class="icon-btn" id="btn-palette" title="Commands (Ctrl+/)"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M6 8l2.5 2L6 12M10.5 12.5h3.5"/></svg></button>
       <button class="icon-btn" id="btn-theme" title="Toggle theme"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="4"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4"/></svg></button>
-      <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/><circle cx="10" cy="10" r="5.2"/></svg></button>
-      <button class="icon-btn" id="btn-help" title="Keyboard shortcuts (F1)"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 1 1 3 1.7c-.7.4-1 .8-1 1.6M10 14h.01"/></svg></button>
+      <button class="icon-btn" id="btn-settings" title="Settings (Ctrl+,)"><svg viewBox="0 0 20 20"><g transform="scale(.8333)" style="stroke-width:1.8"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g></svg></button>
+      <button class="icon-btn" id="btn-help" title="Help and shortcuts (F1)"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 1 1 3 1.7c-.7.4-1 .8-1 1.6M10 14h.01"/></svg></button>
     </footer>
   </aside>
   <div class="resizer" id="resizer-left"></div>
 
   <main class="main">
     <header class="topbar">
-      <button class="icon-btn" id="btn-toggle-side" title="Toggle sidebar (Ctrl+\)"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/></svg></button>
+      <button class="icon-btn" id="btn-toggle-side" title="Show sidebar (Ctrl+\)"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/></svg></button>
+      <button class="icon-btn" id="btn-columns" title="Column view"><svg viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="M7.5 4v12M12.5 4v12"/></svg></button>
       <div class="nav-btns"><button class="icon-btn" id="btn-back" title="Back (Ctrl+[)" disabled><svg viewBox="0 0 20 20"><path d="M12 5l-5 5 5 5"/></svg></button><button class="icon-btn" id="btn-forward" title="Forward (Ctrl+])" disabled><svg viewBox="0 0 20 20"><path d="M8 5l5 5-5 5"/></svg></button></div>
       <div class="crumbs" id="crumbs"></div>
       <div class="spacer"></div>
@@ -81,9 +83,7 @@
         <button data-mode="code" title="Edit the Markdown source (Ctrl+Shift+E)">Code</button>
       </nav>
       <button class="icon-btn" id="btn-find" title="Find and replace (Ctrl+F, Ctrl+H)"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/></svg></button>
-      <button class="icon-btn" id="btn-columns" title="Column view"><svg viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="M7.5 4v12M12.5 4v12"/></svg></button>
-      <button class="icon-btn" id="btn-palette" title="Commands (Ctrl+/)"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M6 8l2.5 2L6 12M10.5 12.5h3.5"/></svg></button>
-      <button class="icon-btn" id="btn-toggle-right" title="Toggle info panel (Ctrl+Shift+\)"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></svg></button>
+      <button class="icon-btn" id="btn-toggle-right" title="Show info panel (Ctrl+Shift+\)"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></svg></button>
     </header>
     <div class="find-bar" id="find-bar" hidden>
       <div class="fb-row">
@@ -108,7 +108,7 @@
         <svg viewBox="0 0 120 90" width="120"><rect x="18" y="10" width="64" height="74" rx="8" class="e1"/><rect x="38" y="4" width="64" height="74" rx="8" class="e2"/><path d="M50 24h40M50 34h30M50 44h36M50 54h22" class="e3"/></svg>
         <h2>Nothing open</h2>
         <p>Pick a note on the left, or press <kbd>Ctrl</kbd> <kbd>P</kbd> to jump to one.</p>
-        <div class="row"><button class="btn primary" id="empty-new">New note</button><button class="btn" id="empty-daily">Today's journal</button></div>
+        <div class="row"><button class="btn primary" id="empty-new">New note</button></div>
       </div>
       <div class="doc" id="doc" hidden>
         <div class="pane-edit" id="pane-edit">
@@ -116,6 +116,35 @@
           <input class="title-input" id="title-input" spellcheck="false" aria-label="Note title">
           <div class="note-meta" id="note-meta"></div>
           <div class="note-banner" id="note-banner"></div>
+          <div class="fmt-bar" id="fmt-bar" role="toolbar" aria-label="Formatting">
+            <select id="fmt-style" title="Paragraph style"><option value="paragraph">Text</option><option value="h1">Heading 1</option><option value="h2">Heading 2</option><option value="h3">Heading 3</option></select>
+            <span class="fmt-sep"></span>
+            <button data-cmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+            <button data-cmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+            <button data-cmd="strike" title="Strikethrough (Ctrl+Shift+X)"><s>S</s></button>
+            <button data-cmd="highlight" title="Highlight (Ctrl+Shift+H)"><svg viewBox="0 0 20 20"><path d="M12.5 3.5l4 4-7 7H5.5v-4z"/><path d="M3 17h14"/></svg></button>
+            <button data-cmd="code" title="Inline code (Ctrl+E)"><svg viewBox="0 0 20 20"><path d="M7 6l-4 4 4 4M13 6l4 4-4 4"/></svg></button>
+            <button data-cmd="link" title="Link (Ctrl+K)"><svg viewBox="0 0 20 20"><path d="M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2l-1 1"/><path d="M11.5 8.5a3 3 0 0 0-4.2 0l-2.6 2.6a3 3 0 0 0 4.2 4.2l1-1"/></svg></button>
+            <span class="fmt-sep"></span>
+            <button data-cmd="bullet" title="Bulleted list"><svg viewBox="0 0 20 20"><path d="M8 5h9M8 10h9M8 15h9"/><circle cx="4" cy="5" r=".8"/><circle cx="4" cy="10" r=".8"/><circle cx="4" cy="15" r=".8"/></svg></button>
+            <button data-cmd="ordered" title="Numbered list"><svg viewBox="0 0 20 20"><path d="M8 5h9M8 10h9M8 15h9M3.5 3.5h1v3M3 12h2l-2 2.5h2"/></svg></button>
+            <button data-cmd="task" title="Checklist"><svg viewBox="0 0 20 20"><rect x="3" y="3.5" width="4" height="4" rx="1"/><path d="M3.8 13.5l1.2 1.2 2-2.4M10 5.5h7M10 13.5h7"/></svg></button>
+            <button data-cmd="quote" title="Quote"><svg viewBox="0 0 20 20"><path d="M4 4v12M8 7h9M8 11h9M8 15h5"/></svg></button>
+            <button data-cmd="codeblock" title="Code block"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M8 8l-2 2 2 2M12 8l2 2-2 2"/></svg></button>
+            <button data-cmd="table" title="Insert a table"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M2.5 8h15M2.5 12.3h15M8 8v8.5M12.5 8v8.5"/></svg></button>
+            <span class="fmt-table" id="fmt-table" hidden>
+              <span class="fmt-sep"></span>
+              <span class="fmt-label">Table</span>
+              <button data-cmd="rowAbove" title="Add a row above"><svg viewBox="0 0 20 20"><rect x="3" y="9" width="14" height="8" rx="1.5"/><path d="M10 2v5M7.5 4.5h5"/></svg></button>
+              <button data-cmd="rowBelow" title="Add a row below (or press Tab in the last cell)"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="8" rx="1.5"/><path d="M10 13v5M7.5 15.5h5"/></svg></button>
+              <button data-cmd="colLeft" title="Add a column to the left"><svg viewBox="0 0 20 20"><rect x="9" y="3" width="8" height="14" rx="1.5"/><path d="M2 10h5M4.5 7.5v5"/></svg></button>
+              <button data-cmd="colRight" title="Add a column to the right"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="8" height="14" rx="1.5"/><path d="M13 10h5M15.5 7.5v5"/></svg></button>
+              <button data-cmd="delRow" title="Delete this row"><svg viewBox="0 0 20 20"><rect x="3" y="6" width="14" height="8" rx="1.5"/><path d="M8 8.5l4 3M12 8.5l-4 3"/></svg></button>
+              <button data-cmd="delCol" title="Delete this column"><svg viewBox="0 0 20 20"><rect x="6" y="3" width="8" height="14" rx="1.5"/><path d="M8.5 8l3 4M11.5 8l-3 4"/></svg></button>
+              <button data-cmd="headerRow" title="Header row on/off"><svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M2.5 8h15" /><path d="M3 4h14v4H3z" class="fill"/></svg></button>
+              <button data-cmd="delTable" title="Delete the table" class="danger-text"><svg viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10"/></svg></button>
+            </span>
+          </div>
           <div id="rich" class="rich-wrap"></div>
           <div id="editor" class="editor" hidden></div>
         </div>
@@ -131,12 +160,15 @@
 
   <div class="resizer" id="resizer-right"></div>
   <aside class="inspector" id="inspector">
+    <div class="insp-head">
     <nav class="seg small" id="insp-tabs">
       <button data-tab="links" class="on">Links</button>
       <button data-tab="related">Related</button>
       <button data-tab="outline">Outline</button>
       <button data-tab="info">Info</button>
     </nav>
+      <button class="icon-btn" id="btn-hide-right" title="Hide info panel (Ctrl+Shift+\)"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></svg></button>
+    </div>
     <div class="insp-body">
       <section id="insp-links" class="pane on"></section>
       <section id="insp-related" class="pane"></section>
@@ -200,7 +232,6 @@
           <div><kbd>Ctrl</kbd>+<kbd>[</kbd> / <kbd>]</kbd></div><div>Back / forward (also the arrows at the top and your mouse's side buttons)</div>
           <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></div><div>Search all notes (smart, exact or by meaning)</div>
           <div><kbd>Ctrl</kbd>+<kbd>N</kbd></div><div>New note</div>
-          <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></div><div>Today's journal note</div>
           <div><kbd>Ctrl</kbd>+<kbd>,</kbd></div><div>Settings</div>
           <div><kbd>Ctrl</kbd>+<kbd>\</kbd></div><div>Hide the sidebar (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>\</kbd> for the info panel)</div>
         </div>
@@ -212,7 +243,7 @@
           <div><kbd>[[</kbd></div><div>Link to a note as you type. Add <code>#</code> after the name to pick one of its headings.</div>
           <div>Hover</div><div>Shows a preview of the linked note or section.</div>
           <div><kbd>Alt</kbd>+<kbd>Enter</kbd></div><div>Turn the underlined mention under the cursor into a link. <kbd>Ctrl</kbd>+click opens it.</div>
-          <div>Columns</div><div>The <svg class="inline-ic" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="M7.5 4v12M12.5 4v12"/></svg> button turns on column view: each link you click opens in a column to the right, web pages too. Click a column to edit it.</div>
+          <div>Columns</div><div>The <svg class="inline-ic" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="M7.5 4v12M12.5 4v12"/></svg> button turns on column view: each note link you click opens in a column to the right (web links open in Edge). Click a column to edit it.</div>
         </div>
       </section>
       <section>
@@ -295,36 +326,25 @@
       <h3>On this computer</h3>
       <div class="set-grid">
         <label for="set-theme">Theme</label><select id="set-theme" data-pref="theme"><option value="system">Match Windows</option><option value="light">Light</option><option value="dark">Dark</option></select>
-        <label for="set-mode">Open notes in</label><select id="set-mode"><option value="rich">WYSIWYG</option><option value="code">Code (Markdown source)</option></select>
         <label for="set-font">Text size</label><span class="row"><input type="range" id="set-font" data-pref="fontSize" min="13" max="21" step="1"><span id="set-font-v" class="muted"></span></span>
         <label for="set-width">Line width</label><select id="set-width" data-pref="lineWidth"><option value="narrow">Narrow</option><option value="normal">Normal</option><option value="wide">Wide</option><option value="full">Full window</option></select>
         <label for="set-spell">Spell check</label><label class="check"><input type="checkbox" id="set-spell" data-pref="spellcheck"> Underline misspelled words</label>
-        <label for="set-hover">Link previews</label><label class="check"><input type="checkbox" id="set-hover" data-pref="hoverPreviews"> Show a preview when hovering a link</label>
-      </div>
-    </section>
-    <section>
-      <h3>Columns</h3>
-      <div class="set-grid">
-        <label for="set-view">View</label><select id="set-view"><option value="single">One note at a time</option><option value="columns">Columns: links open to the right</option></select>
         <label for="set-colw">Column width</label><span class="row"><input type="range" id="set-colw" data-pref="columnWidth" min="360" max="900" step="20"><span id="set-colw-v" class="muted"></span></span>
-        <label for="set-live">Web pages</label><span><label class="check"><input type="checkbox" id="set-live" data-pref="liveExternal"> Show web links as live pages in a column</label><span class="muted set-help">This is the only time SAK loads anything from the internet, and only when you click a web link. Sites that refuse to be shown inside other pages open in your browser instead. <button type="button" class="linkish" id="set-reset-frames">Forget sites I sent to the browser</button></span></span>
+        <label for="set-hover">Link previews</label><label class="check"><input type="checkbox" id="set-hover" data-pref="hoverPreviews"> Show a preview when hovering a link</label>
       </div>
     </section>
     <section data-section="clipper">
       <h3>Clip web pages</h3>
       <div class="clipper-row">
         <a class="btn primary bookmarklet" id="set-clipper" href="__CLIPPER__" draggable="true" title="Drag me to your favourites bar">✂ Clip to SAK</a>
-        <span class="muted set-help">Drag this button to your favourites bar (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>B</kbd> shows the bar). On any web page, click it: the page, or just the text you selected, is copied as clean Markdown with its menus, ads and styling stripped. Then make a new note (<kbd>Ctrl</kbd> <kbd>N</kbd>) and paste. The title, source link and date fill in by themselves. It works on pages that won’t show in a column, and nothing is sent anywhere. <button type="button" class="linkish" id="set-clipper-copy">Can’t drag? Copy it instead</button></span>
+        <span class="muted set-help">Drag this button to your favourites bar (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>B</kbd> shows the bar). On any web page, click it: the page, or just the text you selected, is copied as clean Markdown with its menus, ads and styling stripped. Then make a new note (<kbd>Ctrl</kbd> <kbd>N</kbd>) and paste. The title, source link and date fill in by themselves. Nothing is sent anywhere. <button type="button" class="linkish" id="set-clipper-copy">Can’t drag? Copy it instead</button></span>
       </div>
     </section>
     <section>
       <h3>For “<span id="set-folder-name"></span>” <span class="muted">(shared with anyone using this folder)</span></h3>
       <div class="set-grid">
-        <label for="set-template">New notes</label><label class="check"><input type="checkbox" id="set-template" data-vault="template"> Start with Question / Context / Cause / Answer</label>
         <label for="set-autolink">Mentions</label><label class="check"><input type="checkbox" id="set-autolink" data-vault="autolinkOnSave"> Write mention links into the files when saving</label>
-        <label for="set-daily">Journal folder</label><input id="set-daily" data-vault="dailyFolder" value="Journal" spellcheck="false">
-        <label for="set-attach">Attachments folder</label><input id="set-attach" data-vault="attachments" value="attachments" spellcheck="false">
-        <label for="set-vocab">Vocabulary note</label><input id="set-vocab" data-vault="vocabulary" value="Vocabulary.md" spellcheck="false">
+        <label>Attachments</label><span class="row"><button type="button" class="btn small" id="set-orphans">Clean up unused attachments…</button><span class="muted set-help">Finds images and files in <code>attachments</code> folders that no note uses any more.</span></span>
         <label for="set-rates">Payment rates</label><span class="row"><input id="set-rates" data-vault="ratesFolder" value="Rates" spellcheck="false" title="Folder for rates notes"><button type="button" class="btn small" id="set-rates-go">Update rates…</button></span>
       </div>
     </section>

@@ -541,6 +541,7 @@ export function createRichEditor(parent, ctx) {
       },
     },
     onUpdate: () => { if (!suppress) ctx.onChange(serialize()); },
+    onTransaction: () => ctx.onSelection?.(),
   });
 
   // Swap in readable escaping (see escapeText)
@@ -692,11 +693,17 @@ export function createRichEditor(parent, ctx) {
         bold: () => c.toggleBold(), italic: () => c.toggleItalic(), strike: () => c.toggleStrike(), code: () => c.toggleCode(), highlight: () => c.toggleHighlight(),
         h1: () => c.toggleHeading({ level: 1 }), h2: () => c.toggleHeading({ level: 2 }), h3: () => c.toggleHeading({ level: 3 }), paragraph: () => c.setParagraph(),
         bullet: () => c.toggleBulletList(), ordered: () => c.toggleOrderedList(), task: () => c.toggleTaskList(), quote: () => c.toggleBlockquote(), codeblock: () => c.toggleCodeBlock(),
-        hr: () => c.setHorizontalRule(), table: () => c.insertTable({ rows: 3, cols: 2, withHeaderRow: true }), clear: () => c.unsetAllMarks().clearNodes(),
+        hr: () => c.setHorizontalRule(), table: () => c.insertTable({ rows: 3, cols: 3, withHeaderRow: true }), clear: () => c.unsetAllMarks().clearNodes(),
+        rowAbove: () => c.addRowBefore(), rowBelow: () => c.addRowAfter(), colLeft: () => c.addColumnBefore(), colRight: () => c.addColumnAfter(),
+        delRow: () => c.deleteRow(), delCol: () => c.deleteColumn(), delTable: () => c.deleteTable(), headerRow: () => c.toggleHeaderRow(),
       };
       map[cmd]?.().run();
     },
     isActive: (name, attrs) => editor.isActive(name, attrs),
+    can: (cmd) => { try { const c = editor.can().chain(); return ({ rowAbove: () => c.addRowBefore(), delRow: () => c.deleteRow(), delCol: () => c.deleteColumn(), undo: () => c.undo(), redo: () => c.redo() })[cmd]?.().run() ?? true; } catch { return false; } },
+    inTable: () => editor.isActive('table'),
+    undo: () => editor.chain().focus().undo().run(),
+    redo: () => editor.chain().focus().redo().run(),
     findSet(re) { editor.view.dispatch(editor.state.tr.setMeta(findKey, re)); return findKey.getState(editor.state).matches.length; },
     findInfo() { const { matches } = findKey.getState(editor.state); const { from, to } = editor.state.selection; return { count: matches.length, index: matches.findIndex((m) => m.from === from && m.to === to) }; },
     findGo(dir = 1) {

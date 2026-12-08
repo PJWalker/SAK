@@ -233,15 +233,35 @@ await step('folder notes: hidden in the list, opened by the folder', async () =>
   if (!(await ev(() => document.querySelector('#tree .tree-item.dir[data-path="Payments"]').classList.contains('active')))) throw new Error('folder not highlighted');
   // remove, then add again from the context menu
   await page.click('#tree .tree-item.dir[data-path="Payments"] .name', { button: 'right' });
-  await menuClick('Remove folder note');
+  await menuClick('Delete folder note');
   await until(() => !__sak.index.notes.has('Payments/Payments.md') && !document.querySelector('#tree .tree-item.dir[data-path="Payments"]').dataset.note);
   await page.click('#tree .tree-item.dir[data-path="Payments"] .name', { button: 'right' });
   await menuClick('Add folder note');
   await until(() => __sak.current?.path === 'Payments/Payments.md');
-  // renaming the folder renames its note
-  await ev(() => __sakTest.renameFolder('Payments', 'Benefits'));
+  // renaming the note renames its folder, and the other way round
+  await ev(() => __sakTest.renameCurrent('Allowances'));
+  await until(() => __sak.index.notes.has('Allowances/Allowances.md') && !__sak.files.has('Payments/Payments.md'));
+  await ev(() => __sakTest.renameFolder('Allowances', 'Benefits'));
   await until(() => __sak.index.notes.has('Benefits/Benefits.md'));
   await page.screenshot({ path: shots + '/e08-folder-note.png' });
+  // unlink: the hidden note appears, being renamed; Enter without a change explains folder notes
+  await page.click('#tree .tree-item.dir[data-path="Benefits"] .name', { button: 'right' });
+  await menuClick('Unlink folder note…');
+  await until(() => !!document.querySelector('#tree .tree-item.unlinking input.rename'));
+  if ((await ev(() => document.querySelector('#tree .tree-item.unlinking input.rename').value)) !== 'Benefits') throw new Error('rename value');
+  await page.keyboard.press('Enter');
+  await until(() => [...document.querySelectorAll('.toast')].some((t) => /folder’s note because it has the same name/.test(t.textContent)));
+  if (!(await ev(() => __sak.index.notes.has('Benefits/Benefits.md')))) throw new Error('note moved');
+  await page.click('#tree .tree-item.dir[data-path="Benefits"] .name', { button: 'right' });
+  await menuClick('Unlink folder note…');
+  await until(() => !!document.querySelector('#tree .tree-item.unlinking input.rename'));
+  await page.fill('#tree .tree-item.unlinking input.rename', 'Benefits overview');
+  await page.keyboard.press('Enter');
+  await until(() => __sak.index.notes.has('Benefits/Benefits overview.md') && !document.querySelector('#tree .tree-item.dir[data-path="Benefits"]').dataset.note);
+  // make it the folder note again for later steps
+  await open('Benefits/Benefits overview.md');
+  await ev(() => __sakTest.renameCurrent('Benefits'));
+  await until(() => !!document.querySelector('#tree .tree-item.dir[data-path="Benefits"]')?.dataset.note);
 });
 
 // ---------------------------------------------------------------- 9: slow file system
@@ -406,17 +426,13 @@ await step('column view: links open to the right, click a column to edit it', as
   await page.click('#columns .col:nth-child(3) .col-preview p');
   await until(() => __sak.current?.path === 'Web links.md');
   if (!(await ev(() => document.querySelector('#columns .col:nth-child(3)').contains(document.querySelector('#pane-edit'))))) throw new Error('editor not in column 3');
-  // web link → live page in a fourth column
-  await page.click('.rich a >> text=web link');
-  await until(() => !!document.querySelector('#columns .col.web iframe'));
-  if ((await ev(() => document.querySelector('#columns .col.web iframe').src)) !== webUrl) throw new Error('iframe src');
-  await page.waitForTimeout(500);
   await page.screenshot({ path: shots + '/e14-columns.png' });
-  // a site known to refuse framing opens in the browser instead
+  // web links open in the browser, not in a column
   await ev(() => { window.__opened = []; window.__realOpen ||= window.open; window.open = (u) => { window.__opened.push(u); return {}; }; });
-  await ev(() => __sakTest.openLink({ kind: 'md', url: 'https://www.google.com/search?q=x' }));
+  await page.click('.rich a >> text=web link');
+  await page.waitForTimeout(200);
   await ev(() => { window.open = window.__realOpen; });
-  if ((await ev(() => __opened.length)) !== 1) throw new Error('google not sent to browser');
+  if ((await ev(() => __opened.length)) !== 1 || (await ev(() => document.querySelectorAll('#columns iframe').length))) throw new Error('web link not sent to browser');
   await page.click('#btn-columns');
   await until(() => !document.querySelector('#columns') && !document.querySelector('#doc').hidden);
 });
@@ -429,11 +445,13 @@ await step('settings dialog changes this computer and this folder', async () => 
   await page.fill('#set-font', '19');
   await page.locator('#set-font').dispatchEvent('change');
   if ((await ev(() => getComputedStyle(document.querySelector('.ProseMirror')).fontSize)) !== '19px') throw new Error('font size');
-  await page.click('#set-template');
+  await page.click('#set-autolink');
   await page.waitForTimeout(300);
   const s = JSON.parse(await ev(async () => (await (await __sak.vault.readMeta('settings.json')).text())));
-  if (s.template !== false) throw new Error('vault setting: ' + JSON.stringify(s));
-  await page.click('#set-template');
+  if (s.autolinkOnSave !== true) throw new Error('vault setting: ' + JSON.stringify(s));
+  await page.click('#set-autolink');
+  const gone = await ev(() => ['#set-mode', '#set-view', '#set-live', '#set-daily', '#set-attach', '#set-vocab', '#set-template'].filter((x) => document.querySelector(x)));
+  if (gone.length) throw new Error('still in settings: ' + gone);
   await page.keyboard.press('Escape');
 });
 await step('help describes vocabulary, data tables and calculations', async () => {
@@ -505,6 +523,99 @@ await step('update rates from a saved Guide page: preview changes, keep own text
   if ((t.match(/sak:rates start/g) || []).length !== 1) throw new Error('block duplicated');
   await page.locator('.toast:has-text("rates note") button:text-is("Undo")').last().click();
   await until((p) => /\$100\.00/.test(__sak.index.text.get(p) || ''), p);
+});
+
+await step('layout: sidebar hide/show, footer icons, top bar order, full-width find bar', async () => {
+  const vis = (sel) => ev((sel) => { const e = document.querySelector(sel); return !!e && e.getClientRects().length > 0 && getComputedStyle(e).display !== 'none'; }, sel);
+  if (await vis('#btn-toggle-side')) throw new Error('show-sidebar button visible while sidebar is open');
+  if (!(await ev(() => document.querySelector('#sidebar').contains(document.querySelector('#btn-hide-side'))))) throw new Error('hide button not in sidebar');
+  await page.click('#btn-hide-side');
+  await page.waitForTimeout(350);
+  if ((await ev(() => document.querySelector('#sidebar').getBoundingClientRect().width)) > 1) throw new Error('sidebar not hidden');
+  if (!(await vis('#btn-toggle-side'))) throw new Error('show button missing');
+  await page.screenshot({ path: shots + '/e21-sidebar-hidden.png' });
+  await page.click('#btn-toggle-side');
+  await page.waitForTimeout(350);
+  if ((await ev(() => document.querySelector('#sidebar').getBoundingClientRect().width)) < 200) throw new Error('sidebar not shown');
+  // info panel
+  await page.click('#btn-hide-right');
+  await page.waitForTimeout(350);
+  if (!(await vis('#btn-toggle-right'))) throw new Error('show info button missing');
+  await page.click('#btn-toggle-right');
+  await page.waitForTimeout(350);
+  if (await vis('#btn-toggle-right')) throw new Error('show info button still visible');
+  // footer: icons only, palette there, all visible at the narrowest sidebar
+  await ev(() => document.documentElement.style.setProperty('--side-w', '236px'));
+  await page.waitForTimeout(300);
+  const foot = await ev(() => { const f = document.querySelector('.side-foot').getBoundingClientRect(); return [...document.querySelectorAll('.side-foot button')].map((b) => { const r = b.getBoundingClientRect(); return { id: b.id, text: b.textContent.trim(), inside: r.left >= f.left - 0.5 && r.right <= f.right + 0.5 && r.width > 0 }; }); });
+  if (!foot.some((b) => b.id === 'btn-palette')) throw new Error('palette not in footer');
+  if (foot.some((b) => !b.inside || b.text)) throw new Error('footer: ' + JSON.stringify(foot));
+  await ev(() => document.documentElement.style.removeProperty('--side-w'));
+  // top bar: columns button left of back/forward
+  const order = await ev(() => [...document.querySelectorAll('.topbar button')].map((b) => b.id).filter(Boolean));
+  if (order.indexOf('btn-columns') > order.indexOf('btn-back')) throw new Error('order ' + order);
+  // find bar is as wide as the pane
+  await page.keyboard.press('Control+f');
+  const w = await ev(() => [document.querySelector('#find-q').closest('.fb-row').getBoundingClientRect().width, document.querySelector('#find-bar').getBoundingClientRect().width]);
+  if (w[0] < w[1] - 40) throw new Error('find bar ' + w);
+  await page.keyboard.press('Escape');
+  if (await ev(() => !!document.querySelector('#empty-daily') || [...document.querySelectorAll('#help-dialog *')].some((e) => /journal/i.test(e.textContent) && !e.children.length))) throw new Error('journal still there');
+});
+
+await step('WYSIWYG formatting toolbar and table editing', async () => {
+  await write('Toolbar.md', 'Some words here\n');
+  await open('Toolbar.md');
+  if (!(await ev(() => !document.querySelector('#fmt-bar').hidden))) throw new Error('toolbar hidden');
+  await ev(() => __sakTest.rich().editor.commands.setTextSelection({ from: 1, to: 5 }));
+  await page.click('#fmt-bar [data-cmd="bold"]');
+  await until(() => document.querySelector('#fmt-bar [data-cmd="bold"]').classList.contains('on'));
+  await page.selectOption('#fmt-style', 'h2');
+  await page.waitForTimeout(100);
+  let md = await ev(() => __sakTest.docText());
+  if (!/^## \*\*Some\*\* words here/m.test(md)) throw new Error(md);
+  // insert a table, edit it
+  await ev(() => __sakTest.rich().editor.commands.focus('end'));
+  await page.click('#fmt-bar [data-cmd="table"]');
+  await until(() => !document.querySelector('#fmt-table').hidden);
+  await page.keyboard.type('Situation');
+  await page.keyboard.press('Tab'); await page.keyboard.type('Rate');
+  await page.click('#fmt-bar [data-cmd="colRight"]');
+  await page.click('#fmt-bar [data-cmd="rowBelow"]');
+  await page.screenshot({ path: shots + '/e22-toolbar-table.png' });
+  md = await ev(() => __sakTest.docText());
+  const head = md.split('\n').find((l) => l.includes('Situation'));
+  if (!head || (head.match(/\|/g) || []).length !== 5) throw new Error('header: ' + head + '\n' + md);
+  await page.click('#fmt-bar [data-cmd="delCol"]');
+  await page.click('#fmt-bar [data-cmd="delTable"]');
+  await until(() => !/Situation/.test(__sakTest.docText()));
+  await until(() => document.querySelector('#fmt-table').hidden);
+  await ev(() => __sakTest.setMode('code'));
+  if (!(await ev(() => document.querySelector('#fmt-bar').hidden))) throw new Error('toolbar in code mode');
+  await ev(() => __sakTest.setMode('rich'));
+});
+
+await step('attachments folders are hidden; unused ones can be cleaned up with undo', async () => {
+  await ev(async () => {
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+    await __sak.vault.write('Pics/attachments/used.png', png);
+    await __sak.vault.write('Pics/attachments/unused.png', png);
+    await __sak.vault.write('Pics/Uses image.md', '![[used.png]]\n');
+    __sak.openDirs.add('Pics');
+    await __sakTest.scan();
+  });
+  await page.waitForTimeout(200);
+  if (await ev(() => !!document.querySelector('#tree .tree-item.dir[data-path="Pics/attachments"]'))) throw new Error('attachments folder shown');
+  const orphans = await ev(() => __sakTest.orphanAttachments().map((o) => o.path));
+  if (orphans.join() !== 'Pics/attachments/unused.png') throw new Error('orphans: ' + orphans);
+  await page.keyboard.press('Control+,');
+  await page.click('#set-orphans');
+  await until(() => /Unused attachments \(1/.test(document.querySelector('#list-title').textContent));
+  await page.screenshot({ path: shots + '/e23-orphans.png' });
+  await page.click('#orphans-go');
+  await until(() => !__sak.files.has('Pics/attachments/unused.png'));
+  if (!(await ev(() => __sak.files.has('Pics/attachments/used.png')))) throw new Error('used file removed');
+  await page.locator('.toast:has-text("unused attachment") button:text-is("Undo")').last().click();
+  await until(() => __sak.files.has('Pics/attachments/unused.png'));
 });
 
 await step('no unexpected network requests or errors', async () => { if (errors.length) throw new Error(errors.join(' | ')); });

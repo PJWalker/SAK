@@ -1,5 +1,5 @@
 // End-to-end test of the retrieval and upkeep features: vocabulary, learning
-// search, template, review, duplicates, suggested tags, embeds and values.
+// search, review, duplicates, suggested tags, embeds and values.
 // All note content here is made up.
 import { chromium } from 'playwright-core';
 import http from 'node:http';
@@ -52,12 +52,6 @@ await step('vocabulary: starter note + expansion', async () => {
   await page.screenshot({ path: shots + '/f01-vocab-search.png' });
 });
 
-await step('result card shows the answer, with values filled in', async () => {
-  await search('JSP');
-  const ans = await ev(() => document.querySelector('#search-results .result .ans')?.textContent);
-  if (!ans?.includes('$100.00')) throw new Error('answer: ' + ans);
-});
-
 await step('learning search offers to add phrasings', async () => {
   await search('zqx unknown thing');
   await page.waitForTimeout(1700);
@@ -83,12 +77,11 @@ await step('search gaps list', async () => {
   await ev(() => document.querySelector('#list-dialog').close());
 });
 
-await step('template for new notes', async () => {
+await step('new notes start blank', async () => {
   await ev(() => __sakTest.newNote('', 'Template test'));
   await page.waitForFunction(() => __sak.current?.path === 'Template test.md');
   const t = await ev(() => __sak.current.text || __sak.index.text.get('Template test.md'));
-  for (const s of ['## Question', '## Context', '## Cause', '## Answer', 'checked:']) if (!t.includes(s)) throw new Error('missing ' + s + ' in ' + t);
-  await page.screenshot({ path: shots + '/f04-template.png' });
+  if (t.trim()) throw new Error('not blank: ' + t);
 });
 
 await step('value and table embeds render and stay in sync', async () => {
