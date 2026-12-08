@@ -64,7 +64,7 @@ export function phonetic(text) {
 export const fuzzyFor = (term) => (term.length <= 3 ? 0 : term.length <= 6 ? 1 : 2);
 
 const noteSays = (n) => {
-  const v = n.data?.says;
+  const v = n.data?.phrasings;
   return (Array.isArray(v) ? v : typeof v === 'string' ? [v] : []).map((x) => String(x).trim()).filter(Boolean);
 };
 

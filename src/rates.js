@@ -11,8 +11,8 @@
 import { splitFrontmatter, plainText } from './notes.js';
 import { parseTables } from './embeds.js';
 
-export const START = '<!-- sak:rates start: this part is replaced by Settings › Update rates -->';
-export const END = '<!-- sak:rates end -->';
+export const START = '<!-- sak:begin rates (replaced by Settings › Update rates) -->';
+export const END = '<!-- sak:end rates -->';
 const MONEY = /(\$\s?\d|\d[\d,]*\.\d{2}\b|\b\d+(\.\d+)?\s?%)/;
 const MONTHS = 'January|February|March|April|May|June|July|August|September|October|November|December';
 const DATE = new RegExp(`\\b(\\d{1,2})\\s+(${MONTHS})\\s+(\\d{4})\\b`, 'i');
@@ -214,7 +214,7 @@ const yamlStr = (s) => (/^[\w .,/()-]+$/.test(s) && !/^\d/.test(s) ? s : JSON.st
  */
 export function buildRatesNote({ title, url, asAt, tables, today, sourceName }, existing = null) {
   const block = `${START}\n\n${tablesMarkdown(tables)}\n\n${END}`;
-  const fields = { source: url || null, 'rates-as-at': asAt || null, imported: today, checked: today };
+  const fields = { source: url || null, 'as-at': asAt || null, imported: today, checked: today };
   if (existing == null) {
     const fm = ['---', `title: ${yamlStr(title)}`, 'tags: [rates]', ...Object.entries(fields).filter(([, v]) => v).map(([k, v]) => `${k}: ${yamlStr(v)}`), '---'].join('\n');
     return `${fm}\n\n${block}\n`;

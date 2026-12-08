@@ -33,7 +33,7 @@ export function clipPage() {
   const part = selectionHtml();
   const r = clipToMarkdown(part || visibleHtml(), { distill: !part, baseUrl: location.href });
   const title = (r.title || document.title || location.hostname).replace(/\s+/g, ' ').trim();
-  const fm = ['---', `source: ${yamlStr(location.href)}`, `clipped: ${today()}`, 'tags: [clipped]', '---'].join('\n');
+  const fm = ['---', `source: ${yamlStr(location.href)}`, `imported: ${today()}`, 'tags: [clipped]', '---'].join('\n');
   return `${fm}\n# ${title}\n\n${r.markdown.trim()}\n`;
 }
 

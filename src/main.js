@@ -1262,7 +1262,7 @@ async function createFromLink(target) {
 // ---------------------------------------------------------------- note operations
 async function newNote(folder, name = 'Untitled', body = null, says = []) {
   folder = folder ?? (state.current ? dirOf(state.current.path) : '');
-  if (body == null) body = says.length ? `---\nsays: [${says.map(yamlStr).join(', ')}]\n---\n` : '';
+  if (body == null) body = says.length ? `---\nphrasings: [${says.map(yamlStr).join(', ')}]\n---\n` : '';
   const p = await state.vault.uniquePath(joinPath(folder, safeName(name) + '.md'));
   await state.vault.write(p, body);
   await scan();
@@ -1644,17 +1644,17 @@ function renderInfo() {
   if (sugg.length) {
     box.append(h('div', { class: 'tag-editor sugg' }, h('span', { class: 'muted', style: 'font-size:12px' }, 'Suggested:'), ...sugg.map(([t, why]) => h('span', { class: 'chip sugg', title: `Add #${t} (${why})`, onclick: () => setTags([...fmTags, t]) }, '+ #' + t))));
   }
-  box.append(h('div', { class: 'insp-h' }, 'Client phrasings', h('span', { class: 'n', title: 'Search finds this note for these words' }, listOf(n.data.says).length)));
+  box.append(h('div', { class: 'insp-h' }, 'Client phrasings', h('span', { class: 'n', title: 'Search finds this note for these words' }, listOf(n.data.phrasings).length)));
   const se = h('div', { class: 'tag-editor says' });
-  for (const sp of listOf(n.data.says)) se.append(h('span', { class: 'chip phr' }, sp, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); editFrontmatter(cur.path, (d) => { d.says = listOf(d.says).filter((x) => x !== sp); }).then(renderInfo); } }, '×')));
+  for (const sp of listOf(n.data.phrasings)) se.append(h('span', { class: 'chip phr' }, sp, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); editFrontmatter(cur.path, (d) => { d.phrasings = listOf(d.phrasings).filter((x) => x !== sp); }).then(renderInfo); } }, '×')));
   const sinp = h('input', { placeholder: '+ how a client might say it' });
   sinp.onkeydown = (e) => { if (e.key === 'Enter' && sinp.value.trim()) addPhrasings(cur.path, [sinp.value.trim()]); };
   se.append(sinp);
   box.append(se);
-  box.append(h('div', { class: 'insp-h' }, 'Aliases', h('span', { class: 'n', title: 'Other names for this note: links and search use them too' }, listOf(n.data.aliases ?? n.data.alias).length)));
+  box.append(h('div', { class: 'insp-h' }, 'Aliases', h('span', { class: 'n', title: 'Other names for this note: links and search use them too' }, listOf(n.data.aliases).length)));
   const ae = h('div', { class: 'tag-editor says aliases' });
-  const setAliases = (fn) => editFrontmatter(cur.path, (d) => { const l = fn(listOf(d.aliases ?? d.alias)); delete d.alias; if (l.length) d.aliases = [...new Set(l)]; else delete d.aliases; }).then(renderInfo);
-  for (const al of listOf(n.data.aliases ?? n.data.alias)) ae.append(h('span', { class: 'chip phr' }, al, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); setAliases((l) => l.filter((x) => x !== al)); } }, '×')));
+  const setAliases = (fn) => editFrontmatter(cur.path, (d) => { const l = fn(listOf(d.aliases)); if (l.length) d.aliases = [...new Set(l)]; else delete d.aliases; }).then(renderInfo);
+  for (const al of listOf(n.data.aliases)) ae.append(h('span', { class: 'chip phr' }, al, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); setAliases((l) => l.filter((x) => x !== al)); } }, '×')));
   const ainp = h('input', { placeholder: '+ another name for this note' });
   ainp.onkeydown = (e) => { if (e.key === 'Enter' && ainp.value.trim()) setAliases((l) => [...l, ...ainp.value.split(',').map((x) => x.trim()).filter(Boolean)]); };
   ae.append(ainp);
@@ -1674,7 +1674,7 @@ function renderInfo() {
   src.onblur = saveSrc;
   const srcLink = /^https?:\/\//.test(String(n.data.source || '')) ? h('a', { class: 'kv-open', href: '#', title: 'Open in Edge', onclick: (e) => { e.preventDefault(); openLink(String(n.data.source)); } }, '↗') : '';
   dl.append(h('dt', {}, 'Source'), h('dd', { class: 'kv-edit' }, src, srcLink));
-  for (const [k, v] of Object.entries(n.data)) if (!['tags', 'tag', 'aliases', 'alias', 'title', 'says', 'source'].includes(k)) add(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+  for (const [k, v] of Object.entries(n.data)) if (!['tags', 'aliases', 'title', 'phrasings', 'source'].includes(k)) add(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
   box.append(dl);
   box.append(h('div', { class: 'insp-h' }, 'Actions'));
   box.append(h('div', { class: 'row', style: 'margin:4px' },
@@ -2070,7 +2070,7 @@ async function workerUrlAsync() {
 }
 
 // ---------------------------------------------------------------- pasted clips (from the Clip to SAK bookmarklet)
-const CLIP_RE = /^---\r?\n(?=[\s\S]*?^clipped:)[\s\S]*?\r?\n---\r?\n/m;
+const CLIP_RE = /^---\r?\n(?=[\s\S]*?^imported:)[\s\S]*?\r?\n---\r?\n/m;
 const isClip = (t) => CLIP_RE.test(t) && t.startsWith('---');
 /** Looks like Markdown someone copied (so WYSIWYG should format it rather than paste the symbols). */
 const looksLikeMarkdown = (t) => (t.match(/^(#{1,6} |\s*[-*+] |\s*\d+\. |> |\|.*\|\s*$|```)/gm) || []).length >= 2 || /\[[^\]\n]+\]\([^)\s]+\)|\*\*[^*\n]+\*\*|^#{1,6} \S/m.test(t);
@@ -2094,7 +2094,7 @@ async function pasteClip(text, pos) {
     if (title && /^Untitled( \d+)?$/i.test(stem(cur.path))) await renameCurrent(title);
     toast('Clip pasted as a new note');
   } else {
-    const src = clipData.source ? `Source: [${(() => { try { return new URL(clipData.source).host.replace(/^www\./, ''); } catch { return 'web page'; } })()}](${clipData.source})${clipData.clipped ? `, clipped ${clipData.clipped}` : ''}\n\n` : '';
+    const src = clipData.source ? `Source: [${(() => { try { return new URL(clipData.source).host.replace(/^www\./, ''); } catch { return 'web page'; } })()}](${clipData.source})${clipData.imported ? `, clipped ${clipData.imported}` : ''}\n\n` : '';
     const demoted = body.replace(/^(#{1,5}) /gm, '#$1 ');
     await insertWithImages(`${title ? `## ${title}\n\n` : ''}${src}${demoted.trim()}\n`, pos);
   }
@@ -2204,15 +2204,15 @@ async function openVocabulary() {
 }
 
 
-// ---------------------------------------------------------------- client phrasings ("says")
+// ---------------------------------------------------------------- client phrasings (front matter `phrasings`)
 async function addPhrasings(path, phrases) {
-  await editFrontmatter(path, (data) => { data.says = [...new Set([...listOf(data.says), ...phrases])]; });
+  await editFrontmatter(path, (data) => { data.phrasings = [...new Set([...listOf(data.phrasings), ...phrases])]; });
   toast(phrases.length > 1 ? `Added ${phrases.length} phrasings` : `Added “${phrases[0]}”: search will find this note for it`);
   renderInspector();
 }
 function knownNames(path) {
   const n = state.index.notes.get(path);
-  return new Set([n?.title, stem(path), ...(n?.aliases || []), ...listOf(n?.data.says)].filter(Boolean).map(normPhrase));
+  return new Set([n?.title, stem(path), ...(n?.aliases || []), ...listOf(n?.data.phrasings)].filter(Boolean).map(normPhrase));
 }
 
 // ---------------------------------------------------------------- learning search
@@ -2607,7 +2607,7 @@ async function mergeNotes(from, into) {
   const out = await state.vault.editNote(into, (text) => {
     const b = splitFrontmatter(text);
     const data = { ...b.data };
-    for (const k of ['tags', 'aliases', 'says']) data[k] = [...new Set([...listOf(b.data[k]), ...listOf(a.data[k])])];
+    for (const k of ['tags', 'aliases', 'phrasings']) data[k] = [...new Set([...listOf(b.data[k]), ...listOf(a.data[k])])];
     data.aliases = [...new Set([...data.aliases, fromTitle])].filter((x) => x !== intoTitle);
     return joinFrontmatter(data, b.body.replace(/\s*$/, '\n') + `\n## Merged from “${fromTitle}”\n\n` + a.body.trim() + '\n');
   });

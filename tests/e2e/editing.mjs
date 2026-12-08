@@ -378,14 +378,14 @@ await step('Clip to SAK bookmarklet copies clean Markdown; pasting it fills a ne
   await tab.close();
   const bad = ['Home', 'cookies', 'Hidden promo', 'Share', 'Related', 'Footer', 'utm_source', 'tracker', '<', 'font', 'color'].filter((x) => md.includes(x));
   if (bad.length) throw new Error('kept: ' + bad + '\n' + md);
-  for (const want of ['source: "http://127.0.0.1', 'clipped: 20', '# Made-up guide', 'How to **update** an address.', '## Steps', '- Open the [online account](https://example.com/x?id=4)', 'Layout cell']) if (!md.includes(want)) throw new Error('missing ' + want + ':\n' + md);
+  for (const want of ['source: "http://127.0.0.1', 'imported: 20', '# Made-up guide', 'How to **update** an address.', '## Steps', '- Open the [online account](https://example.com/x?id=4)', 'Layout cell']) if (!md.includes(want)) throw new Error('missing ' + want + ':\n' + md);
   // paste into a new note: title, front matter and body fill in
   await ev(() => __sakTest.newNote('', 'Untitled', ''));
   await page.click('.ProseMirror');
   await ev((md) => { const dt = new DataTransfer(); dt.setData('text/plain', md); document.querySelector('.ProseMirror').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); }, md);
   await until(() => __sak.current?.path === 'Made-up guide.md');
   const t = await read('Made-up guide.md');
-  if (!/^---\n[\s\S]*source: http:\/\/127\.0\.0\.1[\s\S]*clipped[\s\S]*---\n/.test(t) || !/How to \*\*update\*\* an address\./.test(t) || /^# Made-up guide/m.test(t)) throw new Error('note: ' + t);
+  if (!/^---\n[\s\S]*source: http:\/\/127\.0\.0\.1[\s\S]*imported[\s\S]*---\n/.test(t) || !/How to \*\*update\*\* an address\./.test(t) || /^# Made-up guide/m.test(t)) throw new Error('note: ' + t);
   // pasted Markdown text is formatted in WYSIWYG
   await ev(() => __sakTest.replaceDoc('x\n'));
   await ev(() => { const dt = new DataTransfer(); dt.setData('text/plain', '## Plain md\n\n- one **bold**\n- two\n'); document.querySelector('.ProseMirror').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); });
@@ -532,7 +532,7 @@ await step('update rates from a saved Guide page: preview changes, keep own text
   await until((p) => /\$105\.50/.test(__sak.index.text.get(p) || ''), p);
   t = await read(p);
   if (!/My own tip\./.test(t)) throw new Error('own text lost');
-  if ((t.match(/sak:rates start/g) || []).length !== 1) throw new Error('block duplicated');
+  if ((t.match(/sak:begin rates/g) || []).length !== 1) throw new Error('block duplicated');
   await page.locator('.toast:has-text("rates note") button:text-is("Undo")').last().click();
   await until((p) => /\$100\.00/.test(__sak.index.text.get(p) || ''), p);
 });
