@@ -826,3 +826,44 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .topbar .seg.small, .insp-head .seg.small { padding: 2px; }
 .topbar .seg.small button, .insp-head .seg.small button { padding: 3px 10px; line-height: 20px; }
 .side-search { height: 34px; margin-top: 2px; }
+
+/* ---------------------------------------------------------------- fonts and sizes from Settings › Appearance */
+:root { --text-font: var(--font); --title-font: var(--font-display); --mono-size: 14px; --ui-zoom: 1; }
+.rich.prose, .prose, .col-preview { font-family: var(--text-font); }
+.cm-editor .cm-scroller { font-family: var(--text-font) !important; }
+.title-input { font-family: var(--title-font); }
+.rich.prose code, .rich.prose pre, .prose code, .prose pre, .cm-code, .calc-block, .cm-editor .cm-fenced { font-size: var(--mono-size); }
+.rich.prose pre code, .prose pre code { font-size: inherit; }
+/* interface size scales the panels and bars (pop-ups keep their size so they open at the pointer) */
+.sidebar, .inspector, .topbar, .statusbar, .fmt-bar, .find-bar { zoom: var(--ui-zoom); }
+.sidebar { width: calc(var(--side-w) / var(--ui-zoom)); }
+.inspector { width: calc(var(--insp-w) / var(--ui-zoom)); }
+.app.no-side .sidebar { margin-left: calc(-1 * var(--side-w) / var(--ui-zoom)); }
+.app.no-insp .inspector { margin-right: calc(-1 * var(--insp-w) / var(--ui-zoom)); }
+.cm-lineNumbers .cm-gutterElement { font: 11.5px var(--mono); color: var(--ink-3); padding: 0 8px 0 4px; min-width: 32px; }
+/* settings: accent swatches, font rows, shortcuts */
+.accents { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.accent-sw { width: 22px; height: 22px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; background: var(--c); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); position: relative; }
+.accent-sw[aria-checked="true"]::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--c); }
+.accent-sw:focus-visible { outline: 2px solid var(--ink-3); outline-offset: 4px; }
+.accent-custom { width: 26px; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; }
+.font-row { gap: 10px; }
+.font-row .font-pick { flex: 1; min-width: 0; border: 1px solid var(--line-2); border-radius: 7px; padding: 4px 8px; background: var(--bg); }
+.font-row .font-pick:focus { border-color: var(--accent); outline: 0; }
+.font-row input[type=range] { width: 110px; flex: none; }
+.size-v { width: 40px; flex: none; font-variant-numeric: tabular-nums; }
+.keys-filter { flex: 1; max-width: 260px; border: 1px solid var(--line-2); border-radius: 7px; padding: 4px 8px; background: var(--bg); }
+.keys-filter:focus { border-color: var(--accent); outline: 0; }
+.keys-list { max-height: min(250px, 36vh); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); margin: 4px 0; }
+.key-row { display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.key-row:last-child { border-bottom: 0; }
+.key-row:nth-child(even) { background: var(--bg-2); }
+.key-row .kl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.key-btn { min-width: 120px; text-align: center; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); padding: 2px 8px; cursor: pointer; font: 12px var(--mono); color: var(--ink-2); }
+.key-btn:hover { border-color: var(--accent); }
+.key-btn.none { color: var(--ink-3); font-family: var(--font); }
+.key-btn.rec { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent-ink); font-family: var(--font); }
+.key-row.custom .key-btn { border-color: color-mix(in srgb, var(--accent) 55%, var(--line-2)); }
+.key-reset { visibility: hidden; border: 0; background: none; color: var(--ink-3); cursor: pointer; padding: 2px 6px; border-radius: 5px; }
+.key-row.custom .key-reset { visibility: visible; }
+.key-reset:hover { background: var(--bg-hover); color: var(--ink); }

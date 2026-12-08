@@ -1,7 +1,7 @@
 // CodeMirror 6 markdown editor with wiki-link/tag autocomplete, mention
 // highlighting, smart paste (HTML → Markdown, images → attachments) and
 // formatting shortcuts.
-import { EditorView, keymap, drawSelection, highlightActiveLine, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars, Decoration, ViewPlugin, MatchDecorator, placeholder } from '@codemirror/view';
+import { EditorView, keymap, lineNumbers, drawSelection, highlightActiveLine, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars, Decoration, ViewPlugin, MatchDecorator, placeholder } from '@codemirror/view';
 import { EditorState, Compartment, EditorSelection, StateField, StateEffect } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo as cmUndo } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -224,6 +224,8 @@ const curFindDeco = StateField.define({
  */
 export function createEditor(parent, ctx) {
   let quietFolds = false;
+  const lineNums = new Compartment();
+  let showLines = false;
   const readOnly = new Compartment();
   const wrapComp = new Compartment();
 
@@ -284,6 +286,7 @@ export function createEditor(parent, ctx) {
         highlightSpecialChars(), history(), drawSelection(), dropCursor(), EditorState.allowMultipleSelections.of(true),
         indentOnInput(), bracketMatching(), closeBrackets(), rectangularSelection(), crosshairCursor(), highlightActiveLine(), highlightSelectionMatches(),
         markdown({ base: markdownLanguage, addKeymap: true }),
+        lineNums.of(showLines ? lineNumbers() : []),
         codeFolding({ placeholderText: '…' }),
         foldGutter({ markerDOM: (open) => { const s = document.createElement('span'); s.className = 'cm-fold-marker' + (open ? '' : ' folded'); s.title = open ? 'Fold this section' : 'Show this section'; s.innerHTML = '<svg viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg>'; return s; } }),
         syntaxHighlighting(hl),
@@ -387,10 +390,12 @@ export function createEditor(parent, ctx) {
     view,
     setDoc(text, ro = false) {
       view.setState(EditorState.create({ doc: text, extensions }));
+      if (showLines) view.dispatch({ effects: lineNums.reconfigure(lineNumbers()) });
       if (ro) view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(true)) });
     },
     getDoc: () => view.state.doc.toString(),
     getFolds: () => getFolds(view.state),
+    setLineNumbers(on) { if (on === showLines) return; showLines = on; view.dispatch({ effects: lineNums.reconfigure(on ? lineNumbers() : []) }); },
     setFolds(keys) {
       const want = new Set(keys || []);
       if (!want.size) return;

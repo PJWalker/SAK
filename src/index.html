@@ -356,6 +356,7 @@
         </section>
         <section id="help-keys">
           <h3>All shortcuts</h3>
+          <p class="muted">These are SAK’s own keys. Change any of them, or give any command a key, in Settings › Shortcuts.</p>
           <div class="help-grid keys">
             <div><kbd>Ctrl</kbd>+<kbd>P</kbd></div><div>Jump to a note</div>
             <div><kbd>Ctrl</kbd>+<kbd>/</kbd></div><div>Command palette</div>
@@ -427,7 +428,9 @@
   <form method="dialog">
     <nav class="set-tabs" role="tablist" aria-label="Settings">
       <button type="button" role="tab" data-tab="general" aria-selected="true"><svg viewBox="0 0 24 24" class="ic-tabler"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>General</span></button>
+      <button type="button" role="tab" data-tab="appearance"><svg viewBox="0 0 24 24" class="ic-tabler"><path d="M12 21a9 9 0 0 1 0-18c4.97 0 9 3.58 9 8a5 5 0 0 1-5 5h-2.5a2 2 0 0 0-1 3.75A1.3 1.3 0 0 1 12 21"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16.5" cy="10.5" r="1"/></svg><span>Appearance</span></button>
       <button type="button" role="tab" data-tab="writing"><svg viewBox="0 0 24 24" class="ic-tabler"><path d="M4 20h4L18.5 9.5a2.83 2.83 0 0 0-4-4L4 16v4"/><path d="M13.5 6.5l4 4"/><path d="M16 19h5"/></svg><span>Writing</span></button>
+      <button type="button" role="tab" data-tab="shortcuts"><svg viewBox="0 0 24 24" class="ic-tabler"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h0M10 10h0M14 10h0M18 10h0M6 14h0M18 14h0M10 14h4"/></svg><span>Shortcuts</span></button>
       <button type="button" role="tab" data-tab="clipper"><svg viewBox="0 0 24 24" class="ic-tabler"><circle cx="6" cy="7" r="3"/><circle cx="6" cy="17" r="3"/><path d="M8.6 8.6L19 19"/><path d="M8.6 15.4L19 5"/></svg><span>Clipping</span></button>
       <button type="button" role="tab" data-tab="folder"><svg viewBox="0 0 24 24" class="ic-tabler"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg><span>Folder</span></button>
     </nav>
@@ -435,13 +438,24 @@
     <section data-tab="general" role="tabpanel">
       <h2>General <span class="muted set-scope">on this computer</span></h2>
       <div class="set-grid">
-        <label for="set-theme">Theme</label><select id="set-theme" data-pref="theme"><option value="system">Match Windows</option><option value="light">Light</option><option value="dark">Dark</option></select>
-        <label for="set-font">Text size</label><span class="row"><input type="range" id="set-font" data-pref="fontSize" min="13" max="21" step="1"><span id="set-font-v" class="muted"></span></span>
-        <label for="set-width">Line width</label><select id="set-width" data-pref="lineWidth"><option value="narrow">Narrow</option><option value="normal">Normal</option><option value="wide">Wide</option><option value="full">Full window</option></select>
         <label for="set-colw">Column width</label><span class="row"><input type="range" id="set-colw" data-pref="columnWidth" min="360" max="900" step="20"><span id="set-colw-v" class="muted"></span></span>
         <label for="set-hover">Link previews</label><label class="check"><input type="checkbox" id="set-hover" data-pref="hoverPreviews"> Show a preview when hovering a link</label>
         <label>Bars</label><span class="set-col"><label class="check"><input type="checkbox" data-pref="formatBar"> Formatting bar</label><label class="check"><input type="checkbox" data-pref="statusBar"> Status bar</label></span>
+        <label for="set-lines">Code mode</label><label class="check"><input type="checkbox" id="set-lines" data-pref="lineNumbers"> Show line numbers</label>
       </div>
+    </section>
+    <section data-tab="appearance" role="tabpanel" hidden>
+      <h2>Appearance <span class="muted set-scope">on this computer</span></h2>
+      <div class="set-grid">
+        <label for="set-theme">Theme</label><select id="set-theme" data-pref="theme"><option value="system">Match Windows</option><option value="light">Light</option><option value="dark">Dark</option></select>
+        <label>Accent colour</label><span class="accents" id="set-accents" role="radiogroup" aria-label="Accent colour"></span>
+        <label for="set-ui-font">Interface</label><span class="row font-row"><input id="set-ui-font" class="font-pick" data-pref="uiFont" list="font-list" placeholder="Segoe UI" spellcheck="false" autocomplete="off"><input type="range" data-pref="uiSize" min="12" max="18" step="1" aria-label="Interface size"><span id="set-ui-size-v" class="muted size-v"></span></span>
+        <label for="set-text-font">Text</label><span class="row font-row"><input id="set-text-font" class="font-pick" data-pref="textFont" list="font-list" placeholder="Segoe UI" spellcheck="false" autocomplete="off"><input type="range" id="set-font" data-pref="fontSize" min="13" max="22" step="1" aria-label="Text size"><span id="set-font-v" class="muted size-v"></span></span>
+        <label for="set-mono-font">Monospace</label><span class="row font-row"><input id="set-mono-font" class="font-pick" data-pref="monoFont" list="mono-list" placeholder="Cascadia Code" spellcheck="false" autocomplete="off"><input type="range" data-pref="monoSize" min="11" max="20" step="1" aria-label="Monospace size"><span id="set-mono-size-v" class="muted size-v"></span></span>
+        <span></span><span class="row"><button type="button" class="btn small" id="set-local-fonts">Use fonts installed on this computer…</button><button type="button" class="linkish" id="set-fonts-reset">Reset fonts</button></span>
+        <label for="set-width">Line width</label><select id="set-width" data-pref="lineWidth"><option value="narrow">Narrow</option><option value="normal">Normal</option><option value="wide">Wide</option><option value="full">Full window</option></select>
+      </div>
+      <datalist id="font-list"></datalist><datalist id="mono-list"></datalist>
     </section>
     <section data-tab="writing" role="tabpanel" hidden>
       <h2>Writing <span class="muted set-scope">on this computer</span></h2>
@@ -453,6 +467,12 @@
         <label for="set-wr-age">Reading age</label><span class="row"><input type="range" id="set-wr-age" data-writing="age" min="10" max="22" step="1"><span id="set-wr-age-v" class="muted"></span></span>
         <label for="set-wr-ignore">Never flag</label><span><textarea id="set-wr-ignore" data-writing="ignore" rows="2" spellcheck="false" placeholder="words or phrases, separated by commas"></textarea><span class="muted set-help">Words that matter in your notes, like “must”. Right-click an underline › Ignore adds to this list.</span></span>
       </div>
+    </section>
+    <section data-tab="shortcuts" role="tabpanel" hidden>
+      <h2>Keyboard shortcuts <span class="muted set-scope">on this computer</span></h2>
+      <div class="row"><input id="set-keys-filter" class="keys-filter" placeholder="Find a command" spellcheck="false" autocomplete="off"><span class="spacer"></span><button type="button" class="linkish" id="set-keys-reset">Reset all</button></div>
+      <div class="keys-list" id="set-keys" role="list"></div>
+      <span class="muted set-help">Click a shortcut, then press the new keys. <kbd>Backspace</kbd> removes it, <kbd>Esc</kbd> cancels. Formatting keys inside a note (<kbd>Ctrl</kbd>+<kbd>B</kbd>, <kbd>Ctrl</kbd>+<kbd>I</kbd>…) stay as they are. Edge keeps some keys for itself (like <kbd>Ctrl</kbd>+<kbd>T</kbd> and <kbd>Ctrl</kbd>+<kbd>W</kbd>) unless SAK runs in its own app window.</span>
     </section>
     <section data-tab="clipper" role="tabpanel" hidden>
       <h2>Clip web pages</h2>
@@ -466,7 +486,8 @@
       <div class="set-grid">
         <label for="set-autolink">Mentions</label><label class="check"><input type="checkbox" id="set-autolink" data-vault="autolinkOnSave"> Write mention links into the files when saving</label>
         <label>Attachments</label><span class="row"><button type="button" class="btn small" id="set-orphans">Clean up unused attachments…</button><span class="muted set-help">Finds images and files in <code>attachments</code> folders that no note uses any more.</span></span>
-        <label>Trash</label><span class="row"><button type="button" class="btn small" id="set-trash">Open Trash…</button><span class="muted set-help">Deleted notes stay in <code>.sak/trash</code> for 30 days. Page history is kept in <code>.sak/history</code>.</span></span>
+        <label for="set-trash-days">Trash</label><span class="row"><span>Keep deleted notes for</span><select id="set-trash-days" data-vault="trashDays"><option value="7">1 week</option><option value="14">2 weeks</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option><option value="0">Until I empty it</option></select><button type="button" class="btn small" id="set-trash">Open Trash…</button></span>
+        <span></span><span class="muted set-help">Deleted notes are kept in <code>.sak/trash</code>, page history in <code>.sak/history</code>.</span>
         <label for="set-rates">Payment rates</label><span class="row"><input id="set-rates" data-vault="ratesFolder" value="Rates" spellcheck="false" title="Folder for rates notes"><button type="button" class="btn small" id="set-rates-go">Update rates…</button></span>
       </div>
     </section>

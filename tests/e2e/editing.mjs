@@ -444,6 +444,7 @@ await step('settings dialog changes this computer and this folder', async () => 
   await until(() => document.querySelector('#settings-dialog').open);
   await page.click('.set-tabs [data-tab="general"]');
   await page.screenshot({ path: shots + '/e18-settings.png' });
+  await page.click('.set-tabs [data-tab="appearance"]');
   await page.fill('#set-font', '19');
   await page.locator('#set-font').dispatchEvent('change');
   if ((await ev(() => getComputedStyle(document.querySelector('.ProseMirror')).fontSize)) !== '19px') throw new Error('font size');
@@ -761,7 +762,9 @@ await step('settings tabs; writing helper underlines, explains and fixes', async
   const shown = () => ev(() => [...document.querySelectorAll('#settings-dialog section[data-tab]')].filter((s) => !s.hidden).map((s) => s.dataset.tab).join());
   if ((await shown()) !== 'general') throw new Error('panels: ' + (await shown()));
   await page.keyboard.press('ArrowRight');
-  if ((await shown()) !== 'writing') throw new Error('arrow: ' + (await shown()));
+  if ((await shown()) !== 'appearance') throw new Error('arrow: ' + (await shown()));
+  await page.keyboard.press('ArrowRight');
+  if ((await shown()) !== 'writing') throw new Error('arrow 2: ' + (await shown()));
   if ((await ev(() => document.querySelectorAll('#set-wr-rules input').length)) !== 6) throw new Error('rules');
   if (await ev(() => !document.querySelector('#set-wr-on').checked)) throw new Error('on by default');
   if ((await page.inputValue('#set-wr-ignore')) !== 'must, may, should') throw new Error('ignore list');

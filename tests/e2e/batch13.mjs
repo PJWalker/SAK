@@ -164,6 +164,50 @@ await step('settings tabs animate', async () => {
   await page.keyboard.press('Escape');
 });
 
+await step('appearance: accent, fonts, sizes, line numbers', async () => {
+  await ev(() => __sakTest.openSettings('appearance'));
+  await page.click('#set-accents .accent-sw[title="Blue"]');
+  await until(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#0a6cdc');
+  await page.fill('#set-text-font', 'Georgia');
+  await page.press('#set-text-font', 'Tab');
+  await until(() => /Georgia/.test(getComputedStyle(document.querySelector('.rich.prose')).fontFamily));
+  await page.screenshot({ path: shots + '/b03-appearance.png' });
+  await ev(() => __sakTest.setPref('uiSize', 16));
+  if (Math.abs((await ev(() => Number(getComputedStyle(document.querySelector('.sidebar')).zoom))) - 16 / 14) > 0.01) throw new Error('ui zoom');
+  await ev(() => { __sakTest.setPref('uiSize', 14); __sakTest.setPref('accent', ''); __sakTest.setPref('textFont', ''); });
+  await page.keyboard.press('Escape');
+  await ev(() => __sakTest.setPref('lineNumbers', true));
+  await ev(() => __sakTest.setMode('code'));
+  await until(() => !!document.querySelector('.cm-lineNumbers'));
+  await ev(() => { __sakTest.setPref('lineNumbers', false); __sakTest.setMode('rich'); });
+});
+
+await step('trash: keep for a chosen time', async () => {
+  await ev(() => __sakTest.openSettings('folder'));
+  await page.selectOption('#set-trash-days', '7');
+  await until(() => __sak.settings.trashDays === 7);
+  await page.keyboard.press('Escape');
+});
+
+await step('shortcuts can be changed', async () => {
+  await ev(() => __sakTest.openSettings('shortcuts'));
+  await page.fill('#set-keys-filter', 'go to a note');
+  await page.click('#set-keys .key-row[data-id="quickopen"] .key-btn');
+  await page.keyboard.press('Control+Alt+G');
+  await until(() => __sakTest.prefs.keys.quickopen === 'Ctrl+Alt+G');
+  await page.screenshot({ path: shots + '/b04-shortcuts.png' });
+  await page.keyboard.press('Escape');
+  await until(() => !document.querySelector('#settings-dialog').open);
+  await ev(() => document.querySelector('.rich .ProseMirror, .ProseMirror').focus());
+  await page.keyboard.press('Control+p');
+  await page.waitForTimeout(200);
+  if (await ev(() => document.querySelector('#palette').open)) throw new Error('old key still works');
+  await page.keyboard.press('Control+Alt+g');
+  await until(() => document.querySelector('#palette').open);
+  await page.keyboard.press('Escape');
+  await ev(() => __sakTest.setPref('keys', {}));
+});
+
 await step('no unexpected network requests or errors', async () => { if (errors.length) throw new Error(errors.join(' | ')); });
 console.log(errors.length ? '\nERRORS:\n' + errors.join('\n') : '\nno errors');
 await b.close();

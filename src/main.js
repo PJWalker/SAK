@@ -83,7 +83,7 @@ function toast(msg, { action, onAction, bad, ms = 3800 } = {}) {
 const popupParams = (() => { const m = /^#popup=([^&]*)(?:&h=(.*))?$/.exec(location.hash); return m ? { path: decodeURIComponent(m[1]), heading: m[2] ? decodeURIComponent(m[2]) : null } : null; })();
 const IS_POPUP = !!popupParams;
 /** Settings that belong to this computer (the folder's settings live in .sak/settings.json). */
-const PREF_DEFAULTS = { pinsOpen: true, theme: 'system', fontSize: 16, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
+const PREF_DEFAULTS = { pinsOpen: true, theme: 'system', fontSize: 16, uiFont: '', uiSize: 14, textFont: '', monoFont: '', monoSize: 14, accent: '', lineNumbers: false, keys: {}, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
 const prefs = { ...PREF_DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('sak.prefs') || '{}'); } catch { return {}; } })() };
 if (!localStorage.getItem('sak.prefs') && localStorage.getItem('sak.theme')) prefs.theme = localStorage.getItem('sak.theme');
 prefs.writing = { ...WRITING_DEFAULTS, ...(prefs.writing || {}) };
@@ -117,10 +117,32 @@ function fixSafe() {
   if (!n) return toast('No safe fixes in this note');
   toast(`Made ${n} fix${n === 1 ? '' : 'es'} (highlighted)`, { action: 'Undo', ms: 10000, onAction: () => e.undo() });
 }
-function setPref(k, v) { prefs[k] = v; localStorage.setItem('sak.prefs', JSON.stringify(prefs)); applyPrefs(); }
+function setPref(k, v) { prefs[k] = v; localStorage.setItem('sak.prefs', JSON.stringify(prefs)); if (k === 'keys') keyMap = null; applyPrefs(); }
+// ---------------------------------------------------------------- appearance: fonts and accent colour
+const SANS = '"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif';
+const MONO = '"Cascadia Code", "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace';
+const fontStack = (name, fallback) => (name && name.trim() ? `"${name.trim().replace(/["\\]/g, '')}", ${fallback}` : fallback);
+/** macOS-style accent colours; the first is SAK's own. */
+const ACCENTS = [['', 'Indigo', '#5b5bd6'], ['#0a6cdc', 'Blue', '#0a6cdc'], ['#8e44c9', 'Purple', '#8e44c9'], ['#d6336c', 'Pink', '#d6336c'], ['#d23f31', 'Red', '#d23f31'], ['#d9730d', 'Orange', '#d9730d'], ['#b8860b', 'Gold', '#b8860b'], ['#2f9e44', 'Green', '#2f9e44'], ['#0f8b8d', 'Teal', '#0f8b8d'], ['#6b7280', 'Graphite', '#6b7280']];
+function applyAccent() {
+  let st = $('#accent-style');
+  if (!prefs.accent) { st?.remove(); return; }
+  if (!st) { st = document.createElement('style'); st.id = 'accent-style'; document.head.append(st); }
+  const a = prefs.accent.replace(/[^#\w]/g, '');
+  st.textContent = `:root { --accent: ${a}; --accent-2: color-mix(in oklab, ${a} 85%, black); --accent-soft: color-mix(in srgb, ${a} 11%, white); --accent-ink: color-mix(in oklab, ${a} 78%, black); --mention: color-mix(in srgb, ${a} 70%, white); }
+[data-theme="dark"] { --accent: color-mix(in oklab, ${a} 72%, white); --accent-2: color-mix(in oklab, ${a} 55%, white); --accent-soft: color-mix(in srgb, ${a} 24%, #17171c); --accent-ink: color-mix(in oklab, ${a} 45%, white); --mention: color-mix(in oklab, ${a} 65%, white); }`;
+}
 function applyPrefs() {
   const r = document.documentElement.style;
   r.setProperty('--doc-font', prefs.fontSize + 'px');
+  r.setProperty('--font', fontStack(prefs.uiFont, SANS));
+  r.setProperty('--text-font', fontStack(prefs.textFont, SANS));
+  r.setProperty('--title-font', prefs.textFont ? fontStack(prefs.textFont, SANS) : 'var(--font-display)');
+  r.setProperty('--mono', fontStack(prefs.monoFont, MONO));
+  r.setProperty('--mono-size', prefs.monoSize + 'px');
+  r.setProperty('--ui-zoom', String((Number(prefs.uiSize) || 14) / 14));
+  applyAccent();
+  editor?.setLineNumbers?.(!!prefs.lineNumbers);
   r.setProperty('--doc-w', { narrow: '680px', normal: '820px', wide: '1040px', full: '100%' }[prefs.lineWidth] || '820px');
   r.setProperty('--col-w', prefs.columnWidth + 'px');
   // Edge's own spell check only when SAK's Hunspell check is off (two sets of underlines are noise)
@@ -143,7 +165,7 @@ const state = {
   openDirs: new Set(JSON.parse(localStorage.getItem('sak.openDirs') || '[]')),
   searchMode: 'hybrid',
   selectedTag: null,
-  settings: { attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true, ratesFolder: 'Rates' },
+  settings: { attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true, ratesFolder: 'Rates', trashDays: 30 },
   usage: {}, // path -> {opens, last, since}, everyone's opens summed
   myUsage: {}, // this person's own counts (.sak/usage.<userId>.json)
   pins: [], // this person's pinned notes (same file)
@@ -438,6 +460,7 @@ function initUi() {
     checkWriting,
     getHeadings: (t) => headingsFor(t),
   });
+  editor.setLineNumbers(!!prefs.lineNumbers);
   rich = createRichEditor($('#rich'), {
     getIndex: () => state.index,
     getPath: () => state.current?.path,
@@ -613,29 +636,54 @@ function initHelp() {
 }
 
 // ---------------------------------------------------------------- keyboard
+/** "Ctrl+Shift+K" for a key press (by physical key, so it works on any keyboard layout), or null for a lone modifier. */
+const CODE_KEYS = { BracketLeft: '[', BracketRight: ']', Slash: '/', Backslash: '\\', Comma: ',', Period: '.', Semicolon: ';', Quote: "'", Minus: '-', Equal: '=', Backquote: '`', Space: 'Space' };
+function comboOf(e) {
+  if (['Control', 'Shift', 'Alt', 'Meta', 'AltGraph'].includes(e.key)) return null;
+  const m = /^Key([A-Z])$/.exec(e.code) || /^Digit(\d)$/.exec(e.code);
+  const k = m ? m[1] : CODE_KEYS[e.code] || (e.key.length === 1 ? e.key.toUpperCase() : e.key);
+  return [e.ctrlKey || e.metaKey ? 'Ctrl' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '', k].filter(Boolean).join('+');
+}
+/** Shortcuts for a command: yours (Settings › Shortcuts) or SAK's. */
+function keysFor(id) {
+  const mine = prefs.keys?.[id];
+  if (mine !== undefined) return mine ? [mine] : [];
+  return KEY_DEFAULTS[id] || [];
+}
+let keyMap = null;
+function shortcutMap() {
+  if (keyMap) return keyMap;
+  keyMap = new Map();
+  for (const [id] of COMMANDS) for (const k of keysFor(id)) if (!keyMap.has(k)) keyMap.set(k, id);
+  return keyMap;
+}
+function setKey(id, combo) {
+  const keys = { ...(prefs.keys || {}) };
+  if (combo === undefined) delete keys[id]; else keys[id] = combo;
+  // a key does one thing: take it off any other command
+  if (combo) for (const [other] of COMMANDS) if (other !== id && keysFor(other).includes(combo)) keys[other] = keysFor(other).filter((k) => k !== combo)[0] || '';
+  setPref('keys', keys);
+  keyMap = null;
+}
+// when a shortcut only makes sense in some places
+const inDialog = (e) => !!e.target.closest?.('dialog');
+const KEY_WHEN = {
+  find: (e) => state.current && !inDialog(e),
+  replace: (e) => state.current && !inDialog(e),
+  link: (e) => !e.target.closest?.('dialog, #link-editor'),
+};
+let recordingKey = false;
 function onKey(e) {
-  const mod = e.ctrlKey || e.metaKey;
-  const k = e.key.toLowerCase();
-  if (e.key === 'F1') { e.preventDefault(); $('#help-dialog').showModal(); return; }
-  if (!state.vault) return;
+  if (recordingKey) return;
+  const combo = comboOf(e);
+  if (!combo) return;
+  const id = shortcutMap().get(combo);
+  if (!state.vault && id !== 'help') return;
   const stop = () => { e.preventDefault(); e.stopPropagation(); };
   if (e.key === 'Escape' && !$('#ctx-menu').hidden) { stop(); closeMenus(); return; }
-  if (mod && !e.shiftKey && !e.altKey && k === 'p') { stop(); openPalette(''); }
-  else if (mod && (e.key === '/' || e.code === 'Slash')) { stop(); openPalette('>'); }
-  else if (mod && e.shiftKey && k === 'p') { stop(); openPalette('>'); }
-  else if (mod && !e.shiftKey && k === 'k') { if (e.target.closest?.('dialog, #link-editor')) return; stop(); editLink(); }
-  else if (mod && !e.shiftKey && !e.altKey && (e.code === 'BracketLeft' || e.key === '[')) { stop(); goBack(); }
-  else if (mod && !e.shiftKey && !e.altKey && (e.code === 'BracketRight' || e.key === ']')) { stop(); goForward(); }
-  else if (mod && !e.shiftKey && k === 'f' && state.current && !e.target.closest?.('dialog')) { stop(); openFind(false); }
-  else if (mod && !e.shiftKey && k === 'h' && state.current && !e.target.closest?.('dialog')) { stop(); openFind(true); }
-  else if (mod && e.key === ',') { stop(); openSettings(); }
-  else if (mod && !e.shiftKey && k === 'n') { e.preventDefault(); newNote(); }
-  else if (mod && e.shiftKey && !e.altKey && k === 'n') { stop(); newFolder(state.current ? dirOf(state.current.path) : ''); }
-  else if (mod && !e.shiftKey && k === 's') { e.preventDefault(); saveNow().then(() => toast('Saved')); }
-  else if (mod && e.shiftKey && k === 'f') { e.preventDefault(); sideTab('search'); $('#app').classList.remove('no-side'); $('#search-input').focus(); $('#search-input').select(); }
-  else if (mod && !e.shiftKey && k === 'e' && !e.target.closest?.('.cm-editor, .ProseMirror')) { e.preventDefault(); cycleMode(); }
-  else if (mod && e.shiftKey && k === 'e') { e.preventDefault(); cycleMode(); }
-  else if (mod && e.key === '\\') { e.preventDefault(); $('#app').classList.toggle(e.shiftKey ? 'no-insp' : 'no-side'); if (e.shiftKey) $('#app').classList.add('force-insp'); }
+  if (!id || (KEY_WHEN[id] && !KEY_WHEN[id](e))) return;
+  stop();
+  COMMANDS.find((c) => c[0] === id)[3]();
 }
 function cycleMode() { setMode(isRich() ? 'code' : 'rich'); }
 
@@ -1691,8 +1739,15 @@ function runSearch() {
 
 // ---------------------------------------------------------------- palette
 const COMMANDS = [
+  ['quickopen', 'Go to a note', 'Ctrl+P', () => openPalette('')],
+  ['palette', 'Show commands', 'Ctrl+/', () => openPalette('>')],
   ['new', 'New note', 'Ctrl+N', () => newNote()],
-  ['search', 'Search notes', 'Ctrl+Shift+F', () => { sideTab('search'); $('#search-input').focus(); }],
+  ['newfolder', 'New folder beside this note', 'Ctrl+Shift+N', () => newFolder(state.current ? dirOf(state.current.path) : '')],
+  ['save', 'Save now', 'Ctrl+S', () => saveNow().then(() => toast('Saved'))],
+  ['mode', 'Switch between WYSIWYG and code', 'Ctrl+Shift+E', () => cycleMode()],
+  ['sidebar', 'Show or hide the sidebar', 'Ctrl+\\', () => $('#app').classList.toggle('no-side')],
+  ['inspector', 'Show or hide the info panel', 'Ctrl+Shift+\\', () => { $('#app').classList.toggle('no-insp'); $('#app').classList.add('force-insp'); }],
+  ['search', 'Search notes', 'Ctrl+Shift+F', () => { sideTab('search'); $('#app').classList.remove('no-side'); $('#search-input').focus(); $('#search-input').select(); }],
   ['import', 'Import OneNote, web pages, Word…', '', () => openImport()],
   ['clipper', 'Clip web pages: get the Clip to SAK bookmarklet', '', () => openSettings('clipper')],
   ['rates', 'Update payment rates from saved DSS Guide pages', '', () => openRates()],
@@ -1718,9 +1773,8 @@ const COMMANDS = [
   ['dupes', 'Find duplicate notes', '', () => findAllDuplicates()],
   ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
   ['table', 'Insert a data table', '', () => insertDataTable()],
-  ['rich', 'Mode: WYSIWYG', 'Ctrl+Shift+E', () => setMode('rich')],
-  // shortcuts listed for discoverability
-  ['code', 'Mode: code (Markdown source)', 'Ctrl+Shift+E', () => setMode('code')],
+  ['rich', 'Mode: WYSIWYG', '', () => setMode('rich')],
+  ['code', 'Mode: code (Markdown source)', '', () => setMode('code')],
   ['theme', 'Toggle dark / light theme', '', () => { setPref('theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); localStorage.removeItem('sak.theme'); }],
   ['autolink-save', 'Toggle: write mention links into files on save', '', async () => { state.settings.autolinkOnSave = !state.settings.autolinkOnSave; await saveSetting('autolinkOnSave', state.settings.autolinkOnSave); toast(`Write mention links on save: ${state.settings.autolinkOnSave ? 'on' : 'off'}`); }],
   ['delete', 'Delete this note', '', () => state.current && del(state.current.path, false)],
@@ -1741,6 +1795,10 @@ const COMMANDS = [
   ['folder-note', 'Turn this note into a folder note', '', () => state.current && makeFolderNote(state.current.path)],
   ['open-folder', 'Open another folder…', '', () => $('#vault-name').click()],
 ];
+
+/** SAK's own shortcuts: the key shown beside each command, plus a few second keys. */
+const KEY_DEFAULTS = Object.fromEntries(COMMANDS.filter((c) => /^(Ctrl|Alt|F\d)/.test(c[2])).map((c) => [c[0], [c[2]]]));
+KEY_DEFAULTS.palette.push('Ctrl+Shift+P');
 
 async function runCommand(id) {
   const cur = state.current;
@@ -1803,7 +1861,8 @@ function renderPalette(rebuild = true) {
       }
     } else if (q.startsWith('>')) {
       const cq = q.slice(1).trim();
-      for (const [id, label, key, fn] of COMMANDS) {
+      for (const [id, label, , fn] of COMMANDS) {
+        const key = keysFor(id)[0] || (id === 'embed' ? '{{' : '');
         const f = cq ? fuzzy(cq, label) : { score: 0 };
         if (f) palItems.push({ html: `${ICON.cmd}<span>${markIdx(label, f.idx)}</span>${key ? `<span class="d"><kbd>${esc(key)}</kbd></span>` : ''}`, score: f.score, run: () => { $('#palette').close(); fn(); } });
         void id;
@@ -3458,14 +3517,18 @@ function initSettings() {
     if (wk === 'spell' || wk === 'enabled' || k === 'spellcheck') applyPrefs();
     if (v) {
       let value = val;
-      if (typeof value === 'string') value = value.trim().replace(/^\/+|\/+$/g, '') || el.defaultValue;
+      if (v === 'trashDays') value = Number(val);
+      else if (typeof value === 'string') value = value.trim().replace(/^\/+|\/+$/g, '') || el.defaultValue;
       if (v === 'vocabulary' && !/\.md$/i.test(value)) value += '.md';
       state.settings[v] = value;
       await saveSetting(v, value);
       if (v === 'vocabulary') { vocabHash = null; refreshVocab(); }
+      if (v === 'trashDays') purgeOldTrash();
     }
     syncSettingsLabels();
   });
+  initAppearance();
+  initShortcuts();
   d.addEventListener('input', (e) => { if (e.target.type === 'range' && e.target.dataset.pref) { setPref(e.target.dataset.pref, Number(e.target.value)); syncSettingsLabels(); } if (e.target.id === 'set-wr-age') $('#set-wr-age-v').textContent = e.target.value; });
   $('#set-wr-rules').replaceChildren(...WRITING_RULES.filter((r) => r.id !== 'spell').map((r) => h('label', { class: 'check', title: r.help }, h('input', { type: 'checkbox', dataset: { writing: r.id } }), ' ' + r.label, h('span', { class: 'muted' }, ' · ' + r.help))));
   for (const b of d.querySelectorAll('.set-tabs [data-tab]')) b.onclick = () => settingsTab(b.dataset.tab);
@@ -3489,6 +3552,7 @@ function openSettings(section) {
   for (const el of d.querySelectorAll('[data-vault]')) { const v = state.settings[el.dataset.vault]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? ''; }
   for (const el of d.querySelectorAll('[data-writing]')) { const v = prefs.writing[el.dataset.writing]; if (el.type === 'checkbox') el.checked = !!v; else el.value = Array.isArray(v) ? v.join(', ') : v; }
   $('#set-wr-age-v').textContent = prefs.writing.age;
+  renderShortcuts();
   $('#set-folder-name').textContent = state.vault?.name || 'this folder';
   syncSettingsLabels();
   const tab = section || localStorage.getItem('sak.settingsTab') || 'general';
@@ -3525,8 +3589,92 @@ function settingsTab(tab, remember = true) {
     d.querySelector(`section[data-tab="${tab}"]`).animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 60, easing: 'ease-out', fill: 'backwards' });
   }
 }
+// fonts that ship with Windows 11 (offered until Edge is allowed to list the installed ones)
+const WINDOWS_FONTS = ['Segoe UI', 'Segoe UI Variable Text', 'Aptos', 'Calibri', 'Arial', 'Verdana', 'Tahoma', 'Trebuchet MS', 'Bahnschrift', 'Candara', 'Corbel', 'Georgia', 'Cambria', 'Constantia', 'Sitka Text', 'Palatino Linotype', 'Book Antiqua', 'Times New Roman'];
+const WINDOWS_MONO = ['Cascadia Code', 'Cascadia Mono', 'Consolas', 'Lucida Console', 'Courier New'];
+function fillFontLists(all, mono) {
+  $('#font-list').replaceChildren(...all.map((f) => h('option', { value: f })));
+  $('#mono-list').replaceChildren(...mono.map((f) => h('option', { value: f })));
+}
+function initAppearance() {
+  fillFontLists(WINDOWS_FONTS, WINDOWS_MONO);
+  // accent colours: swatches plus your own colour
+  const box = $('#set-accents');
+  box.replaceChildren(...ACCENTS.map(([v, name, c]) => h('button', { type: 'button', class: 'accent-sw', role: 'radio', title: name, 'aria-label': name, dataset: { accent: v }, style: `--c:${c}`, onclick: () => { setPref('accent', v); syncSettingsLabels(); } })),
+    h('input', { type: 'color', id: 'set-accent-custom', class: 'accent-custom', title: 'Another colour', onchange: (e) => { setPref('accent', e.target.value); syncSettingsLabels(); } }));
+  // Edge can list the fonts installed on this computer, after asking once
+  $('#set-local-fonts').onclick = async () => {
+    if (!window.queryLocalFonts) return toast('This version of Edge can’t list installed fonts. Type a font’s name instead.', { bad: true });
+    try {
+      const fams = [...new Set((await window.queryLocalFonts()).map((f) => f.family))].sort((a, b) => a.localeCompare(b));
+      if (!fams.length) return toast('Edge didn’t list any fonts (permission not given?)', { bad: true });
+      fillFontLists(fams, fams.filter((f) => /mono|code|consol|courier|console|fixed|typewriter/i.test(f)).concat(WINDOWS_MONO.filter((f) => fams.includes(f))));
+      toast(`${fams.length} installed fonts: pick one from the font boxes`);
+    } catch (e) { toast(`Couldn’t list fonts: ${e.message || e.name}`, { bad: true }); }
+  };
+  $('#set-fonts-reset').onclick = () => {
+    for (const k of ['uiFont', 'textFont', 'monoFont', 'uiSize', 'fontSize', 'monoSize']) prefs[k] = PREF_DEFAULTS[k];
+    setPref('uiFont', '');
+    for (const el of $$('#settings-dialog .font-row input')) el.value = prefs[el.dataset.pref];
+    syncSettingsLabels();
+  };
+}
+// ---------------------------------------------------------------- shortcuts settings
+function renderShortcuts() {
+  const q = ($('#set-keys-filter').value || '').toLowerCase().trim();
+  const list = $('#set-keys');
+  list.replaceChildren(...COMMANDS.filter(([id, label]) => !q || label.toLowerCase().includes(q) || keysFor(id).join(' ').toLowerCase().includes(q)).map(([id, label]) => {
+    const k = keysFor(id);
+    const custom = prefs.keys?.[id] !== undefined;
+    const btn = h('button', { type: 'button', class: 'key-btn' + (k.length ? '' : ' none'), title: 'Click, then press the new keys' }, k.join('  or  ') || 'None');
+    btn.onclick = () => recordKey(id, btn);
+    return h('div', { class: 'key-row' + (custom ? ' custom' : ''), role: 'listitem', dataset: { id } }, h('span', { class: 'kl', title: label }, label), btn,
+      h('button', { type: 'button', class: 'key-reset', title: 'Back to SAK’s shortcut', onclick: () => { setKey(id, undefined); renderShortcuts(); } }, '↺'));
+  }));
+}
+function recordKey(id, btn) {
+  if (recordingKey) return;
+  recordingKey = true;
+  btn.classList.add('rec'); btn.classList.remove('none');
+  btn.textContent = 'Press keys…';
+  const done = (combo) => {
+    recordingKey = false;
+    window.removeEventListener('keydown', onRec, true);
+    btn.removeEventListener('blur', onBlur);
+    if (combo !== null) {
+      const taken = combo && COMMANDS.find(([o]) => o !== id && keysFor(o).includes(combo));
+      setKey(id, combo);
+      if (taken) toast(`${combo} now does “${COMMANDS.find((c) => c[0] === id)[1]}”, not “${taken[1]}”`);
+    }
+    renderShortcuts();
+    $(`#set-keys .key-row[data-id="${id}"] .key-btn`)?.focus();
+  };
+  const onRec = (e) => {
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey) return done(null);
+    if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey) return done('');
+    const c = comboOf(e);
+    if (!c) return;
+    // a shortcut needs Ctrl or Alt, unless it's a function key
+    if (!/^(Ctrl|Alt)\+/.test(c) && !/^(Shift\+)?F\d+$/.test(c)) { btn.textContent = 'Add Ctrl or Alt…'; return; }
+    done(c);
+  };
+  const onBlur = () => done(null);
+  window.addEventListener('keydown', onRec, true);
+  btn.addEventListener('blur', onBlur);
+}
+function initShortcuts() {
+  $('#set-keys-filter').addEventListener('input', renderShortcuts);
+  $('#set-keys-reset').onclick = () => { setPref('keys', {}); keyMap = null; renderShortcuts(); toast('Shortcuts are back to SAK’s'); };
+  renderShortcuts();
+}
 function syncSettingsLabels() {
   $('#set-font-v').textContent = prefs.fontSize + ' px';
+  $('#set-ui-size-v').textContent = prefs.uiSize + ' px';
+  $('#set-mono-size-v').textContent = prefs.monoSize + ' px';
+  for (const b of $$('#set-accents .accent-sw')) b.setAttribute('aria-checked', String(b.dataset.accent === (prefs.accent || '')));
+  const custom = $('#set-accent-custom');
+  if (custom) custom.value = prefs.accent || '#5b5bd6';
   $('#set-colw-v').textContent = prefs.columnWidth + ' px';
 }
 
@@ -3775,7 +3923,8 @@ async function openPageHistory(path = state.current?.path) {
 }
 
 // ---------------------------------------------------------------- Trash (.sak/trash)
-const TRASH_DAYS = 30;
+/** Days deleted notes stay in the Trash (Settings › Folder); 0 = until emptied. */
+const trashDays = () => { const n = Number(state.settings.trashDays); return Number.isFinite(n) && n >= 0 ? n : 30; };
 /** The Trash item for something just moved there by vault.trash(). */
 const trashItem = (path, at) => ({ path, at, root: at.slice(0, at.length - path.length - 1) });
 async function openTrash() {
@@ -3794,12 +3943,14 @@ async function openTrash() {
     for (const it of items) await state.vault.purge(it);
     openTrash();
   } }, 'Empty Trash'))));
-  listDialog(`Trash (${items.length})`, `Deleted notes, folders and attachments, kept in this folder's .sak folder for ${TRASH_DAYS} days. Restore puts them back where they were.`, rows);
+  listDialog(`Trash (${items.length})`, `Deleted notes, folders and attachments, kept in this folder's .sak folder ${trashDays() ? `for ${trashDays()} days` : 'until you delete them'}. Restore puts them back where they were.`, rows);
 }
-/** Delete Trash items older than TRASH_DAYS (runs quietly after a folder opens). */
+/** Delete Trash items older than trashDays() (runs quietly after a folder opens). */
 async function purgeOldTrash() {
   try {
-    const old = (await state.vault.listTrash()).filter((it) => it.t && Date.now() - it.t > TRASH_DAYS * 864e5);
+    const days = trashDays();
+    if (!days) return;
+    const old = (await state.vault.listTrash()).filter((it) => it.t && Date.now() - it.t > days * 864e5);
     for (const it of old) await state.vault.purge(it);
   } catch (e) { console.warn('trash', e); }
 }
