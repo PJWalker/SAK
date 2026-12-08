@@ -873,3 +873,40 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .key-reset { visibility: hidden; border: 0; background: none; color: var(--ink-3); cursor: pointer; padding: 2px 6px; border-radius: 5px; }
 .key-row.custom .key-reset { visibility: visible; }
 .key-reset:hover { background: var(--bg-hover); color: var(--ink); }
+
+/* ---------------------------------------------------------------- Follow mode */
+.follow { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.follow-head { display: flex; align-items: center; gap: 8px; padding: 10px max(24px, calc((100% - var(--doc-w)) / 2)); border-bottom: 1px solid var(--line); background: var(--bg); flex: none; }
+.follow-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px; }
+.follow-body { flex: 1; overflow: auto; padding: 20px max(24px, calc((100% - var(--doc-w)) / 2)) 40vh; display: flex; flex-direction: column; gap: 14px; font-size: var(--doc-font); line-height: 1.6; overflow-anchor: none; }
+.follow-step, .follow-summary { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; background: var(--bg-2); display: flex; flex-direction: column; gap: 10px; }
+.follow-step.current { background: var(--bg); box-shadow: var(--shadow); }
+.follow-step > h3, .follow-summary h3 { margin: 0; font-size: 1.1em; }
+.follow-step p, .follow-step ul, .follow-step ol, .follow-step blockquote { margin: 0; }
+.follow-step li.task { list-style: none; margin-left: -1.3em; }
+.follow-task { display: inline-flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.follow-task input { width: 18px; height: 18px; margin-top: .25em; accent-color: var(--accent); }
+.follow-q { border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); background: color-mix(in srgb, var(--accent) 6%, transparent); border-radius: 10px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.follow-q-title { font-weight: 650; color: var(--accent-ink); }
+.follow-answers { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn.follow-a { min-height: 40px; padding: 8px 16px; font-size: 15px; text-align: left; }
+.btn.follow-a.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; box-shadow: 0 0 0 1px var(--accent); }
+.btn.follow-a.off { opacity: .6; }
+.btn.follow-a.suggested { border-color: var(--accent); border-style: dashed; }
+.follow-input { font: inherit; font-size: 16px; min-width: 140px; padding: 5px 9px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--bg); color: var(--ink); }
+.follow-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.follow-conds { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.follow-conds li { padding: 4px 10px; border-radius: 8px; border: 1px solid transparent; font-family: var(--mono); font-size: .9em; }
+.follow-conds li.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.follow-none { font-size: 13px; color: var(--warn); }
+.follow .callout { border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); background: color-mix(in srgb, var(--accent) 6%, transparent); border-radius: 10px; padding: .6em 1em; }
+.follow .callout-title { font-weight: 650; color: var(--accent-ink); }
+.follow .callout-success, .follow .callout-tip { border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 8%, transparent); }
+.follow .callout-success .callout-title, .follow .callout-tip .callout-title { color: var(--ok); }
+.follow .callout-failure, .follow .callout-danger, .follow .callout-error, .follow .callout-caution { border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: color-mix(in srgb, var(--bad) 8%, transparent); }
+.follow .callout-failure .callout-title, .follow .callout-danger .callout-title, .follow .callout-caution .callout-title { color: var(--bad); }
+.follow .callout-warning .callout-title { color: var(--warn); }
+.follow-summary { background: var(--bg); }
+.follow-sum-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.follow-summary pre { margin: 0; white-space: pre-wrap; font-family: var(--mono); font-size: .85em; background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+body.following #fmt-bar { display: none !important; }

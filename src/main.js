@@ -3,6 +3,7 @@ import { Vault, kvGet, kvSet, joinPath, dirOf, baseName, stem, extOf, safeName }
 import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, plainText, maskCode } from './notes.js';
 import { createEditor } from './editor.js';
 import { createRichEditor, valueLook } from './rich.js';
+import { createFollow, isFollowable } from './follow.js';
 import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
@@ -675,6 +676,7 @@ const KEY_WHEN = {
 let recordingKey = false;
 function onKey(e) {
   if (recordingKey) return;
+  if (e.key === 'Escape' && following && !e.defaultPrevented && !document.querySelector('dialog[open], .menu:not([hidden])')) { e.preventDefault(); closeFollow(true); return; }
   const combo = comboOf(e);
   if (!combo) return;
   const id = shortcutMap().get(combo);
@@ -1005,6 +1007,7 @@ function showEmpty() {
 
 async function openNote(path, { heading, offset, noHistory, focusTitle, column, highlight, keepFocus } = {}) {
   if (!path) return;
+  closeFollow();
   // In column view, opening a note from anywhere but a column starts the columns over
   if (state.miller.on && !column) { state.miller.cols = [{ type: 'note', path }]; state.miller.active = 0; }
   if (state.current?.path === path) { if (state.miller.on) renderColumns(); if (heading) scrollToHeading(heading); else if (highlight) flashPassage(highlight, offset); else if (offset != null) scrollToOffset(offset); return; }
@@ -1770,6 +1773,7 @@ const COMMANDS = [
   ['trash', 'Trash: restore deleted notes', '', () => openTrash()],
   ['fixsafe', 'Fix safe issues in this note (spelling and deletions are left to you)', '', () => fixSafe()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
+  ['follow', 'Follow this note step by step (during a call)', '', () => followNote()],
   ['dupes', 'Find duplicate notes', '', () => findAllDuplicates()],
   ['embed', 'Insert an embed or value from another note', '{{', () => openPalette('{')],
   ['table', 'Insert a data table', '', () => insertDataTable()],
@@ -2362,6 +2366,63 @@ function countOpen(path) {
   saveMetaSoon();
 }
 /** The "Checked … · Still right · Needs update · Opened n×" row, live (editor) or static (column previews). */
+// ---------------------------------------------------------------- Follow mode (see follow.js)
+let following = null;
+function followRender(md, from, ctx) {
+  const src = md.replace(/^(\s*[-*+]\s+)\[( |x|X)\]\s+/gm, (a, p, x) => `${p}<span class="sak-task" data-done="${x.trim() ? 1 : 0}"></span> `);
+  const frag = embedHtml(src, from, 1, ctx);
+  frag.querySelectorAll('span.sak-task').forEach((t) => { const li = t.closest('li'); li?.classList.add('task'); const lab = h('label', { class: 'follow-task' }); t.replaceWith(lab); lab.append(ctx.task(t.dataset.done === '1')); while (lab.nextSibling && !(lab.nextSibling.nodeType === 1 && /^(UL|OL)$/.test(lab.nextSibling.tagName))) lab.append(lab.nextSibling); });
+  frag.querySelectorAll('blockquote').forEach((bq) => {
+    const p = bq.querySelector('p');
+    const tn = p?.firstChild;
+    const m = tn?.nodeType === 3 && /^\s*\[!(\w+)\][+-]?[ \t]*/.exec(tn.textContent);
+    if (!m) return;
+    bq.classList.add('callout', 'callout-' + m[1].toLowerCase());
+    const rest = tn.textContent.slice(m[0].length);
+    const nl = rest.indexOf('\n');
+    const title = h('div', { class: 'callout-title' }, (nl < 0 ? rest : rest.slice(0, nl)).trim() || m[1][0].toUpperCase() + m[1].slice(1));
+    tn.textContent = nl < 0 ? '' : rest.slice(nl + 1);
+    if (nl < 0) { while (p.firstChild && p.firstChild.nodeName !== 'BR') title.append(p.firstChild); if (p.firstChild?.nodeName === 'BR') p.firstChild.remove(); }
+    bq.insertBefore(title, bq.firstChild);
+    if (!p.textContent.trim() && !p.children.length) p.remove();
+  });
+  return frag;
+}
+function followNote(path = state.current?.path) {
+  if (!path) return;
+  closeFollow();
+  const box = $('#follow');
+  $('#pane-edit').hidden = true;
+  box.hidden = false;
+  document.body.classList.add('following');
+  following = createFollow(box, path, {
+    getText: (p) => (p === state.current?.path ? state.current.text : state.index.text.get(p)),
+    resolve: (t, from) => state.index.resolve(t, from),
+    titleOf,
+    render: followRender,
+    setRefs: (from) => setRefResolver((ref) => resolveValue(ref, from)?.value ?? null),
+    resetRefs: () => setRefResolver((ref) => resolveValue(ref)?.value ?? null),
+    onClose: () => closeFollow(true),
+    copy: copyText,
+  });
+  box.onclick = (e) => {
+    const a = e.target.closest('a');
+    if (!a) return;
+    e.preventDefault();
+    if (a.dataset.open != null) { const p = state.index.resolve(a.dataset.open, path); if (p) openNote(p); }
+    else if (a.getAttribute('href')) openLink({ kind: 'md', url: a.getAttribute('href') });
+  };
+}
+function closeFollow(focus) {
+  if (!following) return;
+  following = null;
+  $('#follow').hidden = true;
+  $('#follow').replaceChildren();
+  $('#pane-edit').hidden = false;
+  document.body.classList.remove('following');
+  if (focus) (isRich() ? rich : editor)?.focus?.();
+}
+
 function metaItems(path, live) {
   const n = state.index.notes.get(path);
   if (!n || path === state.settings.vocabulary) return [];
@@ -2373,6 +2434,7 @@ function metaItems(path, live) {
     h('span', { class: 'age ' + (flagged ? 'stale' : ageClass(age)), title: 'When this note was last confirmed as correct' }, flagged ? 'Needs update' : ageLabel(age)),
     u?.opens ? h('span', { class: 'muted' }, `Opened ${u.opens}×`) : null,
     btn('History', 'Earlier versions of this note', () => openPageHistory(path)),
+    live && isFollowable(state.index.text.get(path) || '') ? btn('Follow', 'Step through this note during a call', () => followNote(path)) : null,
   ].filter(Boolean);
 }
 const THUMB_UP = 'M7 11v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3a4 4 0 0 0 4-4V6a2 2 0 0 1 4 0v5h3a2 2 0 0 1 2 2l-1 5a2 3 0 0 1-2 2h-7a3 3 0 0 1-3-3';
@@ -2657,18 +2719,24 @@ function markValues(md, store) {
   return out + md.slice(pos);
 }
 /** Show live values in rendered Markdown (previews, columns, embeds), in document order. */
-function renderCalcs(root, from, store = []) {
-  const calc = new Calc();
+function renderCalcs(root, from, store = [], ctx = null) {
+  const calc = ctx?.calc || new Calc();
+  const inputs = ctx?.inputs || {};
   setRefResolver((ref) => resolveValue(ref, from)?.value ?? null);
   for (const el of root.querySelectorAll('span.sak-v, pre > code')) {
     if (el.tagName === 'CODE') {
       if (!isMathLang((el.className.match(/language-(\S+)/) || [])[1])) continue;
-      const rows = el.textContent.replace(/\n$/, '').split('\n').map((line) => { const r = calc.runLine(line); const show = r && !(r.kind === 'ask' && r.pending); return h('div', { class: 'calc-row' }, h('span', {}, line || ' '), show ? h('span', { class: 'calc-out ' + (r.error ? 'calc-err' : 'calc-line'), title: r.error || '' }, r.error ? '⚠' : r.text) : null); });
+      const rows = el.textContent.replace(/\n$/, '').split('\n').map((line) => { const r = calc.runLine(line, inputs); const show = r && !(r.kind === 'ask' && r.pending); return h('div', { class: 'calc-row' }, h('span', {}, line || ' '), show ? h('span', { class: 'calc-out ' + (r.error ? 'calc-err' : 'calc-line'), title: r.error || '' }, r.error ? '⚠' : r.text) : null); });
       el.parentElement.replaceWith(h('div', { class: 'calc-block' }, rows));
       continue;
     }
     const inner = store[+el.dataset.i] ?? '';
-    const r = calc.value(inner);
+    const r = calc.value(inner, inputs);
+    if (r.kind === 'ask' && ctx?.ask) {
+      const prev = el.previousSibling?.nodeType === 3 ? el.previousSibling.textContent.replace(/[:\s]+$/, '').split(/[.!?]\s/).pop().trim() : '';
+      el.replaceWith(ctx.ask(r.name, r.choices, prev || r.name.slice(1)));
+      continue;
+    }
     if (r.kind === 'ref') {
       const v = resolveValue(inner.trim(), from);
       el.replaceWith(v ? h('span', { class: 'rich-value', title: `From ${v.title}` }, v.value) : h('span', { class: 'rich-value broken' }, `{{${inner}}}`));
@@ -2677,9 +2745,9 @@ function renderCalcs(root, from, store = []) {
     const look = valueLook(r);
     el.replaceWith(h('span', { class: 'calc-out ' + look.cls, title: look.title || '' }, look.text));
   }
-  setRefResolver((ref) => resolveValue(ref)?.value ?? null);
+  if (!ctx) setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 }
-function embedHtml(md, from, depth) {
+function embedHtml(md, from, depth, ctx = null) {
   const esc2 = (s) => esc(s);
   const store = [];
   md = md
@@ -2700,7 +2768,7 @@ function embedHtml(md, from, depth) {
       return `<a class="wikilink" data-open="${esc2(target)}">${esc2(label || target + (head ? ' › ' + head : ''))}</a>`;
     });
   const frag = sanitize(marked.parse(markValues(md, store), { gfm: true }));
-  renderCalcs(frag, from, store);
+  renderCalcs(frag, from, store, ctx);
   return frag;
 }
 function renderEmbed(target, heading) {
