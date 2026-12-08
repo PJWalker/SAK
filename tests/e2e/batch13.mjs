@@ -246,6 +246,17 @@ await step('PDFs open inline, with find and highlighted matches; ![[x.pdf]] show
   await ev(() => __sakTest.closePdf());
 });
 
+await step('no save indicator while editing; "Saving…" only when a save is slow', async () => {
+  await write('Quiet.md', '# Quiet\n\nText\n'); await open('Quiet.md');
+  await ev(() => __sakTest.setMode('rich')); await page.locator('.ProseMirror p').last().click(); await page.keyboard.press('End'); await page.keyboard.type(' more');
+  if (await ev(() => document.querySelector('#save-state').textContent)) throw new Error('indicator shown while typing');
+  await until(async () => (await __sak.vault.readTextOrNull('Quiet.md')).includes('more'));
+  if (await ev(() => document.querySelector('#save-state').textContent)) throw new Error('indicator shown after a normal save');
+  await ev(() => { const w = __sak.vault.write.bind(__sak.vault); __sak.vault.write = async (...a) => { await new Promise((r) => setTimeout(r, 2500)); __sak.vault.write = w; return w(...a); }; });
+  await page.keyboard.type(' slow');
+  await until(() => document.querySelector('#save-state').textContent === 'Saving…', null, 5000);
+  await until(() => document.querySelector('#save-state').textContent === '', null, 8000);
+});
 await step('no unexpected network requests or errors', async () => { if (errors.length) throw new Error(errors.join(' | ')); });
 console.log(errors.length ? '\nERRORS:\n' + errors.join('\n') : '\nno errors');
 await b.close();
