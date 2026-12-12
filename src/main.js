@@ -1757,9 +1757,15 @@ function renderInfo() {
   const saveSrc = () => { const v = src.value.trim(); if (v === String(n.data.source ?? '')) return; editFrontmatter(cur.path, (d) => { if (v) d.source = v; else delete d.source; }).then(renderInfo); };
   src.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); saveSrc(); } if (e.key === 'Escape') { src.value = n.data.source ?? ''; src.blur(); } };
   src.onblur = saveSrc;
-  const srcLink = /^https?:\/\//.test(String(n.data.source || '')) ? h('a', { class: 'kv-open', href: '#', title: 'Open in Edge', onclick: (e) => { e.preventDefault(); openLink(String(n.data.source)); } }, '↗') : '';
+  const srcLink = /^https?:\/\//.test(String(n.data.source || '')) ? h('a', { class: 'kv-open', href: '#', title: 'Open in Edge', onclick: (e) => { e.preventDefault(); openExternal(String(n.data.source)); } }, '↗') : '';
   dl.append(h('dt', {}, 'Source'), h('dd', { class: 'kv-edit' }, src, srcLink));
-  for (const [k, v] of Object.entries(n.data)) if (!['tags', 'aliases', 'title', 'phrasings', 'source'].includes(k)) add(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+  for (const [k, v] of Object.entries(n.data)) {
+    if (['tags', 'aliases', 'title', 'phrasings', 'source'].includes(k)) continue;
+    const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    // web addresses (e.g. `url`) open in Edge, like links in the note
+    if (/^https?:\/\/\S+$/.test(s.trim())) dl.append(h('dt', {}, k), h('dd', {}, h('a', { class: 'kv-url', href: s.trim(), title: 'Open in Edge', onclick: (e) => { e.preventDefault(); openExternal(s.trim()); } }, s.trim())));
+    else add(k, s);
+  }
   box.append(dl);
   box.append(h('div', { class: 'insp-h' }, 'Actions'));
   box.append(h('div', { class: 'row', style: 'margin:4px' },
