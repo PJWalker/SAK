@@ -24,7 +24,7 @@ await step('welcome', async () => { await page.waitForSelector('#btn-browser:vis
 await step('open browser vault + seed', async () => {
   await page.click('#btn-browser');
   await page.waitForFunction(() => __sak.index.notes.size >= 3);
-  await page.waitForFunction(() => /ready/.test(document.querySelector('#st-index').textContent), null, { timeout: 20000 });
+  await page.waitForFunction(() => document.body.dataset.ready === 'semantic', null, { timeout: 20000 });
   await page.waitForTimeout(300);
   await page.screenshot({ path: shots + '/02-welcome-note.png' });
 });

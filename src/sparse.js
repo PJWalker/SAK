@@ -70,6 +70,24 @@ export class SparseEncoder {
   }
 }
 
+/** A document code packed for storage and fast scoring: sorted token ids + weights. */
+export function packSparse(m) {
+  const k = Uint16Array.from(m.keys()).sort();
+  const v = new Float32Array(k.length);
+  for (let i = 0; i < k.length; i++) v[i] = m.get(k[i]);
+  return { k, v };
+}
+/** Dot product of a query (Map) with a packed document code. */
+export function sparseDotPacked(q, d) {
+  const { k, v } = d;
+  let s = 0;
+  for (const [id, w] of q) {
+    let lo = 0, hi = k.length - 1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1, x = k[mid]; if (x === id) { s += w * v[mid]; break; } if (x < id) lo = mid + 1; else hi = mid - 1; }
+  }
+  return s;
+}
+
 export function sparseDot(q, d) {
   let s = 0;
   for (const [id, w] of q) { const x = d.get(id); if (x) s += w * x; }

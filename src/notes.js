@@ -3,6 +3,13 @@
 import * as yaml from 'js-yaml';
 import { stem, dirOf, joinPath } from './vault.js';
 
+/** FNV-1a hash of a string, base 36. */
+export function hash(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(36);
+}
+
 const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
 export const WIKI_RE = /(!?)\[\[([^\[\]\n|#]*)(#[^\[\]\n|]*)?(?:\|([^\[\]\n]*))?\]\]/g;
 const TAG_RE = /(^|[\s(,;])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu;
@@ -72,24 +79,57 @@ export function parseNote(path, text) {
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const norm = (s) => s.toLowerCase().normalize('NFC');
 
+const WORD_CH = /[\p{L}\p{N}_]/u;
+const isWord = (c) => c !== undefined && WORD_CH.test(c);
+/** The raw front matter block at the start of `text` ('' if none), without parsing the YAML. */
+export const frontmatterRaw = (text) => text.match(FM_RE)?.[0] || '';
+const nameKey = (n) => [n.title, ...n.aliases].join('\u0000');
+
 export class NoteIndex {
   constructor() {
     this.notes = new Map(); // path -> parsed note
     this.text = new Map(); // path -> raw text
     this._names = null;
+    this._matcher = null;
+    this._back = null; // target path -> Set(source paths), built on first use
+    this._lower = new Map(); // path -> lowercased text (fast prefilter for mentions)
+    this._hash = new Map(); // path -> hash of its text
   }
 
-  set(path, text) {
-    this.notes.set(path, parseNote(path, text));
-    this.text.set(path, text);
-    this._names = null;
+  /** Hash of a note's text (cached until the text changes). */
+  hashOf(path) {
+    let h = this._hash.get(path);
+    if (h === undefined) { const t = this.text.get(path); if (t == null) return null; h = hash(t); this._hash.set(path, h); }
+    return h;
   }
-  delete(path) { this.notes.delete(path); this.text.delete(path); this._names = null; }
+
+  set(path, text, parsed = null) {
+    const prev = this.notes.get(path);
+    const n = parsed || parseNote(path, text);
+    this.notes.set(path, n);
+    this.text.set(path, text);
+    this._lower.delete(path); this._hash.delete(path);
+    // Names only change when a note is added or its title/aliases change: keep the
+    // (costly) name map, mention matcher and backlink index otherwise.
+    if (!prev || nameKey(prev) !== nameKey(n)) this._namesChanged();
+    else if (this._back) { this._unlinkBack(path, prev); this._linkBack(n); }
+  }
+  delete(path) {
+    const prev = this.notes.get(path);
+    this.notes.delete(path); this.text.delete(path); this._lower.delete(path); this._hash.delete(path);
+    if (prev) this._namesChanged();
+  }
   rename(from, to) {
     const t = this.text.get(from);
     this.delete(from);
     if (t !== undefined) this.set(to, t);
   }
+  /** Add many notes at once (from a cache): one names rebuild at the end. */
+  setMany(entries) {
+    for (const [path, text, parsed, h] of entries) { this.notes.set(path, parsed || parseNote(path, text)); this.text.set(path, text); this._lower.delete(path); if (h) this._hash.set(path, h); else this._hash.delete(path); }
+    this._namesChanged();
+  }
+  _namesChanged() { this._names = null; this._matcher = null; this._back = null; }
 
   /** name (lowercase) -> path, for titles, aliases and file stems. */
   get names() {
@@ -102,7 +142,7 @@ export class NoteIndex {
       for (const a of n.aliases) m.set(norm(a), n.path);
     }
     this._names = m;
-    this._mentionRe = null;
+    this._matcher = null;
     return m;
   }
 
@@ -119,27 +159,74 @@ export class NoteIndex {
     return this.names.get(norm(t)) || this.names.get(key) || null;
   }
 
+  // ---- backlinks: a reverse link index, built once and kept up to date per note
+  _linkBack(n) {
+    for (const l of n.links) {
+      const t = this.resolve(l.target, n.path);
+      if (!t || t === n.path) continue;
+      let s = this._back.get(t);
+      if (!s) this._back.set(t, (s = new Set()));
+      s.add(n.path);
+    }
+  }
+  _unlinkBack(path, prev) {
+    for (const l of prev.links) this._back.get(this.resolve(l.target, path))?.delete(path);
+  }
+  /** Paths of notes that link to `path`. */
+  backlinkPaths(path) {
+    if (!this._back) { this._back = new Map(); for (const n of this.notes.values()) this._linkBack(n); }
+    return [...(this._back.get(path) || [])].filter((p) => this.notes.has(p));
+  }
   backlinks(path) {
     const out = [];
-    for (const n of this.notes.values()) {
-      if (n.path === path) continue;
+    for (const p of this.backlinkPaths(path)) {
+      const n = this.notes.get(p);
       const hits = n.links.filter((l) => this.resolve(l.target, n.path) === path);
       if (hits.length) out.push({ path: n.path, snippets: hits.map((h) => this.snippet(n.path, h.index)) });
     }
     return out.sort((a, b) => a.path.localeCompare(b.path));
   }
 
-  /** Regex matching any linkable note name, longest first, on word boundaries. */
-  mentionRegex() {
+  // ---- automatic mentions. A character trie of every linkable name, so finding mentions
+  // costs the same however many notes there are (a regex alternation of thousands of names
+  // took close to a second per note on a 6,000-note folder).
+  _buildMatcher() {
     const names = this.names;
-    if (this._mentionRe) return this._mentionRe;
-    const list = [...names.keys()].filter((k) => {
+    const root = new Map();
+    for (const k of names.keys()) {
       const n = this.notes.get(names.get(k));
-      return k.length >= 3 && n?.autolink && /\p{L}/u.test(k);
-    });
-    list.sort((a, b) => b.length - a.length);
-    this._mentionRe = list.length ? new RegExp(`(?<![\\p{L}\\p{N}_])(?:${list.map(escapeRe).join('|')})(?![\\p{L}\\p{N}_])`, 'giu') : null;
-    return this._mentionRe;
+      if (k.length < 3 || !n?.autolink || !/\p{L}/u.test(k)) continue;
+      let node = root;
+      for (const c of k) { let nx = node.get(c); if (!nx) node.set(c, (nx = new Map())); node = nx; }
+      node.set('', k); // end marker holds the name
+    }
+    return (this._matcher = root);
+  }
+  /** Mentions of note names in `text`: [{index, length, text, path}], leftmost-longest, whole words only, any case. */
+  mentions(text) {
+    const root = this._matcher || this._buildMatcher();
+    const names = this.names;
+    const out = [];
+    if (!root.size || !text) return out;
+    let lower = text.toLowerCase();
+    if (lower.length !== text.length) lower = [...text].map((c) => { const l = c.toLowerCase(); return l.length === c.length ? l : c; }).join('');
+    const len = lower.length;
+    for (let i = 0; i < len; i++) {
+      if (!root.has(lower[i]) || (i > 0 && isWord(text[i - 1]))) continue;
+      let node = root, j = i, best = -1, bestName = null;
+      while (j < len) {
+        node = node.get(lower[j]);
+        if (!node) break;
+        j++;
+        const end = node.get('');
+        if (end !== undefined && !isWord(text[j])) { best = j; bestName = end; }
+      }
+      if (best > 0) {
+        out.push({ index: i, length: best - i, text: text.slice(i, best), path: names.get(bestName) });
+        i = best - 1;
+      }
+    }
+    return out;
   }
 
   _namesRegexFor(path) {
@@ -154,26 +241,61 @@ export class NoteIndex {
   mentionHits(raw, path) {
     const re = this._namesRegexFor(path);
     if (!re) return [];
-    const { body, raw: fm } = splitFrontmatter(raw);
-    const masked = maskLinks(maskCode(body));
+    const fm = frontmatterRaw(raw);
+    const masked = maskLinks(maskCode(raw.slice(fm.length)));
     return [...masked.matchAll(re)].map((m) => ({ index: m.index + fm.length, length: m[0].length, text: m[0] }));
   }
 
-  /** Plain-text mentions of `path`'s names in other notes that are not already linked. */
+  lower(path) {
+    let l = this._lower.get(path);
+    if (l === undefined) { l = (this.text.get(path) || '').toLowerCase(); this._lower.set(path, l); }
+    return l;
+  }
+
+  /**
+   * Plain-text mentions of `path`'s names in other notes that are not already linked.
+   * Cheap substring test first; only notes that contain a name get the full check.
+   * The async form pauses every few ms (`pause()` resolving true means stop: the result is null).
+   */
   unlinkedMentions(path) {
     if (!this.notes.has(path)) return [];
     const out = [];
-    for (const [p, raw] of this.text) {
-      if (p === path) continue;
-      const hits = this.mentionHits(raw, path);
-      const fmLen = splitFrontmatter(raw).raw.length;
-      if (hits.length) out.push({ path: p, hits, snippets: hits.slice(0, 3).map((h) => this.snippet(p, h.index - fmLen)) });
+    const keys = this._mentionKeys(path);
+    if (!keys) return out;
+    for (const p of this.text.keys()) this._mentionsIn(p, path, keys, out);
+    return out;
+  }
+  async unlinkedMentionsAsync(path, pause) {
+    if (!this.notes.has(path)) return [];
+    const out = [];
+    const keys = this._mentionKeys(path);
+    if (!keys) return out;
+    let t = performance.now();
+    for (const p of [...this.text.keys()]) {
+      if (!this.text.has(p)) continue;
+      this._mentionsIn(p, path, keys, out);
+      if (performance.now() - t > 8) { if (await pause()) return null; t = performance.now(); }
     }
     return out;
   }
+  _mentionKeys(path) {
+    const target = this.notes.get(path);
+    const keys = [target.title, stem(path), ...target.aliases].filter((s) => s.length >= 3).map((s) => s.toLowerCase());
+    return keys.length ? keys : null;
+  }
+  _mentionsIn(p, path, keys, out) {
+    if (p === path) return;
+    const low = this.lower(p);
+    if (!keys.some((k) => low.includes(k))) return;
+    const raw = this.text.get(p);
+    const hits = this.mentionHits(raw, path);
+    const fmLen = frontmatterRaw(raw).length;
+    if (hits.length) out.push({ path: p, hits, snippets: hits.slice(0, 3).map((h) => this.snippet(p, h.index - fmLen)) });
+  }
 
   snippet(path, index, radius = 70) {
-    const { body } = splitFrontmatter(this.text.get(path) || '');
+    const raw = this.text.get(path) || '';
+    const body = raw.slice(frontmatterRaw(raw).length);
     let s = Math.max(0, index - radius), e = Math.min(body.length, index + radius);
     // snap to word boundaries
     if (s > 0) { const sp = body.indexOf(' ', s); if (sp > 0 && sp < index) s = sp + 1; }
