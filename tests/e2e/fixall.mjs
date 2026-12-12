@@ -39,14 +39,20 @@ await step('preview lists changes, skips rates, then applies', async () => {
   await until(() => document.querySelector('#fixall-dialog').open && !document.querySelector('#fa-go').disabled).catch(async (e) => { console.log(await ev(() => [document.querySelector('#fixall-dialog').open, document.querySelector('#fa-summary').textContent, document.querySelector('#fa-results').textContent.slice(0, 300), document.querySelector('#toasts').textContent])); throw e; });
   const s = await ev(() => document.querySelector('#fa-summary').textContent);
   if (!/rates/.test(s)) throw new Error('summary: ' + s);
-  const titles = await ev(() => [...document.querySelectorAll('#fa-results .gr-note b')].map((x) => x.textContent));
-  if (titles.some((t) => /rates|spelling/i.test(t))) throw new Error('listed: ' + titles);
-  if (!titles.includes('Fix A') || !titles.includes('Fix B')) throw new Error('missing: ' + titles);
+  const groups = await ev(() => [...document.querySelectorAll('#fa-results .fa-head b')].map((x) => x.textContent));
+  if (!groups.includes('“utilise” → “use”') || !groups.some((g) => /9 am/.test(g))) throw new Error('groups: ' + groups);
+  const notes = await ev(() => [...document.querySelectorAll('#fa-results .fa-note')].map((x) => x.textContent));
+  if (notes.some((t) => /rates|spelling/i.test(t))) throw new Error('listed: ' + notes);
+  // untick Fix B's one fix: its group becomes partly ticked
+  const rowB = page.locator('#fa-results .gr-hit', { has: page.locator('.fa-note', { hasText: 'Fix B' }) });
+  await rowB.locator('input').uncheck();
+  const ind = await ev(() => [...document.querySelectorAll('#fa-results .fa-head')].find((h) => h.textContent.includes('utilise')).querySelector('input').indeterminate);
+  if (!ind) throw new Error('group not partly ticked');
   await page.screenshot({ path: shots + '/fa1-preview.png' });
   await page.click('#fa-go');
   await until(() => !document.querySelector('#fixall-dialog').open);
   if (!/use the form at 9 am/.test(await read('Fix A.md'))) throw new Error(await read('Fix A.md'));
-  if (!/Please use the online form/.test(await read('Folder/Fix B.md'))) throw new Error('B');
+  if (!/Please utilise the online form/.test(await read('Folder/Fix B.md'))) throw new Error('B changed though unticked');
   if (!/Utilise this rate/.test(await read('Rates/Fix rates.md'))) throw new Error('rates changed');
   if (!/Recieve/.test(await read('Fix spelling.md'))) throw new Error('spelling changed');
   const toast = await ev(() => document.querySelector('#toasts')?.textContent);
@@ -63,7 +69,6 @@ await step('undo later keeps edits made since', async () => {
   await ev(() => __sakFixAll.undoFixAll());
   const a = await read('Fix A.md');
   if (!/utilise the form at 9am/.test(a) || !/edited since/.test(a)) throw new Error(a);
-  if (!/Please utilise the online form/.test(await read('Folder/Fix B.md'))) throw new Error('B not undone');
   await ev(() => __sakFixAll.undoFixAll());
   const toast = await ev(() => document.querySelector('#toasts')?.textContent);
   if (!/Nothing to undo/.test(toast)) throw new Error('second undo: ' + toast);

@@ -123,6 +123,148 @@ function tidyMessage(m, word) {
   }
 }
 
+// ---------------------------------------------------------------- simpler words, carefully
+// retext-simplify swaps words without looking at grammar ("entry permit" → "entry let",
+// "An initial" → "an first"). Its hints are refined here, and only a short list of
+// swaps that read correctly anywhere are "safe" (made by Fix safe issues).
+
+/** Swaps that are correct wherever the phrase appears. */
+export const SAFE_SWAPS = {
+  'in order to': 'to', 'in an effort to': 'to',
+  'utilise': 'use', 'utilize': 'use', 'utilisation': 'use', 'utilization': 'use',
+  'prior to': 'before',
+  'due to the fact that': 'because', 'because of the fact that': 'because', 'owing to the fact that': 'because', 'in light of the fact that': 'because',
+  'in the near future': 'soon', 'in excess of': 'more than', 'each and every': 'each',
+  'for a period of': 'for', 'during the period of': 'during the',
+  'until such time as': 'until', 'with the exception of': 'except for', 'in lieu of': 'instead of',
+  'is applicable to': 'applies to', 'adjacent to': 'next to',
+  'already existing': 'existing', 'various different': 'different', 'refer back': 'refer', 'in between': 'between',
+  // from the Social Security Act 1991: wordy forms that read the same with the plain one
+  'by reason of': 'because of', 'for the reason that': 'because',
+  'is unable to': 'cannot', 'are unable to': 'cannot', 'is able to': 'can', 'are able to': 'can', 'in a position to': 'able to',
+  'with effect from': 'from', 'on and from': 'from', 'commencing on': 'starting on', 'otherwise than': 'other than',
+  'subsequent to': 'after', 'forthwith': 'immediately', 'thereafter': 'after that',
+  'make a claim for': 'claim', 'makes a claim for': 'claims', 'made a claim for': 'claimed',
+  'make an application': 'apply', 'makes an application': 'applies', 'made an application': 'applied',
+  'make a decision': 'decide', 'makes a decision': 'decides', 'made a decision': 'decided',
+  'whilst': 'while', 'amongst': 'among', 'per annum': 'a year',
+};
+/** Wordy phrases retext doesn't know, found in the Social Security Act 1991: hints only, a person decides. */
+const ACT_HINTS = {
+  'in respect of': ['for', 'about'], 'on account of': ['because of'], 'for the purposes of': ['for', 'in'], 'is taken to be': ['is treated as'], 'are taken to be': ['are treated as'], 'is taken to have': ['is treated as having'],
+  'by way of': ['as', 'by'], 'in the case of': ['for'], 'is required to': ['must'], 'are required to': ['must'], 'in receipt of': ['getting'],
+  'take into account': ['consider'], 'takes into account': ['considers'], 'having regard to': ['considering'], 'in the course of': ['during'],
+  'upon': ['on'], 'in addition to': ['as well as'], 'for the duration of': ['during', 'for'], 'make a determination': ['decide'],
+  'in circumstances where': ['when', 'if'], 'period of time': ['period', 'time'], 'in so far as': ['as far as'], 'insofar as': ['as far as'],
+  'so long as': ['if', 'while'], 'whereby': ['by which'], 'in the absence of': ['without'], 'in conjunction with': ['with'],
+};
+const ACT_RE = new RegExp(`(?<![\\p{L}'’-])(?:${[...Object.keys(SAFE_SWAPS), ...Object.keys(ACT_HINTS)].sort((a, b) => b.length - a.length).map((k) => k.replace(/ /g, '\\s+')).join('|')})(?![\\p{L}'’-])`, 'giu');
+/** Hints for the phrases above that retext-simplify didn't flag. */
+function actHints(text, taken) {
+  const out = [];
+  for (const m of text.matchAll(ACT_RE)) {
+    const from = m.index, to = from + m[0].length;
+    if (taken(from, to)) continue;
+    const key = m[0].toLowerCase().replace(/\s+/g, ' ');
+    out.push({ from, to, rule: 'simplify', label: LABEL.simplify, message: `“${m[0]}” has a plainer word`, expected: [...(ACT_HINTS[key] || [SAFE_SWAPS[key]])] });
+  }
+  return out;
+}
+/** Better suggestions than retext's for some phrases ([] drops the hint). */
+const SUGGEST = {
+  'for the purpose of': ['for', 'in'],
+  'in lieu of': ['instead of'],
+  'in the event of': [],
+  'as a means of': [],
+  'provide': ['give'],
+  'residence': [],
+  'implement': ['carry out', 'put in place'],
+  'took advantage of': [],
+  'satisfy': ['meet'], 'purchase': ['buy'], 'attributable to': ['due to'], 'subsequent': ['later', 'next'], 'depart': ['leave'],
+  ...ACT_HINTS,
+  // terms of art in legislation and policy, or swaps that change the meaning
+  'determine': [], 'practicable': [], 'initial': [], 'overall': [], 'require': [], 'equitable': [], 'whether or not': [],
+};
+/** "a enough reason": words that don't take "a" or "an". */
+const NO_ARTICLE = new Set(['enough', 'much', 'many', 'some', 'more', 'most', 'all', 'few', 'any']);
+/** Hints that only read correctly in some places: true drops the hint. */
+const DROP_WHEN = {
+  'multiple': (b, a) => /^\s+of\b/i.test(a) || !/^\s+\p{L}/u.test(a), // "the nearest multiple of $5.20", "pension multiple (see…)"
+  'however': (b, a) => !/^,/.test(a), // "(however described)"
+  'provide': (b, a) => /^\s+for\b/i.test(a), // "to provide for"
+  'all of': (b, a) => /^\s+(them|us|you|it|these|those|which|whom|this|that)\b/i.test(a),
+  'cease': (b, a) => /^\s+to\b/i.test(a), // "cease to be" ≠ "stop to be"
+  'failed to': (b) => /\b(has|have|had|having|is|was|been)\s+$/i.test(b), // "has failed to" ≠ "has didn't"
+  'as to': (b) => /\bso\s+$/i.test(b), // "so as to"
+  'upon': (b) => /\b(incumbent|based|depend(s|ent|ing)?|rel(y|ies|ying)|call(s|ed)?|agreed)\s+$/i.test(b),
+};
+/** Words retext treats as verbs that are often nouns or adjectives ("entry permit", "a request"). */
+const NOUN_OR_VERB = new Set(['permit', 'request', 'purchase', 'function', 'forward', 'benefit', 'address', 'attempt', 'desire', 'warrant', 'effect', 'interface', 'monitor', 'implement', 'exhibit', 'option', 'objective', 'type', 'requirement', 'remainder', 'type', 'vice', 'combined', 'maximum', 'minimum', 'equivalent', 'aggregate', 'component', 'elect', 'remain', 'observe', 'reflect', 'satisfy', 'designate', 'deem', 'aircraft']);
+/** Words before a verb: "to permit", "will request", "please forward", "we address". */
+const VERB_LEAD = new Set(['to', 'will', 'would', 'can', 'could', 'may', 'might', 'must', 'shall', 'should', 'not', 'do', 'does', 'did', "don't", 'don’t', "doesn't", 'doesn’t', "can't", 'can’t', 'cannot', 'please', 'i', 'we', 'you', 'they', 'also', 'then', 'and', 'or']);
+/** Words that make "immediately" a matter of exact timing, not speed. */
+const EXACT_TIME = /^\s+(before|after|preceding|following|prior|before,|after,)\b/i;
+/** "a" or "an" before a word, by its sound (good enough for plain English words). */
+const articleFor = (w) => {
+  if (/^h(our|onest|onou?r|eir)/i.test(w)) return 'an';
+  if (!/^[aeiou]/i.test(w)) return 'a';
+  if (/^(one|once|eu|ewe|uni|ur[aeiou])/i.test(w)) return 'a';
+  if (/^un/i.test(w)) return 'an';
+  return /^u[bcdfgklmprstvz][aeiou]/i.test(w) ? 'a' : 'an'; // "a user", "a utility"; "an update"
+};
+const matchCase = (src, t) => (/^\p{Lu}/u.test(src) && (src.length === 1 || src !== src.toUpperCase()) ? t[0].toUpperCase() + t.slice(1) : t);
+
+/** Refine one retext-simplify hit in its sentence. Returns the hit (maybe changed) or null to drop it. */
+function refineSimplify(hit, text) {
+  let { from, to } = hit;
+  let key = text.slice(from, to).toLowerCase().replace(/\s+/g, ' ');
+  // "during the period" only reads well as "during the" when "of" follows
+  if (key === 'during the period') {
+    const of = /^\s+of\b/i.exec(text.slice(to));
+    if (!of) return null;
+    to += of[0].length; key = 'during the period of';
+  }
+  if (key === 'for a period of' && !/^\s+(\d|one|two|three|four|five|six|seven|eight|nine|ten|twelve|a |an )/i.test(text.slice(to))) return null;
+  if (key === 'immediately' && EXACT_TIME.test(text.slice(to))) return null;
+  const before = text.slice(0, from), after = text.slice(to);
+  if (DROP_WHEN[key]?.(before, after)) return null;
+  if (NOUN_OR_VERB.has(key)) {
+    // only as a verb: "to permit", "will request", "please forward"
+    const prev = /([\p{L}'’]+)\W*$/u.exec(before)?.[1]?.toLowerCase();
+    if (!(prev && VERB_LEAD.has(prev))) return null;
+  }
+  let expected = SAFE_SWAPS[key] != null ? [SAFE_SWAPS[key]] : SUGGEST[key] ?? hit.expected;
+  if (SAFE_SWAPS[key] == null && SUGGEST[key] && !SUGGEST[key].length) return null;
+  expected = expected.filter(Boolean);
+  // "An initial" → "A first": take the article along when it has to change. Only a real
+  // article ("a", "an", or "A"/"An" starting a sentence; not "Subdivision A").
+  const art = /(^|[.!?:;(]\s*|\s)(an?|An?)\s+$/.exec(before);
+  if (expected.length && art && !/\s/.test(key) && (/^a/.test(art[2]) || /^$|[.!?:;(]/.test(art[1]))) {
+    expected = expected.filter((e) => !NO_ARTICLE.has(e.split(' ')[0].toLowerCase()));
+    if (!expected.length) return null;
+    if (expected.some((e) => articleFor(e) !== articleFor(text.slice(from, to)))) {
+      from -= art[0].length - art[1].length;
+      expected = expected.map((e) => matchCase(art[2], articleFor(e)) + ' ' + e);
+    }
+  }
+  const out = { ...hit, from, to, expected, safe: SAFE_SWAPS[key] != null };
+  if (!expected.length && /\s/.test(key)) out.message = `“${text.slice(from, to)}” is wordy: try rewording the sentence`;
+  return out;
+}
+
+/**
+ * The text a hint can safely be replaced with, or null. Only Style Manual fixes and
+ * the swaps in SAFE_SWAPS qualify: never spelling, deletions or guesses.
+ */
+export function safeFix(h) {
+  if (h.expected?.length !== 1 || !h.expected[0]) return null;
+  if (!((h.rule === 'style' && h.safe !== false) || (h.rule === 'simplify' && h.safe))) return null;
+  let t = h.expected[0];
+  // keep a capital at the start of a sentence ("In order to" → "To")
+  if (h.rule !== 'style') t = matchCase(h.word, t);
+  return t === h.word ? null : t;
+}
+
 /**
  * Check a piece of plain text. Returns [{from, to, message, rule, expected}] with
  * offsets into `text`.
@@ -161,11 +303,17 @@ export function checkText(text, opts = WRITING_DEFAULTS, { heading = false, raw 
       if (pre) from -= pre[0].length;
       if (ignore.has(text.slice(from, to).toLowerCase())) continue;
     }
-    const hit = { from, to, rule, label: LABEL[rule] || rule, message: tidyMessage(m, text.slice(from, to)), expected: (m.expected || []).filter(Boolean) };
+    let hit = { from, to, rule, label: LABEL[rule] || rule, message: tidyMessage(m, text.slice(from, to)), expected: (m.expected || []).filter(Boolean) };
+    if (rule === 'simplify') { hit = refineSimplify(hit, text); if (!hit) continue; }
     // one hint per range: the first rule wins, a later one adds its suggestions
-    const same = out.find((x) => x.from === from && x.to === to);
+    const same = out.find((x) => x.from === hit.from && x.to === hit.to);
     if (same) { for (const e of hit.expected) if (!same.expected.includes(e)) same.expected.push(e); continue; }
     out.push(hit);
+  }
+  if (opts.simplify) {
+    const ignoreSet = new Set((opts.ignore || []).map((w) => String(w).toLowerCase()));
+    const taken = (a, b) => inTerm(a, b) || out.some((x) => a < x.to && b > x.from) || (raw != null && raw.slice(a, b) !== text.slice(a, b)) || ignoreSet.has(text.slice(a, b).toLowerCase());
+    for (const h of actHints(text, taken)) { const r = refineSimplify(h, text); if (r) out.push(r); }
   }
   if (opts.style) {
     const isWord = speller ? (w) => speller.correct(w) : null;
@@ -256,10 +404,22 @@ export function noteFixes(md, check, pick) {
     const word = md.slice(h.from, h.to);
     const now = pick({ ...h, word });
     if (now == null) continue;
-    out.push({ from: h.from, to: h.to, was: word, now });
+    out.push({ from: h.from, to: h.to, was: word, now, rule: h.rule, message: h.message });
     last = h.to;
   }
   return out;
+}
+
+/** What kind of fix this is, for grouping: the Style Manual rule, or the word swap. */
+export function fixKind(f) {
+  if (f.rule === 'style') return { key: 'style:' + f.message, label: f.message.replace(/^Style Manual:\s*/, ''), tag: 'Style Manual' };
+  const k = `${f.was.toLowerCase()} → ${f.now.toLowerCase()}`;
+  return { key: 'swap:' + k, label: `“${f.was.toLowerCase()}” → “${f.now.toLowerCase()}”`, tag: 'Simpler words' };
+}
+/** Ids that stay the same when a note is checked again: the swap and which occurrence of it. */
+export function fixIds(fixes) {
+  const seen = new Map();
+  return fixes.map((f) => { const k = f.was + '\u0000' + f.now; const n = seen.get(k) || 0; seen.set(k, n + 1); return k + '\u0000' + n; });
 }
 
 /** Apply non-overlapping edits from noteFixes. */

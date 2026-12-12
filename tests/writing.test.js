@@ -111,3 +111,34 @@ test('noteFixes finds one-answer fixes in a whole note and applyFixes makes them
   assert.ok(out.includes('title: utilise'));
   assert.ok(out.includes('[utilise](x.md)') && out.includes('`utilise`') && out.includes('```\nutilise\n```'));
 });
+
+test('simpler-word hints respect grammar and legal phrasing (Paul’s examples)', async () => {
+  const { noteFixes, applyFixes, safeFix } = await import('../src/writing.js');
+  const check = (t, m) => checkText(t, WRITING_DEFAULTS, m);
+  const fix = (t) => applyFixes(t, noteFixes(t, check, safeFix));
+  const hints = (t) => checkText(t, WRITING_DEFAULTS).filter((h) => h.rule === 'simplify').map((h) => `${t.slice(h.from, h.to)}→${h.expected.join('/')}`);
+  // never made automatically, and no broken suggestions
+  assert.equal(fix('For the purpose of this Act, a person is eligible.'), 'For the purpose of this Act, a person is eligible.');
+  assert.deepEqual(hints('For the purpose of this Act, a person is eligible.'), ['For the purpose of→for/in']);
+  assert.deepEqual(hints('The entry permit was cancelled.'), []);
+  assert.deepEqual(hints('We will permit the change.'), ['permit→let']);
+  assert.deepEqual(hints('They lived there immediately before the claim.'), []);
+  assert.deepEqual(hints('An initial payment is made.'), []);
+  assert.deepEqual(hints('Rounded to the nearest multiple of $5.20.'), []);
+  assert.deepEqual(hints('The person has failed to comply.'), []);
+  assert.deepEqual(hints('They cease to be members.'), []);
+  assert.deepEqual(hints('A sufficient reason.'), []);
+  assert.deepEqual(hints('Subdivision A in relation to the death.'), ['in relation to→about/with/to']);
+  assert.deepEqual(hints('A previous claim.'), ['A previous→An earlier']);
+  // safe swaps that read correctly
+  assert.equal(fix('This applies during the period of 3 years after arrival.'), 'This applies during the 3 years after arrival.');
+  assert.equal(fix('During the period when you were away.'), 'During the period when you were away.');
+  assert.equal(fix('In order to claim, apply prior to the review.'), 'To claim, apply before the review.');
+  assert.equal(fix('The person is unable to work and makes a claim for JobSeeker Payment.'), 'The person cannot work and claims JobSeeker Payment.');
+  assert.equal(fix('Paid for a period of 6 weeks with effect from 1 July.'), 'Paid for 6 weeks from 1 July.');
+  assert.equal(fix('The person is taken to be single.'), 'The person is taken to be single.');
+  assert.equal(fix('It rose by 7 percentage points.'), 'It rose by 7 percentage points.');
+  assert.equal(fix('About three quarters of claims.'), 'About three quarters of claims.');
+  assert.equal(fix('Call 132468 or see section 30110.'), 'Call 132468 or see section 30110.');
+  assert.equal(fix('The officer shall decide.'), 'The officer shall decide.');
+});
