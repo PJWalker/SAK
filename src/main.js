@@ -20,6 +20,7 @@ import { ratesFromHtml, tablesFromText, buildRatesNote, diffRates, pageTitle, gu
 import { drawGraph } from './graph.js';
 import { merge3 } from './merge.js';
 import { extractSection, mergeLinked, headingsOf } from './refactor.js';
+import { buildUrlMap, webLinksToNotes, urlKey } from './urllinks.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
 import { Calc, isMathLang, setRefResolver, scanValues, codeRanges } from './calc.js';
 import { HISTORY_DIR, historyName, addVersion, expand as expandHistory, makeDiff, changeSize } from './history.js';
@@ -1587,6 +1588,85 @@ function autoLinkText(path, text) {
   return fm + out;
 }
 
+// ---------------------------------------------------------------- web links → note links
+// A link to a web page that a note records as its `url:` or `source:` becomes a [[link]] to that note.
+const webLinkOpts = (self) => ({
+  map: buildUrlMap(state.index.notes),
+  self,
+  // the title when it finds this note, else the path (titles can be shared)
+  linkName: (p) => { const t = titleOf(p); return state.index.resolve(t) === p ? t : p.replace(/\.md$/i, ''); },
+  headings: (p) => (state.index.notes.get(p)?.headings || []).map((hd) => hd.text.replace(/\s*\{#[^}]*\}$/, '').trim()),
+});
+function webLinksText(path, text) { return webLinksToNotes(text, webLinkOpts(path)); }
+/** The note a pasted web address is for, or null. */
+function noteForUrl(url) {
+  const k = urlKey(url);
+  const p = k && buildUrlMap(state.index.notes).get(k);
+  return p && p !== state.current?.path ? p : null;
+}
+function webLinksThisNote() {
+  const before = docText();
+  const { text, count } = webLinksText(state.current.path, before);
+  if (!count) return toast('No web links to pages you have as notes');
+  replaceDoc(text);
+  toast(`Changed ${count} web link${count === 1 ? '' : 's'} to note links`, { action: 'Undo', onAction: () => replaceDoc(before) });
+}
+async function webLinksAllNotes() {
+  await saveNow();
+  const opts = webLinkOpts(null);
+  if (!opts.map.size) return toast('No notes have a url or source in their front matter');
+  const plan = [];
+  for (const [p, t] of state.index.text) {
+    const r = webLinksToNotes(t, { ...opts, self: p });
+    if (r.count) plan.push({ path: p, count: r.count });
+  }
+  if (!plan.length) return toast('No web links to pages you have as notes');
+  const total = plan.reduce((a, x) => a + x.count, 0);
+  const d = h('dialog', { class: 'modal wide' });
+  const list = h('div', { class: 'rates-preview' }, ...plan.slice(0, 300).map((x) => h('div', { class: 'rp-head' }, h('b', {}, titleOf(x.path)), h('span', { class: 'muted' }, `${x.count} link${x.count === 1 ? '' : 's'} · ${x.path}`))), plan.length > 300 ? h('div', { class: 'muted' }, `…and ${plan.length - 300} more notes`) : '');
+  const go = h('button', { type: 'button', class: 'btn primary' }, 'Change links');
+  d.append(h('form', { method: 'dialog' },
+    h('h2', {}, 'Change web links to note links'),
+    h('p', { class: 'muted' }, `${total} link${total === 1 ? '' : 's'} in ${plan.length} note${plan.length === 1 ? '' : 's'} go to web pages you have as notes (their url or source). They will link to those notes instead. Link text that differs from the note's name is kept.`),
+    list,
+    h('div', { class: 'actions' }, h('span', { class: 'spacer' }), h('button', { class: 'btn', value: 'cancel' }, 'Cancel'), go)));
+  document.body.append(d);
+  d.onclose = () => d.remove();
+  go.onclick = async () => {
+    go.disabled = true;
+    const done = [];
+    let skipped = 0;
+    for (const [i, x] of plan.entries()) {
+      if (i % 20 === 0) go.textContent = `Changing… ${i} of ${plan.length}`;
+      try {
+        let before = null;
+        // read-modify-write against what is on disk now, so others' edits are kept
+        const out = await state.vault.editNote(x.path, (t) => { before = t; return webLinksToNotes(t, { ...opts, self: x.path }).text; });
+        if (out == null) { skipped++; continue; }
+        if (out !== before) { done.push({ path: x.path, before, after: out }); state.index.set(x.path, out); state.search.upsertKeyword(x.path); }
+      } catch { skipped++; }
+    }
+    d.close();
+    await reloadCurrentIf(done);
+    const n = done.reduce((a, c) => a + webLinksToNotes(c.before, { ...opts, self: c.path }).count, 0);
+    toast(`Changed ${n} link${n === 1 ? '' : 's'} in ${done.length} note${done.length === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped: changed on disk meanwhile)` : ''}`, { action: 'Undo', ms: 15000, onAction: async () => {
+      for (const c of done) {
+        const out = await state.vault.editNote(c.path, (t) => (t === c.after ? c.before : t)).catch(() => null);
+        if (out != null) { state.index.set(c.path, out); state.search.upsertKeyword(c.path); }
+      }
+      await reloadCurrentIf(done);
+      toast('Link changes undone');
+    } });
+  };
+  d.showModal();
+}
+async function reloadCurrentIf(changed) {
+  const cur = state.current;
+  if (!cur || !changed.some((c) => c.path === cur.path)) return;
+  const t = await state.vault.readTextOrNull(cur.path);
+  if (t != null && !cur.dirty) { cur.text = cur.base = t; loadDoc(t); }
+}
+
 // ---------------------------------------------------------------- inspector
 function renderInspector() {
   const tab = $('#insp-tabs .on')?.dataset.tab || 'links';
@@ -1769,7 +1849,8 @@ function renderInfo() {
   box.append(dl);
   box.append(h('div', { class: 'insp-h' }, 'Actions'));
   box.append(h('div', { class: 'row', style: 'margin:4px' },
-    h('button', { class: 'btn', onclick: () => runCommand('autolink') }, 'Link all mentions')));
+    h('button', { class: 'btn', onclick: () => runCommand('autolink') }, 'Link all mentions'),
+    h('button', { class: 'btn', title: 'Links to web pages you have as notes (their url or source) become links to those notes', onclick: () => webLinksThisNote() }, 'Link web pages to notes')));
 }
 
 function setTags(tags) {
@@ -1902,6 +1983,8 @@ const COMMANDS = [
   ['rich', 'Mode: WYSIWYG', '', () => setMode('rich')],
   ['code', 'Mode: code (Markdown source)', '', () => setMode('code')],
   ['theme', 'Toggle dark / light theme', '', () => { setPref('theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); localStorage.removeItem('sak.theme'); }],
+  ['weblinks', 'Change web links to note links in this note', '', () => state.current && webLinksThisNote()],
+  ['weblinks-all', 'Change web links to note links in all notes…', '', () => webLinksAllNotes()],
   ['autolink-save', 'Toggle: write mention links into files on save', '', async () => { state.settings.autolinkOnSave = !state.settings.autolinkOnSave; await saveSetting('autolinkOnSave', state.settings.autolinkOnSave); toast(`Write mention links on save: ${state.settings.autolinkOnSave ? 'on' : 'off'}`); }],
   ['delete', 'Delete this note', '', () => state.current && del(state.current.path, false)],
   ['reveal', 'Show this note in the file tree', '', () => { $('#app').classList.remove('no-side'); sideTab('files'); state.current && revealInTree(state.current.path); }],
@@ -2038,6 +2121,7 @@ function handlePaste(e, target) {
     e.preventDefault();
     const isPage = /<html[\s>]/i.test(html) && html.length > 5000;
     let md = (isPage ? distillHtml(html, {}).markdown : htmlToMarkdown(html)).trim() || plain;
+    md = webLinksText(state.current.path, md).text;
     const pos = isRich() ? undefined : target.state.selection.main.from;
     insertWithImages(md, pos).then(() => {
       toast('Pasted as Markdown', { action: 'Paste plain text instead', onAction: () => {
@@ -2045,6 +2129,20 @@ function handlePaste(e, target) {
         const t = editor.getDoc(); const i = t.lastIndexOf(md); if (i >= 0) editor.view.dispatch({ changes: { from: i, to: i + md.length, insert: plain } });
       } });
     });
+    return true;
+  }
+  const urlNote = !html && /^https?:\/\/\S+$/.test(plain.trim()) ? noteForUrl(plain.trim()) : null;
+  if (urlNote) {
+    // a web page you have as a note: link the note instead
+    e.preventDefault();
+    const name = webLinkOpts(state.current.path).linkName(urlNote);
+    const sel = isRich() ? null : target.state.selection.main;
+    if (sel && !sel.empty) target.dispatch({ changes: { from: sel.from, to: sel.to, insert: `[[${name}|${target.state.sliceDoc(sel.from, sel.to)}]]` } });
+    else insertMd(`[[${name}]]`, sel ? sel.from : undefined);
+    toast(`Linked the note “${titleOf(urlNote)}”`, { action: 'Paste the web address instead', onAction: () => {
+      if (isRich()) { rich.editor.chain().focus().undo().insertContent(plain.trim()).run(); return; }
+      const t = editor.getDoc(); const i = t.lastIndexOf(`[[${name}`); if (i >= 0) { const j = t.indexOf(']]', i) + 2; editor.view.dispatch({ changes: { from: i, to: j, insert: plain.trim() } }); }
+    } });
     return true;
   }
   if (!isRich() && /^https?:\/\/\S+$/.test(plain.trim()) && !target.state.selection.main.empty) {
@@ -4216,3 +4314,4 @@ setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
 window.__sakTest = { fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+Object.assign(window.__sakTest, { webLinksAllNotes, webLinksThisNote });
