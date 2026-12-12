@@ -481,6 +481,9 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .fb-opt.on { background: var(--accent-soft); color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 .fb-count { font-size: 12px; color: var(--ink-3); min-width: 70px; text-align: center; font-variant-numeric: tabular-nums; }
 .fb-count.bad { color: var(--bad); }
+/* in a PDF: plain-text find only (no regular expressions, no replace) */
+.find-bar.pdf [data-opt="regex"], .find-bar.pdf #find-replace-row { display: none; }
+.find-bar.pdf #find-expand { visibility: hidden; }
 .find-hit { background: color-mix(in srgb, var(--mark) 80%, transparent); border-radius: 2px; }
 .find-cur, .find-hit.find-cur { background: #ffb02e; color: #1d1d22; box-shadow: 0 0 0 1px #e08a00; }
 [data-theme="dark"] .find-cur { background: #d98b00; }
@@ -931,14 +934,8 @@ body.following #fmt-bar { display: none !important; }
 .pdf-view { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg-3); }
 .pdf-bar { flex: none; display: flex; align-items: center; gap: 4px; min-height: var(--bar-h); padding: 0 var(--inset); border-bottom: 1px solid var(--line); background: var(--bg); zoom: var(--ui-zoom); }
 .pdf-name { font-weight: 600; font-size: 13px; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: var(--s2); }
-.pdf-find { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line-2); border-radius: 8px; padding: 0 2px 0 8px; background: var(--bg); }
-.pdf-find:focus-within { border-color: var(--accent); }
-.pdf-find > svg { width: 15px; height: 15px; color: var(--ink-3); }
-.pdf-find input { border: 0; outline: 0; background: transparent; width: 200px; padding: 4px 0; }
-.pdf-find .icon-btn { width: 26px; height: 26px; }
-#pdf-count { font-size: 12px; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
 .pdf-page { font-size: 12px; font-variant-numeric: tabular-nums; margin-right: var(--s2); }
-.pdf-scroll { position: absolute; inset: 0; overflow: auto; }
+.pdf-scroll { position: absolute; inset: 0; overflow: auto; outline: 0; }
 .pdf-view .pdf-body { position: relative; flex: 1; min-height: 0; }
 .pdf-view .pdfViewer .page { border: 0; box-shadow: var(--shadow); margin: 12px auto; }
 .pdf-view .textLayer .highlight { background-color: color-mix(in srgb, var(--mark) 85%, transparent); }

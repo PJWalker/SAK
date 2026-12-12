@@ -1,5 +1,5 @@
-// Inline PDF viewer (pdf.js, Apache-2.0): pages with selectable text, find with
-// every match highlighted, zoom, and page numbers. The pdf.js worker is
+// Inline PDF viewer (pdf.js, Apache-2.0): pages with selectable text, find
+// (driven by the app's normal find bar) with every match highlighted, zoom, and page numbers. The pdf.js worker is
 // embedded in the file and started from a blob: URL, so nothing is fetched.
 import { pdfjsLib } from './pdf-global.js';
 import { EventBus, PDFViewer, PDFLinkService, PDFFindController } from 'pdfjs-dist/web/pdf_viewer.mjs';
@@ -73,10 +73,16 @@ export async function createPdfViewer(container, bytes, { onFind = () => {}, onP
   const api = {
     doc,
     pages: doc.numPages,
-    find(query, { previous = false } = {}) {
-      const again = query === last && !!query;
-      last = query;
-      eventBus.dispatch('find', { source: api, type: again ? 'again' : '', query, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: previous, matchDiacritics: false });
+    /**
+     * Find `query` (plain text; pdf.js has no regular expressions). The same query and
+     * options again moves to the next or previous match, unless `move` is false.
+     */
+    find(query, { previous = false, caseSensitive = false, entireWord = false, move = true } = {}) {
+      const key = JSON.stringify([query, caseSensitive, entireWord]);
+      const again = key === last && !!query;
+      if (again && !move) return;
+      last = key;
+      eventBus.dispatch('find', { source: api, type: again ? 'again' : '', query, caseSensitive, entireWord, highlightAll: true, findPrevious: previous, matchDiacritics: false });
     },
     zoom(step) {
       if (step === 'width') { viewer.currentScaleValue = 'page-width'; return; }
