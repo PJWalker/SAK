@@ -100,3 +100,65 @@ test('reading age', () => {
   const hard = readingAge('Notwithstanding the aforementioned considerations, eligibility determinations regarding compensation recovery necessitate comprehensive documentation of administrative circumstances, particularly concerning retrospective entitlements and supplementary obligations. '.repeat(2));
   assert.ok(easy < 9 && hard > 18, easy + ' ' + hard);
 });
+
+test('noteFixes finds one-answer fixes in a whole note and applyFixes makes them', async () => {
+  const { noteFixes, applyFixes } = await import('../src/writing.js');
+  const md = '---\ntitle: utilise\n---\n# Claims\n\nPlease utilise the form. See [utilise](x.md) and `utilise`.\n\n```\nutilise\n```\n';
+  const pick = (h) => (h.expected.length === 1 && h.rule !== 'spell' && h.expected[0] !== h.word ? h.expected[0] : null);
+  const fixes = noteFixes(md, (t, m) => checkText(t, WRITING_DEFAULTS, m), pick);
+  const out = applyFixes(md, fixes);
+  assert.ok(out.includes('Please use the form.'), out);
+  assert.ok(out.includes('title: utilise'));
+  assert.ok(out.includes('[utilise](x.md)') && out.includes('`utilise`') && out.includes('```\nutilise\n```'));
+});
+
+test('simpler-word hints respect grammar and legal phrasing (Paul’s examples)', async () => {
+  const { noteFixes, applyFixes, safeFix } = await import('../src/writing.js');
+  const check = (t, m) => checkText(t, WRITING_DEFAULTS, m);
+  const fix = (t) => applyFixes(t, noteFixes(t, check, safeFix));
+  const hints = (t) => checkText(t, WRITING_DEFAULTS).filter((h) => h.rule === 'simplify').map((h) => `${t.slice(h.from, h.to)}→${h.expected.join('/')}`);
+  // never made automatically, and no broken suggestions
+  assert.equal(fix('For the purpose of this Act, a person is eligible.'), 'For the purpose of this Act, a person is eligible.');
+  assert.deepEqual(hints('For the purpose of this Act, a person is eligible.'), ['For the purpose of→for/in']);
+  assert.deepEqual(hints('The entry permit was cancelled.'), []);
+  assert.deepEqual(hints('We will permit the change.'), ['permit→let']);
+  assert.deepEqual(hints('They lived there immediately before the claim.'), []);
+  assert.deepEqual(hints('An initial payment is made.'), []);
+  assert.deepEqual(hints('Rounded to the nearest multiple of $5.20.'), []);
+  assert.deepEqual(hints('The person has failed to comply.'), []);
+  assert.deepEqual(hints('They cease to be members.'), []);
+  assert.deepEqual(hints('A sufficient reason.'), []);
+  assert.deepEqual(hints('Subdivision A in relation to the death.'), ['in relation to→about/with/to']);
+  assert.deepEqual(hints('A previous claim.'), ['A previous→An earlier']);
+  // safe swaps that read correctly
+  assert.equal(fix('This applies during the period of 3 years after arrival.'), 'This applies during the 3 years after arrival.');
+  assert.equal(fix('During the period when you were away.'), 'During the period when you were away.');
+  assert.equal(fix('In order to claim, apply prior to the review.'), 'To claim, apply before the review.');
+  assert.equal(fix('The person is unable to work and makes a claim for JobSeeker Payment.'), 'The person cannot work and claims JobSeeker Payment.');
+  assert.equal(fix('Paid for a period of 6 weeks with effect from 1 July.'), 'Paid for 6 weeks from 1 July.');
+  assert.equal(fix('The person is taken to be single.'), 'The person is taken to be single.');
+  assert.equal(fix('It rose by 7 percentage points.'), 'It rose by 7 percentage points.');
+  assert.equal(fix('About three quarters of claims.'), 'About three quarters of claims.');
+  assert.equal(fix('Call 132468 or see section 30110.'), 'Call 132468 or see section 30110.');
+  assert.equal(fix('The officer shall decide.'), 'The officer shall decide.');
+});
+
+test('passive voice: real passives found, states and statuses left alone', () => {
+  const o = { ...WRITING_DEFAULTS, simplify: false, assuming: false, intensify: false, readability: false, style: false, spell: false };
+  const p = (t) => checkText(t, o).filter((h) => h.rule === 'passive').map((h) => t.slice(h.from, h.to));
+  const yes = { 'The claim was approved.': 'was approved', 'Payments are made fortnightly.': 'are made', 'The form must be lodged by Friday.': 'be lodged', 'The debt has been paid.': 'been paid', 'The claim was not approved.': 'was not approved', 'The letter is usually sent within 7 days.': 'is usually sent', 'You may get paid early.': 'get paid', 'It is being assessed.': 'is being assessed', 'Tax is withheld.': 'is withheld', "Your claim wasn't approved.": "wasn't approved", 'The amount is not always paid.': 'is not always paid', 'It is guaranteed.': 'is guaranteed' };
+  for (const [t, want] of Object.entries(yes)) assert.deepEqual(p(t), [want], t);
+  for (const t of ['She is married.', 'They are separated.', 'He is employed full time.', 'You are entitled to a payment.', 'You are required to provide proof.', 'There are reduced rates for couples.', 'I am interested in this.', 'He got married.', 'She was born in 1970.', 'They are gone.', 'The person is qualified for the payment.', 'They are self-employed.', 'It is a registered business.', 'You are allowed to work.', 'RA was known as supplementary assistance.', 'The scheme is limited to 2 years.'])
+    assert.deepEqual(p(t), [], t);
+});
+
+test('Social Security Guide phrases: safe swaps and hints', async () => {
+  const { noteFixes, applyFixes, safeFix } = await import('../src/writing.js');
+  const fix = (t) => applyFixes(t, noteFixes(t, (x, m) => checkText(x, WRITING_DEFAULTS, m), safeFix));
+  assert.equal(fix('The carer is in receipt of Carer Payment on a daily basis.'), 'The carer is getting Carer Payment daily.');
+  assert.equal(fix('Payment stops on the day on which the person dies.'), 'Payment stops on the day the person dies.');
+  assert.equal(fix('Each member is reduced by his or her share.'), 'Each member is reduced by their share.');
+  assert.equal(fix('In the event that the CPI falls, rates stay.'), 'If the CPI falls, rates stay.');
+  assert.equal(fix('Paid for a period of up to 13 weeks.'), 'Paid for up to 13 weeks.');
+  assert.equal(fix('He or she is eligible.'), 'He or she is eligible.'); // "they is": a person decides
+});
