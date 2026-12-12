@@ -36,6 +36,7 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Printing** prints just the note (palette › *Print this note*).
 - **Missing pages.** Command palette › *Missing pages* lists links to notes that don't exist, who links to them, and a Create button.
 - **Pasting Markdown** text into WYSIWYG formats it.
+- **Big folders.** A window shows its note as soon as that one file is read. The rest comes from a cache on this computer (IndexedDB: note texts, links, the keyword index and search codes, checked against file times and sizes) and is brought up to date in the background, in small steps that pause while you type or open a note. With several windows on one folder, one of them watches the folder and builds the indexes and the others share its results. A small ring in the status bar shows while background work runs; hover it to see what.
 - **Slow or synced drives.** Writes, reads and renames that fail because a sync client is holding a file are retried for about six seconds before an error shows. A drive that's slow to show our own write never looks like a conflict.
 - **Formatting toolbar** under the top bar in WYSIWYG (palette › *Show or hide the formatting bar*; the status bar can be hidden too), with table tools (add/delete rows and columns, header row) while the cursor is in a table.
 - **Attachments** folders are hidden from the file list; Settings › *Clean up unused attachments* moves files no note uses to the Trash (with Undo).
