@@ -9,7 +9,7 @@ import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
 import { Reranker } from './rerank.js';
-import { rewriterStatus, rewriteText, REWRITE_STYLES, aiReady, aiStatus, aiRecheck, aiDownload, aiJson, PHRASING_SYSTEM, PHRASING_SCHEMA, phrasingPrompt, tidyPhrasings, mergePhrasings, REWRITE_SYSTEM, REWRITE_SCHEMA, rewritePrompt, tidyRewrites, passages, ANSWER_SYSTEM, ANSWER_SCHEMA, answerPrompt } from './ai.js';
+import { rewriterStatus, rewriteText, rewriteWithPrompt, REWRITE_STYLES, aiReady, aiStatus, aiRecheck, aiDownload, aiJson, PHRASING_SYSTEM, PHRASING_SCHEMA, phrasingPrompt, tidyPhrasings, mergePhrasings, REWRITE_SYSTEM, REWRITE_SCHEMA, rewritePrompt, tidyRewrites, passages, ANSWER_SYSTEM, ANSWER_SCHEMA, answerPrompt } from './ai.js';
 import { hash as hashText } from './search.js';
 import { parseValueRef, lookupValue, embedMarkdown, embedCatalog, findSection, parseTables, valueRefFor } from './embeds.js';
 import { VOCAB_STARTER, slugTag, normPhrase } from './vocab.js';
@@ -2441,7 +2441,7 @@ async function renderAiStatus(recheck = false) {
   if (recheck) { aiRecheck(); $('#ai-status').textContent = 'Checking…'; }
   aiState = await aiStatus();
   rwState = await rewriterStatus(recheck);
-  $('#ai-status').textContent = aiStatusText(aiState).replace(' (Settings › General)', '') + (rwState === 'unavailable' ? ' Rewriting: not available (Rewriter API flag).' : rwState === 'available' ? ' Rewriting: ready.' : ' Rewriting: downloads on first use.');
+  $('#ai-status').textContent = aiStatusText(aiState).replace(' (Settings › General)', '') + (rwState === 'unavailable' ? (aiState === 'available' ? ' Rewriting: uses the model above.' : ' Rewriting: not available (Rewriter API flag).') : rwState === 'available' ? ' Rewriting: ready.' : ' Rewriting: downloads on first use.');
   $('#ai-download').hidden = aiState !== 'downloadable' && aiState !== 'downloading';
   $('#ai-download').disabled = aiDownloading;
   $('#set-ai').disabled = aiState !== 'available' && rwState === 'unavailable'; // usable only once the model is on this PC
@@ -2541,7 +2541,8 @@ async function rewriteSelection(style = 'plain') {
   if (!prefs.ai) return toast('On-device AI is turned off in Settings › General');
   if (rewriting) return toast('Already rewriting…');
   rwState = await rewriterStatus();
-  if (rwState === 'unavailable') return toast('Rewriting isn’t available: turn on the Rewriter API in edge://flags (may be blocked on managed PCs).', { ms: 7000 });
+  const viaPrompt = rwState === 'unavailable' && aiState === 'available'; // Rewriter API preferred; Prompt API as fallback
+  if (rwState === 'unavailable' && !viaPrompt) return toast('Rewriting isn’t available: turn on the Rewriter API (or Prompt API) in edge://flags; may be blocked on managed PCs.', { ms: 7000 });
   let sel;
   if (isRich()) sel = rich.selectionForRewrite();
   else { const s = editor.selection(); sel = s.from === s.to ? null : { ...s, markdown: /\n/.test(s.text) }; }
@@ -2552,7 +2553,7 @@ async function rewriteSelection(style = 'plain') {
   const slow = setTimeout(() => { if (rewriting) $('#save-state').textContent = rwState === 'available' ? 'Rewriting…' : 'Downloading the model…'; }, 600);
   let out;
   try {
-    out = await rewriteText(sel.text, style, { markdown: sel.markdown, context: `From the note “${titleOf(state.current.path)}”.`, onProgress: (f) => { $('#save-state').textContent = `Downloading the model… ${Math.round(f * 100)}%`; } });
+    out = viaPrompt ? await rewriteWithPrompt(sel.text, style, { markdown: sel.markdown }) : await rewriteText(sel.text, style, { markdown: sel.markdown, context: `From the note “${titleOf(state.current.path)}”.`, onProgress: (f) => { $('#save-state').textContent = `Downloading the model… ${Math.round(f * 100)}%`; } });
   } finally { rewriting = false; clearTimeout(slow); $('#save-state').textContent = ''; }
   if (!out) return toast('Couldn’t rewrite that. Try again, or select less text.', { bad: true });
   if (docText() !== before) return toast('The note changed while rewriting, so nothing was replaced');
@@ -3347,7 +3348,7 @@ function editorMenu(e, info) {
     { label: head ? `Copy link to “${head.text}”` : 'Copy link to this section', disabled: !head, run: () => copyText(`[[${titleOf(cur)}#${head.text}]]`) },
     { label: 'Link all mentions in this note', run: () => runCommand('autolink') },
   ] });
-  if (prefs.ai && rwState !== 'unavailable') items.push({ label: 'Rewrite', disabled: !hasSel, sub: Object.entries(REWRITE_STYLES).map(([k, v]) => ({ label: k === 'plain' ? 'Rewrite' : v.label.replace('Rewrite ', '').replace(/^./, (c) => c.toUpperCase()), run: () => rewriteSelection(k) })) });
+  if (prefs.ai && (rwState !== 'unavailable' || aiState === 'available')) items.push({ label: 'Rewrite', disabled: !hasSel, sub: Object.entries(REWRITE_STYLES).map(([k, v]) => ({ label: k === 'plain' ? 'Rewrite' : v.label.replace('Rewrite ', '').replace(/^./, (c) => c.toUpperCase()), run: () => rewriteSelection(k) })) });
   items.push(null, { label: 'Find and replace…', key: 'Ctrl+H', run: () => openFind(true) });
   showMenu(e, items);
 }
@@ -4452,4 +4453,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { rewriteSelection, writeAiPhrasings, aiPhrasingsAll, pointToAnswer, aiPending: () => aiPending, fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { rewriteSelection, renderAiStatus, writeAiPhrasings, aiPhrasingsAll, pointToAnswer, aiPending: () => aiPending, fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

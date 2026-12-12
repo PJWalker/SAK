@@ -37,6 +37,7 @@ function fakeModel() {
           if (/ways a member of the public/.test(sys)) return JSON.stringify({ phrasings: ['My payment​ stopped', 'why didn⁠t I get paid', 'Payment suspension', 'centrelink cut me off', 'x'] });
           if (/rewrite search queries/.test(sys)) return JSON.stringify({ queries: ['payment suspension'] });
           if (/where a note answers/.test(sys)) { const m = text.match(/\[(\d+)\][^\n]*lift the suspension/); return JSON.stringify({ passage: m ? Number(m[1]) : 0 }); }
+          if (/You edit notes/.test(sys)) return '\u200B\u034F\u2060\u200B' + text.replace(/customer/g, 'client');
           return '{}';
         },
       };
@@ -150,6 +151,19 @@ async function openApp(withModel) {
     if (!/\n\nCheck the client's record[^\n]*\n\nTo lift the suspension, have the client report[^\n]*\n\nEscalate/.test(t)) throw new Error(JSON.stringify(t));
     await page.keyboard.press('Control+z');
     await page.waitForFunction(() => /have the customer report/.test(__sakTest.docText()));
+  });
+  await step('without the Rewriter API, rewriting falls back to the Prompt API', async () => {
+    await ev(() => { window.__RW = window.Rewriter; delete window.Rewriter; });
+    await ev(() => __sakTest.renderAiStatus(true));
+    await selectPara();
+    const n = await ev(() => __aiCalls.length);
+    await ev(() => __sakTest.rewriteSelection('plain'));
+    await page.waitForFunction((n) => __aiCalls.length > n, n);
+    await page.waitForFunction(() => /Check the client's record/.test(__sakTest.docText()));
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => /Check the customer's record/.test(__sakTest.docText()));
+    await ev(() => { window.Rewriter = window.__RW; });
+    await ev(() => __sakTest.renderAiStatus(true));
   });
   await step('rewrite a multi-paragraph selection in Code mode', async () => {
     await ev(() => __sakTest.setMode('code'));

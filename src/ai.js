@@ -226,3 +226,18 @@ export async function rewriteText(text, style = 'plain', { markdown = false, con
     return clean || null;
   } catch { return null; } finally { try { rw?.destroy(); } catch { /* ignore */ } }
 }
+
+/** Fallback when only the Prompt API is on: same styles, plain reply. */
+export function rewriteWithPrompt(text, style = 'plain', { markdown = false } = {}) {
+  const how = { plain: 'Rewrite it more clearly', shorter: 'Rewrite it shorter', formal: 'Rewrite it more formally', casual: 'Rewrite it more casually' }[style] || 'Rewrite it more clearly';
+  const system = `You edit notes by an Australian Government service desk agent. ${how}, in Australian English. Keep every fact, figure, name and link exactly. ${markdown ? 'Keep the Markdown structure.' : 'Plain text, no Markdown.'} Reply with only the rewritten text.`;
+  return serial(async () => {
+    if (!(await aiReady())) return null;
+    let session;
+    try {
+      session = await globalThis.LanguageModel.create({ ...LANG, initialPrompts: [{ role: 'system', content: system }] });
+      const out = stripMarks(await session.prompt(text)).replace(/\r\n/g, '\n').replace(/^```\w*\n|\n```$/g, '').trim();
+      return out || null;
+    } catch { return null; } finally { try { session?.destroy(); } catch { /* ignore */ } }
+  });
+}
