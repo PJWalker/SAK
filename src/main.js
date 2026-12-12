@@ -3614,6 +3614,7 @@ function initFixAll() {
   $('#fa-go').onclick = () => applyFixAll();
   $('#fixall-dialog').addEventListener('close', () => { if (fixAllState) fixAllState.run = null; });
 }
+window.__sakFixAll = { openFixAll, applyFixAll, undoFixAll }; // for tests
 
 // ---------------------------------------------------------------- hover cards for links
 function initHoverCards() {
@@ -4358,4 +4359,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { fixSafe, openFixAll, applyFixAll, undoFixAll, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

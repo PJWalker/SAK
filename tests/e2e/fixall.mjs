@@ -60,11 +60,11 @@ await step('page history has the version before', async () => {
 await step('undo later keeps edits made since', async () => {
   const t = await read('Fix A.md');
   await write('Fix A.md', t.replace('Other line stays.', 'Other line edited since.'));
-  await ev(() => __sakTest.undoFixAll());
+  await ev(() => __sakFixAll.undoFixAll());
   const a = await read('Fix A.md');
   if (!/utilise the form at 9am/.test(a) || !/edited since/.test(a)) throw new Error(a);
   if (!/Please utilise the online form/.test(await read('Folder/Fix B.md'))) throw new Error('B not undone');
-  await ev(() => __sakTest.undoFixAll());
+  await ev(() => __sakFixAll.undoFixAll());
   const toast = await ev(() => document.querySelector('#toasts')?.textContent);
   if (!/Nothing to undo/.test(toast)) throw new Error('second undo: ' + toast);
 });
