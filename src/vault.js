@@ -143,24 +143,28 @@ export class Vault {
     return d.getFileHandle(baseName(path), { create });
   }
 
-  /** Recursively list files. Returns [{path, kind:'file'|'dir', lastModified, size, handle}] */
+  /**
+   * Recursively list files. Returns [{path, kind:'file'|'dir', lastModified, size, handle}].
+   * Folders and file details are read in parallel (a big folder has thousands of each).
+   */
   async list() {
     const out = [];
     const walk = async (dir, prefix) => {
+      const files = [], dirs = [];
       for await (const [name, h] of dir.entries()) {
-        if (IGNORE.has(name) || (name.startsWith('.') && name !== META_DIR)) continue;
-        if (name === META_DIR) continue;
+        if (IGNORE.has(name) || name.startsWith('.')) continue;
         const p = prefix ? prefix + '/' + name : name;
-        if (h.kind === 'directory') {
-          out.push({ path: p, kind: 'dir' });
-          await walk(h, p);
-        } else {
+        if (h.kind === 'directory') { out.push({ path: p, kind: 'dir' }); dirs.push([h, p]); } else files.push([h, p]);
+      }
+      await Promise.all([
+        ...files.map(async ([h, p]) => {
           try {
             const f = await h.getFile();
             out.push({ path: p, kind: 'file', lastModified: f.lastModified, size: f.size, handle: h });
           } catch { /* unreadable file */ }
-        }
-      }
+        }),
+        ...dirs.map(([h, p]) => walk(h, p)),
+      ]);
     };
     await walk(this.root, '');
     return out;

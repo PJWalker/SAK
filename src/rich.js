@@ -194,7 +194,6 @@ const LocalImage = Image.extend({
 const decoKey = new PluginKey('sakDecorations');
 function buildDecorations(doc, getCtx) {
   const { index, path } = getCtx();
-  const re = index?.mentionRegex();
   const decos = [];
   doc.descendants((node, pos, parent) => {
     if (node.type.name === 'codeBlock' || node.type.name === 'heading') return false;
@@ -207,12 +206,11 @@ function buildDecorations(doc, getCtx) {
       const from = pos + m.index + m[1].length;
       decos.push(Decoration.inline(from, from + m[2].length + 1, { class: 'rich-tag', 'data-tag': m[2].toLowerCase() }));
     }
-    if (re) {
-      re.lastIndex = 0;
-      for (const m of text.matchAll(re)) {
-        const target = index.names.get(m[0].toLowerCase().normalize('NFC'));
+    if (index) {
+      for (const m of index.mentions(text)) {
+        const target = m.path;
         if (!target || target === path) continue;
-        decos.push(Decoration.inline(pos + m.index, pos + m.index + m[0].length, { class: 'rich-mention', 'data-path': target, title: `Mention of “${index.notes.get(target)?.title}” · Ctrl+click to open · Alt+Enter to link` }));
+        decos.push(Decoration.inline(pos + m.index, pos + m.index + m.length, { class: 'rich-mention', 'data-path': target, title: `Mention of “${index.notes.get(target)?.title}” · Ctrl+click to open · Alt+Enter to link` }));
       }
     }
     void parent;

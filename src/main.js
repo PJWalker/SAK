@@ -2,6 +2,9 @@
 import { Vault, kvGet, kvSet, joinPath, dirOf, baseName, stem, extOf, safeName } from './vault.js';
 import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, plainText, maskCode } from './notes.js';
 import { createEditor } from './editor.js';
+import { IndexCache, vaultKey } from './cache.js';
+import { Coordinator } from './coord.js';
+import { pause, slicer, work, foreground } from './bg.js';
 import { createRichEditor, valueLook } from './rich.js';
 import { createFollow, isFollowable } from './follow.js';
 import { flowchartOf, drawInto, nodeIdAt } from './flowchart.js';
@@ -178,6 +181,10 @@ const state = {
   assetUrls: new Map(),
   popup: IS_POPUP,
   miller: { on: !IS_POPUP && localStorage.getItem('sak.view') === 'columns', cols: [], active: 0 },
+  ready: { notes: false, keyword: false, semantic: false }, // background indexing progress
+  perf: { t0: performance.now() }, // load timings (ms since the page started), for checking speed
+  cache: null, // this computer's IndexedDB cache of the folder's index (cache.js)
+  coord: null, // shares folder-wide work with other windows on the same folder (coord.js)
 };
 let editor; // CodeMirror (code mode)
 let rich; // Tiptap (WYSIWYG mode)
@@ -298,40 +305,209 @@ async function bootPopup() {
 }
 
 async function openVault(vault, seed = false) {
+  const t0 = performance.now();
   state.vault = vault;
   state.index = new NoteIndex();
   state.files.clear();
   state.dirs.clear();
   state.search = new SearchEngine(state.index);
+  state.ready = { notes: false, keyword: false, semantic: false };
   if (state.embedder) state.search.setEmbedder(state.embedder);
+  if (state.sparse) state.search.setSparse(state.sparse);
   $('#welcome').hidden = true;
   $('#app').hidden = false;
   $('#vault-name').textContent = vault.name;
   document.title = `${vault.name} — SAK`;
   if (!editor) { initUi(); loadSpeller(); }
   vault.onSlow = () => { if (state.current?.dirty || saveBusy) { $('#save-state').textContent = 'Saving…'; $('#save-state').classList.add('dirty'); } };
-  await loadSettings();
-  await loadMeta();
-  renderHome();
-  setStatus('Reading notes…', true);
-  await scan(true);
-  renderHome();
-  if (!IS_POPUP) setTimeout(purgeOldTrash, 5000);
-  if (seed && state.index.notes.size === 0) await seedWelcome();
+  state.cache = new IndexCache(vault);
+  watchIndex(state.index);
+  // Which note to show first: the popup's note, or the one open last time
+  const wanted = IS_POPUP ? popupParams.path : localStorage.getItem('sak.last.' + vault.name);
+  const direct = wanted && /\.md$/i.test(wanted);
+  // 1. What we already know about the folder: the opening window's index (popups), or this computer's cache.
+  //    Meanwhile the note itself is read straight from disk and shown: it needs nothing else.
+  const fromOpener = IS_POPUP && adoptOpenerIndex();
+  const restoring = fromOpener ? Promise.resolve(true) : restoreFromCache();
+  const settled = Promise.all([loadSettings(), loadMeta()]);
+  if (direct && !fromOpener) {
+    await settled;
+    await openNote(wanted, { noHistory: true, heading: IS_POPUP ? popupParams.heading : undefined, quiet: true });
+    state.perf.noteShown = performance.now() - t0;
+  }
+  const known = await restoring;
+  await settled;
+  state.perf.restored = performance.now() - t0;
   renderTree();
   renderTags();
-  if (IS_POPUP) {
-    const p = state.index.resolve(popupParams.path) || popupParams.path;
-    if (state.index.notes.has(p)) await openNote(p, { noHistory: true, heading: popupParams.heading });
-    else showEmpty();
-    return; // no semantic model in popups: keeps them light
+  if (state.current) {
+    // names and links are known now: underline mentions, fill the side panels
+    rich?.refreshDecorations(); editor?.refreshDecorations();
+    renderInspector(); updateStatus(); revealInTree(state.current.path); renderNoteMeta();
+  } else if (direct) {
+    const p = state.index.resolve(wanted) || wanted;
+    if (state.index.notes.has(p) || !known) await openNote(p, { noHistory: true, heading: IS_POPUP ? popupParams.heading : undefined, quiet: !state.index.notes.has(p) });
   }
-  const last = localStorage.getItem('sak.last.' + vault.name);
-  if (last && state.index.notes.has(last)) await openNote(last, { noHistory: true });
-  else if (state.index.notes.has('Welcome.md')) await openNote('Welcome.md', { noHistory: true });
-  else showEmpty();
-  loadSemantic();
+  if (!state.current) {
+    if (state.index.notes.has('Welcome.md') && !IS_POPUP) await openNote('Welcome.md', { noHistory: true });
+    else showEmpty();
+  }
+  state.perf.noteShown ??= performance.now() - t0;
+  renderHome();
+  // 3. Everything else happens in the background, one window doing the folder-wide work.
+  state.coord?.close();
+  state.coord = new Coordinator(vaultKey(vault), { onLeader: () => onLeader(seed), onMessage: onPeerMessage });
+  const leads = await state.coord.start();
+  if (!leads) followerStart(known);
 }
+
+/** Every change to the index goes to the cache, and (for this window's own edits) to other windows. */
+function watchIndex(idx) {
+  const set = idx.set.bind(idx), del = idx.delete.bind(idx);
+  idx.set = (p, t, parsed) => { set(p, t, parsed); if (!applyingPeer) { cacheNote(p); ownChange(p); } };
+  idx.delete = (p) => { const had = idx.notes.has(p); del(p); if (had && !applyingPeer) { cacheNote(p); ownChange(p, true); } };
+}
+let inScan = 0;
+const ownChanged = new Set(), ownRemoved = new Set();
+function ownChange(p, gone = false) {
+  if (inScan) return; // a scan reports its own changes in one message
+  (gone ? ownRemoved : ownChanged).add(p);
+  if (gone) ownChanged.delete(p); else ownRemoved.delete(p);
+  sendOwnSoon();
+}
+const sendOwnSoon = debounce(() => { const c = [...ownChanged], r = [...ownRemoved]; ownChanged.clear(); ownRemoved.clear(); broadcast(c, r); }, 300);
+
+/** Popups: take a copy of the opening window's index, so nothing needs reading. */
+function adoptOpenerIndex() {
+  try {
+    const o = window.opener?.__sak;
+    if (!o?.index?.notes?.size || o.vault?.name !== state.vault.name) return false;
+    state.index.setMany([...o.index.text].map(([p, t]) => [p, t, o.index.notes.get(p), o.index.hashOf?.(p)]));
+    for (const [p, f] of o.files) state.files.set(p, { ...f });
+    for (const d of o.dirs) state.dirs.add(d);
+    state.ready.notes = true;
+    return true;
+  } catch { return false; }
+}
+
+/** Fill the index from this computer's cache. Returns true if there was one. */
+async function restoreFromCache() {
+  const c = await state.cache.load(() => new Promise((r) => setTimeout(r, 0)));
+  if (!c) return false;
+  const entries = [];
+  for (const [p, r] of c.notes) {
+    if (r?.text == null || state.index.notes.has(p)) continue; // a note read from disk meanwhile is newer
+    state.files.set(p, { lastModified: r.lm, size: r.size });
+    entries.push([p, r.text, r.parsed, r.h]);
+  }
+  state.index.setMany(entries);
+  for (const [p, f] of c.meta.files || []) if (!state.files.has(p)) state.files.set(p, { lastModified: f[0], size: f[1] });
+  for (const d of c.meta.dirs || []) state.dirs.add(d);
+  return true;
+}
+
+/** This window watches the folder and builds the indexes. */
+let leaderScanned = Promise.resolve();
+async function onLeader(seed) {
+  const vault = state.vault;
+  let scanned;
+  leaderScanned = new Promise((r) => (scanned = r));
+  try { await scan(true); } finally { scanned(); }
+  if (state.vault !== vault) return;
+  state.ready.notes = true;
+  if (seed && state.index.notes.size === 0) { await seedWelcome(); if (!state.current && state.index.notes.has('Welcome.md')) await openNote('Welcome.md', { noHistory: true }); }
+  if (!IS_POPUP) setTimeout(purgeOldTrash, 5000);
+  await buildKeyword();
+  if (state.vault !== vault) return;
+  saveIndexMeta();
+  if (!IS_POPUP) loadSemantic();
+}
+
+/** Another window leads: use its cache now and its messages later. */
+async function followerStart(known) {
+  if (!known) { await scan(true); } // nothing cached yet: read what we need ourselves
+  else state.coord.post({ type: 'hello' }); // the leader answers with 'reload' once the cache is current
+  state.ready.notes = true;
+  if (!IS_POPUP) { await buildKeyword(); loadSemantic(); }
+}
+
+/** Messages from other windows on the same folder. */
+async function onPeerMessage(m) {
+  if (!state.vault || !m) return;
+  if (m.type === 'scan') { if (state.coord?.leader) scan(); return; }
+  if (m.type === 'reload') { await reloadFromCache(); return; }
+  if (m.type === 'hello') {
+    // a new window: once our own first look at the folder is done, make sure the cache has it all
+    if (!state.coord?.leader) return;
+    await leaderScanned;
+    flushCacheSoon.flush();
+    await state.cache.flush();
+    state.coord.post({ type: 'reload' });
+    return;
+  }
+  if (m.type === 'changed') {
+    const changed = [], removed = [];
+    let dirs = false;
+    applyingPeer = true;
+    try {
+      for (const n of m.notes || []) {
+        if (n.text == null) {
+          if (!state.files.has(n.path)) continue;
+          state.files.delete(n.path);
+          if (state.index.notes.has(n.path)) { state.index.delete(n.path); state.search.remove(n.path); }
+          removed.push(n.path);
+        } else {
+          state.files.set(n.path, { lastModified: n.lm, size: n.size });
+          if (!isNote(n.path)) { changed.push({ path: n.path }); continue; }
+          if (state.index.text.get(n.path) === n.text) continue;
+          if (state.current?.path === n.path && state.current.dirty) { changed.push({ path: n.path }); continue; }
+          state.index.set(n.path, n.text);
+          if (state.ready.keyword || state.search.kwIds.size) state.search.upsertKeyword(n.path);
+          changed.push({ path: n.path });
+        }
+      }
+      if (m.dirs) { state.dirs = new Set(m.dirs); dirs = true; }
+    } finally { applyingPeer = false; }
+    if (changed.length || removed.length || dirs) await afterChanges(changed, removed);
+    if (m.codes?.length && state.embedder) {
+      const recs = await state.cache.getDerived(m.codes);
+      for (const [p, r] of recs) state.search.importCodes(p, r);
+    }
+  }
+}
+
+/** Another window changed many notes at once: take them from the cache. */
+async function reloadFromCache() {
+  const c = await state.cache.load();
+  if (!c) return;
+  const changed = [], removed = [];
+  const have = new Set();
+  applyingPeer = true;
+  try {
+    for (const [p, r] of c.notes) {
+      if (r?.text == null) continue;
+      have.add(p);
+      state.files.set(p, { lastModified: r.lm, size: r.size });
+      if (state.index.text.get(p) === r.text || (state.current?.path === p && state.current.dirty)) continue;
+      state.index.set(p, r.text, r.parsed);
+      if (state.search.kwIds.size) state.search.upsertKeyword(p);
+      changed.push({ path: p });
+    }
+    for (const p of [...state.index.notes.keys()]) if (!have.has(p)) { state.index.delete(p); state.search.remove(p); state.files.delete(p); removed.push(p); }
+    for (const d of c.meta.dirs || []) state.dirs.add(d);
+  } finally { applyingPeer = false; }
+  if (changed.length || removed.length) await afterChanges(changed, removed);
+}
+
+/** Save the keyword index and folder list to the cache (the leader, now and then). */
+const saveIndexMeta = debounce(async () => {
+  if (!state.vault || !state.coord?.leader || !state.ready.keyword) return;
+  await pause();
+  const files = [...state.files].filter(([p]) => !isNote(p)).map(([p, f]) => [p, [f.lastModified, f.size]]);
+  await state.cache.putMeta({ dirs: [...state.dirs], files });
+  await pause();
+  await state.cache.putKeyword(state.search.exportKeyword(), pause);
+}, 30000);
 
 async function loadSettings() {
   const f = await state.vault.readMeta('settings.json');
@@ -340,56 +516,131 @@ async function loadSettings() {
 /** Save one setting, merged into the latest shared settings file. */
 const saveSetting = (key, value) => state.vault.updateMeta('settings.json', (t) => { let d = {}; try { d = JSON.parse(t || '{}'); } catch { /* corrupt */ } d[key] = value; return JSON.stringify(d, null, 2); });
 
-/** Read the vault, updating the index for changed files. */
-async function scan(initial = false) {
-  const list = await state.vault.list();
-  const seen = new Set();
-  const changed = [];
-  state.dirs = new Set(list.filter((e) => e.kind === 'dir' && !state.vault.recentlyGone?.(e.path)).map((e) => e.path));
-  for (const e of list) {
-    if (state.vault.recentlyGone?.(e.path)) continue; // a slow listing still shows what we just moved
-    if (e.kind !== 'file') continue;
-    seen.add(e.path);
-    const prev = state.files.get(e.path);
-    state.files.set(e.path, { lastModified: e.lastModified, size: e.size });
-    if (isNote(e.path) && (!prev || prev.lastModified !== e.lastModified || prev.size !== e.size)) changed.push(e);
-  }
-  const removed = [...state.files.keys()].filter((p) => !seen.has(p));
-  for (const p of removed) { state.files.delete(p); state.index.delete(p); state.search.remove(p); }
-  // read changed notes in parallel batches
-  for (let i = 0; i < changed.length; i += 32) {
-    const batch = changed.slice(i, i + 32);
-    const texts = await Promise.all(batch.map((e) => e.handle.getFile().then((f) => f.text()).catch(() => null)));
-    batch.forEach((e, j) => {
-      if (texts[j] == null) return;
-      if (state.current?.path === e.path && state.current.dirty) return; // don't clobber unsaved edits
-      if (state.vault.isStale?.(e.path, texts[j])) return; // a slow file system showing an older version of ours
-      state.index.set(e.path, texts[j]);
-      state.search.upsertKeyword(e.path);
+/**
+ * Read the vault, updating the index for changed files. Calls made while a scan is running
+ * share the next one, so a burst of changes doesn't list a big folder many times over.
+ */
+let scanRunning = null, scanQueued = null;
+function scan(initial = false) {
+  if (!scanQueued) {
+    const before = scanRunning || Promise.resolve();
+    scanQueued = before.catch(() => {}).then(() => {
+      scanQueued = null;
+      scanRunning = doScan(initial).finally(() => { scanRunning = null; });
+      return scanRunning;
     });
-    if (initial) setStatus(`Reading notes… ${Math.min(i + 32, changed.length)}/${changed.length}`, true);
   }
-  if (!initial && (changed.length || removed.length)) {
-    renderTree(); renderTags();
-    if (state.miller.on) renderColumns();
-    const cur = state.current;
-    if (cur && removed.includes(cur.path)) {
-      if (cur.dirty) await saveNow(); // writeWithMerge keeps the unsaved text as a recovered copy
-      else { toast(`“${stem(cur.path)}” was deleted or moved outside the app`); showEmpty(); }
-    } else if (cur && changed.some((c) => c.path === cur.path)) {
-      if (cur.dirty) saveNow(); // merges with the other version
-      else {
-        const text = state.index.text.get(cur.path);
-        if (text !== cur.text && text !== cur.base) { cur.text = text; cur.base = text; cur.lastModified = state.files.get(cur.path).lastModified; loadDoc(text); showBanner('This note was just changed by someone else (or another app). Showing the latest version.', [], 6000); }
-      }
+  return scanQueued;
+}
+let lastScanMs = 0, lastScanAt = 0;
+async function doScan(initial) {
+  const vault = state.vault;
+  const t0 = performance.now();
+  const job = initial ? work.start('Checking the folder for changes') : null;
+  inScan++;
+  try {
+    const list = await vault.list();
+    if (state.vault !== vault) return { changed: [], removed: [] };
+    const seen = new Set();
+    const changed = [];
+    const dirs = new Set(list.filter((e) => e.kind === 'dir' && !vault.recentlyGone?.(e.path)).map((e) => e.path));
+    const dirsChanged = dirs.size !== state.dirs.size || [...dirs].some((d) => !state.dirs.has(d));
+    state.dirs = dirs;
+    const otherFiles = [];
+    for (const e of list) {
+      if (vault.recentlyGone?.(e.path)) continue; // a slow listing still shows what we just moved
+      if (e.kind !== 'file') continue;
+      seen.add(e.path);
+      const prev = state.files.get(e.path);
+      state.files.set(e.path, { lastModified: e.lastModified, size: e.size });
+      const differs = !prev || prev.lastModified !== e.lastModified || prev.size !== e.size;
+      if (isNote(e.path) && (differs || !state.index.notes.has(e.path))) changed.push(e);
+      else if (differs) otherFiles.push(e);
     }
-    renderInspector();
-    queueEmbed();
+    const removed = [...state.files.keys()].filter((p) => !seen.has(p));
+    for (const p of removed) { state.files.delete(p); state.index.delete(p); state.search.remove(p); }
+    // read changed notes in parallel batches, the open note's folder first
+    const here = dirOf(state.current?.path || '');
+    if (changed.length > 32) changed.sort((a, b) => (dirOf(a.path) === here ? 0 : 1) - (dirOf(b.path) === here ? 0 : 1));
+    const read = changed.length > 50 ? work.start('Reading notes', changed.length) : null;
+    const slice = slicer();
+    const applied = [];
+    try {
+      for (let i = 0; i < changed.length; i += 32) {
+        const batch = changed.slice(i, i + 32);
+        const texts = await Promise.all(batch.map((e) => e.handle.getFile().then((f) => f.text()).catch(() => null)));
+        if (state.vault !== vault) return { changed: [], removed: [] };
+        batch.forEach((e, j) => {
+          if (texts[j] == null) return;
+          if (state.current?.path === e.path && state.current.dirty) { applied.push(e); return; } // don't clobber unsaved edits
+          if (vault.isStale?.(e.path, texts[j])) return; // a slow file system showing an older version of ours
+          if (state.index.text.get(e.path) === texts[j]) { cacheNote(e.path); return; } // only the time changed
+          state.index.set(e.path, texts[j]);
+          if (state.ready.keyword) state.search.upsertKeyword(e.path);
+          applied.push(e);
+        });
+        read?.set(Math.min(i + 32, changed.length));
+        if (changed.length > 32) await slice();
+      }
+    } finally { read?.end(); }
+    lastScanMs = performance.now() - t0; lastScanAt = Date.now();
+    if (initial) state.perf.scan = lastScanMs;
+    const all = applied.concat(otherFiles);
+    if (all.length || removed.length || dirsChanged) {
+      broadcast(all.map((e) => e.path), removed, dirsChanged);
+      await afterChanges(all, removed, initial);
+    }
+    refreshVocab();
+    setStatus(`${state.index.notes.size.toLocaleString()} notes`);
+    return { changed: applied, removed };
+  } finally { job?.end(); inScan--; }
+}
+
+/** Update the screen after notes changed on disk (found by a scan, or sent by another window). */
+async function afterChanges(changed, removed, initial = false) {
+  renderTree(); renderTags();
+  if (state.miller.on) renderColumns();
+  const cur = state.current;
+  if (cur && removed.includes(cur.path)) {
+    if (cur.dirty) await saveNow(); // writeWithMerge keeps the unsaved text as a recovered copy
+    else { toast(`“${stem(cur.path)}” was deleted or moved outside the app`); showEmpty(); }
+  } else if (cur && changed.some((c) => c.path === cur.path)) {
+    if (cur.dirty) saveNow(); // merges with the other version
+    else {
+      const text = state.index.text.get(cur.path);
+      if (text != null && text !== cur.text && text !== cur.base) { cur.text = text; cur.base = text; cur.lastModified = state.files.get(cur.path)?.lastModified; loadDoc(text); if (!initial) showBanner('This note was just changed by someone else (or another app). Showing the latest version.', [], 6000); }
+    }
   }
+  if (!initial) renderInspector();
+  if (state.ready.keyword) { queueEmbed(); saveIndexMeta(); }
   refreshVocab();
-  if (changed.length || removed.length) { embedCache = null; rich?.refreshEmbeds(); }
-  setStatus(`${state.index.notes.size} notes`);
-  return { changed, removed };
+  embedCache = null; rich?.refreshEmbeds();
+}
+
+// ---- keeping the cache and other windows up to date
+let applyingPeer = false;
+const toCache = new Set();
+/** Queue a note's current text and file details for the cache. */
+function cacheNote(path) { toCache.add(path); flushCacheSoon(); }
+const flushCacheSoon = debounce(() => {
+  const c = state.cache;
+  if (!c) return;
+  for (const p of toCache) {
+    const t = state.index.text.get(p);
+    if (t == null) { c.dropNote(p); continue; }
+    const f = state.files.get(p) || {};
+    c.putNote(p, { lm: f.lastModified ?? null, size: f.size ?? null, h: state.index.hashOf(p), text: t, parsed: state.index.notes.get(p) });
+  }
+  toCache.clear();
+}, 400);
+/** Tell other windows which notes and files changed (texts included for small batches). */
+function broadcast(paths, removed = [], dirsChanged = false) {
+  if (!state.coord || applyingPeer) return;
+  const notes = [];
+  for (const p of removed) notes.push({ path: p, text: null });
+  for (const p of paths) { const f = state.files.get(p) || {}; notes.push({ path: p, text: isNote(p) ? state.index.text.get(p) ?? null : '', lm: f.lastModified, size: f.size }); }
+  if (notes.length > 400) { state.cache.flush().then(() => state.coord?.post({ type: 'reload' })); return; }
+  if (notes.length || dirsChanged) state.coord.post({ type: 'changed', notes, dirs: dirsChanged ? [...state.dirs] : null });
 }
 
 async function seedWelcome() {
@@ -402,48 +653,147 @@ async function seedWelcome() {
   await scan();
 }
 
-// ---------------------------------------------------------------- semantic index
+// ---------------------------------------------------------------- search indexes (background)
+/** Build the keyword index: from the cache if it has one, then only notes that changed. */
+async function buildKeyword() {
+  const vault = state.vault;
+  if (!state.search.kwIds.size || !state.ready.keyword) {
+    const kw = await state.cache.loadKeyword(pause);
+    if (state.vault !== vault) return;
+    if (kw) { await pause(); await state.search.importKeyword(kw); }
+    if (state.vault !== vault) return;
+  }
+  for (const p of [...state.search.kwIds.keys()]) if (!state.index.notes.has(p)) state.search.remove(p);
+  let todo, total = 0;
+  while ((todo = [...state.index.notes.keys()].filter((p) => state.search.needsKeyword(p))).length) {
+    total += todo.length;
+    const job = todo.length > 50 ? work.start('Indexing words', todo.length) : null;
+    const slice = slicer();
+    try {
+      for (let i = 0; i < todo.length; i++) {
+        if (state.index.notes.has(todo[i])) state.search.upsertKeyword(todo[i]);
+        if (i % 20 === 0) job?.set(i);
+        if (await slice() && state.vault !== vault) return;
+      }
+    } finally { job?.end(); }
+  }
+  state.ready.keyword = true;
+  state.perf.keyword = performance.now() - state.perf.t0;
+  if (total) saveIndexMeta.flush();
+  if ($('#pane-search')?.classList.contains('on')) runSearch();
+}
+
 let embedTimer = null;
 async function loadSemantic() {
+  const vault = state.vault;
+  const job = work.start('Loading the search models');
   try {
-    setStatus('Loading semantic model…', true);
-    await sleep(30);
+    await pause();
     if (!state.embedder) state.embedder = new Embedder(await embedded('sak-model'));
+    await pause();
     if (!state.sparse) state.sparse = new SparseEncoder(await embedded('sak-sparse'), state.embedder);
+    if (state.vault !== vault) return;
     state.search.setEmbedder(state.embedder);
     state.search.setSparse(state.sparse);
-    const cache = (await readUserMeta('semantic')) || (await readAllUserMeta('semantic')).sort((a, b) => b.file.lastModified - a.file.lastModified)[0]?.file || (await state.vault.readMeta('semantic.json'));
-    if (cache) state.search.load(await cache.text());
+    // codes made earlier on this computer
+    const derived = await state.cache.loadDerived(pause);
+    let slice = slicer();
+    for (const [p, r] of derived) { if (state.index.notes.has(p)) state.search.importCodes(p, r); await slice(); }
+    // vectors from the folder's shared file, for notes this computer hasn't done yet
+    const missing = [...state.index.notes.keys()].filter((p) => !state.search.vec.has(p)).length;
+    if (missing > 20) {
+      const cache = (await readUserMeta('semantic')) || (await readAllUserMeta('semantic')).sort((a, b) => b.file.lastModified - a.file.lastModified)[0]?.file || (await state.vault.readMeta('semantic.json'));
+      if (cache) { await pause(); state.search.load(await cache.text()); state.search.dirty = false; }
+    }
     state.search.prune();
-    await embedAll();
   } catch (e) {
     console.error(e);
     setStatus('Semantic search unavailable');
-  }
+    return;
+  } finally { job.end(); }
+  if (state.vault !== vault) return;
+  state.search.onDerived = (p) => { derivedOut.add(p); flushDerivedSoon(); };
+  if (state.coord?.leader) await embedAll();
+  else { state.ready.semantic = true; document.body.dataset.ready = 'semantic'; renderRelated(); }
 }
+const derivedOut = new Set();
+const flushDerivedSoon = debounce(() => {
+  const paths = [...derivedOut];
+  derivedOut.clear();
+  for (const p of paths) if (state.index.notes.has(p)) state.cache.putDerived(p, state.search.exportCodes(p));
+  state.cache.flush().then(() => { if (paths.length <= 400) state.coord?.post({ type: 'changed', notes: [], codes: paths }); });
+}, 2000);
+
+let embedding = null;
 async function embedAll() {
-  const paths = [...state.index.notes.keys()];
-  let n = 0, t0 = performance.now();
-  const firstRun = state.search.vec.size === 0;
-  const fresh = [];
-  for (const p of paths) {
-    const isNew = !state.search.vec.has(p);
-    if (state.search.upsertVector(p)) { n++; if (isNew && !firstRun) fresh.push(p); }
-    if (performance.now() - t0 > 30) { setStatus(`Indexing meaning… ${Math.round((paths.indexOf(p) / paths.length) * 100)}%`, true); await idle(); t0 = performance.now(); }
-  }
-  if (state.search.dirty) { await writeUserMeta('semantic', state.search.serialize()); state.search.dirty = false; }
-  setStatus(`${state.index.notes.size} notes · semantic index ready`);
-  if (fresh.length) checkDuplicates(fresh);
+  if (embedding) { embedding.again = true; return; }
+  embedding = { again: false };
+  const vault = state.vault;
+  try {
+    do {
+      embedding.again = false;
+      const firstRun = state.search.vec.size === 0;
+      // the open note first, then notes linked from it, then the rest
+      const cur = state.current?.path;
+      const near = new Set(cur ? [cur, ...(state.index.notes.get(cur)?.links || []).map((l) => state.index.resolve(l.target, cur)).filter(Boolean)] : []);
+      const paths = [...near, ...[...state.index.notes.keys()].filter((p) => !near.has(p))].filter((p) => state.search.needsCodes(p));
+      const job = paths.length > 20 ? work.start('Indexing meaning', paths.length) : null;
+      const fresh = [];
+      const slice = slicer();
+      try {
+        for (let i = 0; i < paths.length; i++) {
+          const p = paths[i];
+          if (!state.index.notes.has(p)) continue;
+          const isNew = !state.search.vec.has(p);
+          if (state.search.upsertVector(p) && isNew && !firstRun) fresh.push(p);
+          job?.set(i + 1);
+          if (await slice() && state.vault !== vault) return;
+        }
+      } finally { job?.end(); }
+      if (state.search.dirty) saveSemanticSoon();
+      if (fresh.length) checkDuplicates(fresh);
+    } while (embedding.again && state.vault === vault);
+  } finally { embedding = null; }
+  state.ready.semantic = true;
+  document.body.dataset.ready = 'semantic';
+  state.perf.semantic = performance.now() - state.perf.t0;
+  setStatus(`${state.index.notes.size.toLocaleString()} notes`);
   renderRelated();
   if ($('#pane-search').classList.contains('on')) runSearch();
 }
-function queueEmbed() { clearTimeout(embedTimer); embedTimer = setTimeout(() => state.embedder && embedAll(), 1500); }
-
-function setStatus(msg, busy = false) {
-  const s = $('#st-index');
-  s.textContent = msg;
-  s.classList.toggle('busy', busy);
+function queueEmbed() { clearTimeout(embedTimer); embedTimer = setTimeout(() => state.embedder && state.coord?.leader && embedAll(), 1500); }
+/** The folder's shared vectors file (.sak/semantic.<id>.json) is big: write it seldom, in the background. */
+let semTimer = 0;
+function saveSemanticSoon() {
+  clearTimeout(semTimer);
+  semTimer = setTimeout(saveSemantic, state.search.vec.size > 1500 ? 60000 : 2000);
 }
+async function saveSemantic() {
+  clearTimeout(semTimer);
+  await pause();
+  if (!state.vault || !state.search?.dirty || !state.coord?.leader) return;
+  state.search.dirty = false;
+  await writeUserMeta('semantic', state.search.serialize());
+}
+
+/** The status bar: the note count, and a small spinner only while background work runs. */
+function setStatus(msg, busy = false) {
+  $('#st-index').textContent = msg;
+  if (busy) { statusJob ||= work.start(msg); statusJob.set(0, 0, msg); } else { statusJob?.end(); statusJob = null; }
+}
+let statusJob = null;
+work.onChange((jobs) => {
+  const el = $('#st-work');
+  if (!el) return;
+  el.hidden = !jobs.length;
+  document.body.dataset.busy = jobs.length ? '1' : '';
+  if (!jobs.length) return;
+  const j = jobs[0];
+  const pct = j.total ? Math.min(1, j.done / j.total) : null;
+  el.classList.toggle('spin', pct == null);
+  el.style.setProperty('--p', pct == null ? 0.25 : pct);
+  el.title = jobs.map((x) => x.label + (x.total ? ` · ${x.done.toLocaleString()} of ${x.total.toLocaleString()}` : '')).join('\n');
+});
 
 // ---------------------------------------------------------------- UI init
 function initUi() {
@@ -546,9 +896,12 @@ function initUi() {
 
   // shortcuts
   window.addEventListener('keydown', onKey, true);
-  window.addEventListener('focus', () => state.vault && scan().catch(() => {}));
-  setInterval(() => { if (document.visibilityState === 'visible' && state.vault) scan().catch(() => {}); }, 20000);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow().then(() => flushHistory()); });
+  // Outside changes: the leading window looks every 20 s (less often if a look takes long, as on a
+  // big network folder) and when a window regains focus; other windows hear about it from the leader.
+  const look = () => { if (!state.vault || !state.ready.notes) return; if (state.coord?.leader) scan().catch(() => {}); else state.coord?.post({ type: 'scan' }); };
+  window.addEventListener('focus', () => { if (Date.now() - lastScanAt > Math.max(3000, lastScanMs * 3)) look(); });
+  setInterval(() => { if (document.visibilityState === 'visible' && Date.now() - lastScanAt > Math.max(20000, lastScanMs * 10)) look(); }, 5000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow().then(() => flushHistory()).then(() => saveSemantic()); });
   window.addEventListener('beforeunload', (e) => { if (state.current?.dirty) { saveNow(); e.preventDefault(); } });
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenus(); });
   // A second right-click while SAK's menu is open shows Edge's own menu instead
@@ -1086,7 +1439,9 @@ function showEmpty() {
   $$('.tree-item.active').forEach((x) => x.classList.remove('active'));
 }
 
-async function openNote(path, { heading, offset, noHistory, focusTitle, column, highlight, keepFocus } = {}) {
+/** Open a note. Background indexing waits until it is on screen. */
+function openNote(path, opts) { return foreground(() => openNoteNow(path, opts)); }
+async function openNoteNow(path, { heading, offset, noHistory, focusTitle, column, highlight, keepFocus, quiet } = {}) {
   closePdf();
   if (!path) return;
   closeFollow();
@@ -1099,9 +1454,15 @@ async function openNote(path, { heading, offset, noHistory, focusTitle, column, 
   let lastModified = state.files.get(path)?.lastModified;
   try {
     const f = await state.vault.readFile(path);
-    if (f.lastModified !== lastModified || text == null) { text = await f.text(); lastModified = f.lastModified; state.index.set(path, text); state.search.upsertKeyword(path); }
+    if (f.lastModified !== lastModified || text == null) {
+      const fresh = await f.text();
+      if (fresh !== text) { text = fresh; state.index.set(path, text); if (state.ready.keyword) state.search.upsertKeyword(path); }
+      lastModified = f.lastModified;
+      state.files.set(path, { lastModified, size: f.size });
+      cacheNote(path);
+    }
   } catch {
-    toast(`Couldn't open ${path}`, { bad: true });
+    if (!quiet) toast(`Couldn't open ${path}`, { bad: true });
     return;
   }
   if (!noHistory && state.current) { state.history.push(state.current.path); state.future = []; }
@@ -1564,20 +1925,16 @@ function updateNavButtons() {
 /** Convert all plain-text mentions in `text` into [[links]] (used by command + optional on-save). */
 function autoLinkText(path, text) {
   const { raw: fm, body } = splitFrontmatter(text);
-  const re = state.index.mentionRegex();
-  if (!re) return text;
   const masked = body
     .replace(/(```|~~~)[\s\S]*?(\1|$)/g, (s) => ' '.repeat(s.length))
     .replace(/`[^`\n]*`|!?\[\[[^\]\n]*\]\]|\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|<[^>\n]+>|^#{1,6} .*$/gm, (s) => ' '.repeat(s.length));
   const hits = [];
   const linked = new Set();
-  re.lastIndex = 0;
-  let m;
-  while ((m = re.exec(masked))) {
-    const target = state.index.names.get(m[0].toLowerCase().normalize('NFC'));
+  for (const m of state.index.mentions(masked)) {
+    const target = m.path;
     if (!target || target === path || linked.has(target)) continue; // link first mention only
     linked.add(target);
-    hits.push({ index: m.index, length: m[0].length, title: titleOf(target), text: m[0] });
+    hits.push({ index: m.index, length: m.length, title: titleOf(target), text: m.text });
   }
   let out = body;
   for (const hh of hits.reverse()) {
@@ -1617,14 +1974,25 @@ function renderLinks() {
   if (!bl.length) box.append(h('div', { class: 'hint' }, 'No notes link here yet.'));
   for (const b of bl) box.append(card(b.path, hl(b.snippets[0] || '')));
 
-  const um = state.index.unlinkedMentions(cur.path);
-  const total = um.reduce((s, x) => s + x.hits.length, 0);
-  const linkAll = um.length ? h('button', { class: 'btn ghost', style: 'padding:0 8px;font-size:12px', onclick: async () => { for (const x of um) await linkMentionIn(x.path, x.hits, title, false); toast(`Linked ${total} mention${total > 1 ? 's' : ''}`); renderLinks(); } }, 'Link all') : null;
-  box.append(h('div', { class: 'insp-h' }, 'Unlinked mentions', h('span', { class: 'n' }, total), linkAll));
-  if (!um.length) box.append(h('div', { class: 'hint' }, 'No plain-text mentions of this note.'));
-  for (const x of um) {
-    const btn = h('button', { class: 'act', title: 'Turn these mentions into links', onclick: async (e) => { e.stopPropagation(); await linkMentionIn(x.path, x.hits, title); renderLinks(); } }, 'Link');
-    box.append(card(x.path, hl(x.snippets[0]), btn));
+  // Unlinked mentions mean reading every note: done in the background, filled in when ready
+  const umBox = h('div', { class: 'um-box' });
+  box.append(umBox);
+  const token = (renderLinks.token = {});
+  const fill = (um) => {
+    if (renderLinks.token !== token || !um) return;
+    const total = um.reduce((s, x) => s + x.hits.length, 0);
+    const linkAll = um.length ? h('button', { class: 'btn ghost', style: 'padding:0 8px;font-size:12px', onclick: async () => { for (const x of um) await linkMentionIn(x.path, x.hits, title, false); toast(`Linked ${total} mention${total > 1 ? 's' : ''}`); renderLinks(); } }, 'Link all') : null;
+    umBox.replaceChildren(h('div', { class: 'insp-h' }, 'Unlinked mentions', h('span', { class: 'n' }, total), linkAll));
+    if (!um.length) umBox.append(h('div', { class: 'hint' }, 'No plain-text mentions of this note.'));
+    for (const x of um) {
+      const btn = h('button', { class: 'act', title: 'Turn these mentions into links', onclick: async (e) => { e.stopPropagation(); await linkMentionIn(x.path, x.hits, title); renderLinks(); } }, 'Link');
+      umBox.append(card(x.path, hl(x.snippets[0]), btn));
+    }
+  };
+  if (state.index.notes.size < 600) fill(state.index.unlinkedMentions(cur.path));
+  else {
+    umBox.append(h('div', { class: 'insp-h' }, 'Unlinked mentions', h('span', { class: 'n' }, '…')));
+    state.index.unlinkedMentionsAsync(cur.path, async () => { await pause(); return renderLinks.token !== token; }).then(fill);
   }
 
   const out = [...new Map(n.links.map((l) => [state.index.resolve(l.target, cur.path) || '?' + l.target, l])).entries()];

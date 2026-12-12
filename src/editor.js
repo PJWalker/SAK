@@ -113,20 +113,17 @@ function mentionPlugin(getCtx) {
     update(u) { if (u.docChanged || u.viewportChanged || u.transactions.some((tr) => tr.reconfigured)) this.decorations = this.build(u.view); }
     build(view) {
       const { index, path } = getCtx();
-      const re = index?.mentionRegex();
-      if (!re) return Decoration.none;
+      if (!index) return Decoration.none;
       const ranges = [];
       for (const { from, to } of view.visibleRanges) {
         const text = view.state.doc.sliceString(from, to);
         const masked = text
           .replace(/(```|~~~)[\s\S]*?(\1|$)/g, (s) => ' '.repeat(s.length))
           .replace(/`[^`\n]*`|!?\[\[[^\]\n]*\]\]|\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|^---[\s\S]*?^---|^#{1,6} .*$/gm, (s) => ' '.repeat(s.length));
-        re.lastIndex = 0;
-        let m;
-        while ((m = re.exec(masked))) {
-          const target = index.names.get(m[0].toLowerCase().normalize('NFC'));
+        for (const m of index.mentions(masked)) {
+          const target = m.path;
           if (!target || target === path) continue;
-          ranges.push(Decoration.mark({ class: 'cm-mention', attributes: { 'data-path': target, title: `Mention of “${index.notes.get(target)?.title}” — Ctrl+click to open, Alt+Enter to link` } }).range(from + m.index, from + m.index + m[0].length));
+          ranges.push(Decoration.mark({ class: 'cm-mention', attributes: { 'data-path': target, title: `Mention of “${index.notes.get(target)?.title}” — Ctrl+click to open, Alt+Enter to link` } }).range(from + m.index, from + m.index + m.length));
         }
       }
       return Decoration.set(ranges, true);
