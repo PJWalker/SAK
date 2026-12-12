@@ -962,3 +962,6 @@ body.following #fmt-bar { display: none !important; }
 .hint.ai-also a:hover { text-decoration: underline; }
 .hint.ai-wait { font-size: 12px; opacity: .8; }
 .chip.phr.ai { border-style: dashed; }
+.ai-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; }
+.ai-row .btn { padding: 2px 10px; font-size: 12px; }
+.check:has(input:disabled) { opacity: .5; cursor: default; }

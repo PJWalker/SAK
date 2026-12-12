@@ -17,6 +17,23 @@ export async function aiStatus() {
   return status;
 }
 export const aiReady = async () => (await aiStatus()) === 'available';
+/** Forget the cached status so the next aiStatus() asks Edge again. */
+export function aiRecheck() { status = null; }
+
+/**
+ * Download Edge's model (must run from a click). `onProgress(0..1)`.
+ * Resolves to the new status.
+ */
+export async function aiDownload(onProgress) {
+  const LM = globalThis.LanguageModel;
+  if (!LM?.create) return 'unavailable';
+  try {
+    const s = await LM.create({ ...LANG, monitor(m) { m.addEventListener('downloadprogress', (e) => onProgress?.(e.loaded ?? 0)); } });
+    try { s.destroy(); } catch { /* ignore */ }
+  } catch { /* reported by the status below */ }
+  status = null;
+  return aiStatus();
+}
 
 // One request at a time: the on-device model is slow and runs on the GPU.
 let queue = Promise.resolve();

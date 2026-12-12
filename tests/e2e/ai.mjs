@@ -130,6 +130,46 @@ async function openApp(withModel) {
     if (await ev(() => !!document.querySelector('#search-results .ai-also, #search-results .ai-wait'))) throw new Error('AI hint shown without a model');
     await page.fill('#search-input', 'suspension');
     await page.waitForSelector('#search-results .result[data-path="Payment suspension.md"]');
+    await ev(() => __sakTest.openSettings('general'));
+    await page.waitForFunction(() => /not available/.test(document.querySelector('#ai-status').textContent));
+    if (!(await page.isDisabled('#set-ai'))) throw new Error('AI checkbox enabled without a model');
+    if (await page.isDisabled('#set-rerank')) throw new Error('rerank disabled though sak-models.js is present');
+  });
+  await ctx.close();
+}
+
+{
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await ctx.addInitScript(() => {
+    let state = 'downloadable';
+    window.LanguageModel = {
+      availability: async () => state,
+      create: async ({ monitor } = {}) => {
+        const t = new EventTarget();
+        monitor?.(t);
+        for (const f of [0.25, 0.5, 1]) { await new Promise((r) => setTimeout(r, 150)); t.dispatchEvent(Object.assign(new Event('downloadprogress'), { loaded: f })); }
+        state = 'available';
+        return { destroy() {}, prompt: async () => '{}' };
+      },
+    };
+  });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.stack));
+  await page.goto(`http://localhost:${port}/sak.html`);
+  await page.click('#btn-browser');
+  await page.waitForFunction(() => __sak.index.notes.size >= 3);
+  await step('settings: model not downloaded → Download → ready', async () => {
+    await page.evaluate(() => __sakTest.openSettings('general'));
+    await page.waitForSelector('#ai-download:visible');
+    if (!/not downloaded/.test(await page.textContent('#ai-status'))) throw new Error(await page.textContent('#ai-status'));
+    if (!(await page.isDisabled('#set-ai'))) throw new Error('AI checkbox enabled before download');
+    await page.screenshot({ path: shots + '/ai-04-settings.png' });
+    await page.click('#ai-download');
+    await page.waitForFunction(() => /Downloading… \d+%/.test(document.querySelector('#ai-status').textContent));
+    await page.waitForFunction(() => /ready/.test(document.querySelector('#ai-status').textContent), null, { timeout: 5000 });
+    if (await page.isVisible('#ai-download')) throw new Error('download button still shown');
+    if (await page.isDisabled('#set-ai')) throw new Error('AI checkbox still disabled');
+    await page.screenshot({ path: shots + '/ai-05-settings-ready.png' });
   });
   await ctx.close();
 }

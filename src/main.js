@@ -9,7 +9,7 @@ import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
 import { Reranker } from './rerank.js';
-import { aiReady, aiStatus, aiJson, PHRASING_SYSTEM, PHRASING_SCHEMA, phrasingPrompt, tidyPhrasings, mergePhrasings, REWRITE_SYSTEM, REWRITE_SCHEMA, rewritePrompt, tidyRewrites, passages, ANSWER_SYSTEM, ANSWER_SCHEMA, answerPrompt } from './ai.js';
+import { aiReady, aiStatus, aiRecheck, aiDownload, aiJson, PHRASING_SYSTEM, PHRASING_SCHEMA, phrasingPrompt, tidyPhrasings, mergePhrasings, REWRITE_SYSTEM, REWRITE_SCHEMA, rewritePrompt, tidyRewrites, passages, ANSWER_SYSTEM, ANSWER_SCHEMA, answerPrompt } from './ai.js';
 import { hash as hashText } from './search.js';
 import { parseValueRef, lookupValue, embedMarkdown, embedCatalog, findSection, parseTables, valueRefFor } from './embeds.js';
 import { VOCAB_STARTER, slugTag, normPhrase } from './vocab.js';
@@ -2429,9 +2429,32 @@ async function aiPhrasingsAll(force = false) {
 }
 
 function aiStatusText(st) {
-  if (st === 'available') return 'Edge’s on-device model is ready on this PC.';
-  if (st === 'downloadable' || st === 'downloading') return 'Edge’s on-device model isn’t downloaded on this PC yet. SAK never downloads it; Edge does when another page or edge://on-device-internals asks for it.';
-  return 'Edge’s on-device model isn’t available here (it needs the Prompt API turned on in edge://flags, and may be blocked on managed PCs). Everything else works without it.';
+  if (st === 'available') return 'Model ready on this PC.';
+  if (st === 'downloadable') return 'Model not downloaded yet (Settings › General).';
+  if (st === 'downloading') return 'Model downloading…';
+  return 'Model not available: turn on the Prompt API in edge://flags (may be blocked on managed PCs).';
+}
+/** Settings › General: model status, Download and Check again. */
+async function renderAiStatus(recheck = false) {
+  if (recheck) { aiRecheck(); $('#ai-status').textContent = 'Checking…'; }
+  aiState = await aiStatus();
+  $('#ai-status').textContent = aiStatusText(aiState).replace(' (Settings › General)', '');
+  $('#ai-download').hidden = aiState !== 'downloadable' && aiState !== 'downloading';
+  $('#ai-download').disabled = aiDownloading;
+  $('#set-ai').disabled = aiState !== 'available'; // usable only once the model is on this PC
+}
+let aiDownloading = false;
+async function downloadAiModel() {
+  if (aiDownloading) return;
+  aiDownloading = true;
+  const btn = $('#ai-download');
+  btn.disabled = true;
+  $('#ai-status').textContent = 'Downloading… 0%';
+  try {
+    aiState = await aiDownload((f) => { $('#ai-status').textContent = `Downloading… ${Math.round(f * 100)}%`; });
+  } finally { aiDownloading = false; }
+  await renderAiStatus();
+  toast(aiState === 'available' ? 'On-device model ready' : 'The model didn’t finish downloading. Try again later.', { bad: aiState !== 'available' });
 }
 
 // 2. Reword a search that missed: ask the model for the policy terms, search those too.
@@ -3932,6 +3955,8 @@ function initSettings() {
   $('#set-rates-go').onclick = () => { d.close(); openRates(); };
   $('#set-orphans').onclick = () => { d.close(); openOrphans(); };
   $('#set-trash').onclick = () => { d.close(); openTrash(); };
+  $('#ai-download').onclick = () => downloadAiModel();
+  $('#ai-check').onclick = () => renderAiStatus(true);
 }
 function openSettings(section) {
   const d = $('#settings-dialog');
@@ -3940,7 +3965,8 @@ function openSettings(section) {
   for (const el of d.querySelectorAll('[data-writing]')) { const v = prefs.writing[el.dataset.writing]; if (el.type === 'checkbox') el.checked = !!v; else el.value = Array.isArray(v) ? v.join(', ') : v; }
   $('#set-wr-age-v').textContent = prefs.writing.age;
   $('#rerank-missing').hidden = hasRerankModel();
-  $('#ai-status').textContent = aiStatusText(aiState);
+  $('#set-rerank').disabled = !hasRerankModel();
+  renderAiStatus();
   renderShortcuts();
   $('#set-folder-name').textContent = state.vault?.name || 'this folder';
   syncSettingsLabels();
