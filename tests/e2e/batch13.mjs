@@ -230,12 +230,26 @@ await step('PDFs open inline, with find and highlighted matches; ![[x.pdf]] show
   await ev(async (bytes) => { await __sak.vault.write('Docs/Guide.pdf', new Uint8Array(bytes)); await __sakTest.scan(); }, pdf);
   await ev(() => __sakTest.openPdf('Docs/Guide.pdf'));
   await until(() => !!document.querySelector('#pdf-view:not([hidden]) .textLayer span'), null, 15000);
-  await page.fill('#pdf-find', 'income test');
-  await until(() => /of 2/.test(document.querySelector('#pdf-count').textContent), null, 10000);
+  if (await page.$('#pdf-find')) throw new Error('the separate PDF find box should be gone');
+  await page.keyboard.press('Control+f');
+  await until(() => !document.querySelector('#find-bar').hidden && document.querySelector('#find-bar').classList.contains('pdf'));
+  await page.fill('#find-q', 'income test');
+  await until(() => /^1 of 2$/.test(document.querySelector('#find-count').textContent), null, 10000);
   await until(() => document.querySelectorAll('#pdf-view .textLayer .highlight').length >= 1);
+  await page.press('#find-q', 'Enter');
+  await until(() => /^2 of 2$/.test(document.querySelector('#find-count').textContent), null, 10000);
+  await page.press('#find-q', 'Shift+Enter');
+  await until(() => /^1 of 2$/.test(document.querySelector('#find-count').textContent), null, 10000);
+  await page.click('#find-next');
+  await until(() => /^2 of 2$/.test(document.querySelector('#find-count').textContent), null, 10000);
+  await page.fill('#find-q', 'nothing like this');
+  await until(() => document.querySelector('#find-count').textContent === 'No results', null, 10000);
+  await page.fill('#find-q', 'income test');
+  await until(() => /of 2$/.test(document.querySelector('#find-count').textContent), null, 10000);
   await page.screenshot({ path: shots + '/b06-pdf.png' });
-  await page.press('#pdf-find', 'Escape');
-  await page.press('#pdf-find', 'Escape');
+  await page.press('#find-q', 'Escape');
+  await until(() => document.querySelector('#find-bar').hidden && !document.querySelector('#pdf-view .textLayer .highlight'));
+  await page.keyboard.press('Escape');
   await until(() => document.querySelector('#pdf-view').hidden);
   await write('Docs/Guide notes.md', 'See the guide:\n\n![[Guide.pdf]]\n');
   await open('Docs/Guide notes.md');
@@ -244,6 +258,15 @@ await step('PDFs open inline, with find and highlighted matches; ![[x.pdf]] show
   await page.click('.rich .pdf-embed');
   await until(() => !document.querySelector('#pdf-view').hidden);
   await ev(() => __sakTest.closePdf());
+  // a find bar left open on a note searches the PDF when one opens, and the note again after
+  await ev(() => __sakTest.openFind(false));
+  await page.fill('#find-q', 'guide');
+  await until(() => document.querySelector('#find-count').textContent === '1 of 1');
+  await ev(() => __sakTest.openPdf('Docs/Guide.pdf'));
+  await until(() => document.querySelector('#find-bar').classList.contains('pdf') && /^1 of 1$/.test(document.querySelector('#find-count').textContent) && !!document.querySelector('#pdf-view .textLayer .highlight'), null, 15000);
+  await ev(() => __sakTest.closePdf());
+  await until(() => !document.querySelector('#find-bar').classList.contains('pdf') && document.querySelector('#find-q').placeholder === 'Find in this note' && document.querySelector('#find-count').textContent === '1 of 1');
+  await ev(() => __sakTest.closeFind());
 });
 
 await step('no save indicator while editing; "Saving…" only when a save is slow', async () => {

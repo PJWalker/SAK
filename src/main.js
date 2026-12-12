@@ -673,8 +673,8 @@ function setKey(id, combo) {
 // when a shortcut only makes sense in some places
 const inDialog = (e) => !!e.target.closest?.('dialog');
 const KEY_WHEN = {
-  find: (e) => state.current && !inDialog(e),
-  replace: (e) => state.current && !inDialog(e),
+  find: (e) => (state.current || pdfPath) && !inDialog(e),
+  replace: (e) => (state.current || pdfPath) && !inDialog(e),
   link: (e) => !e.target.closest?.('dialog, #link-editor'),
 };
 let recordingKey = false;
@@ -994,15 +994,15 @@ async function openAsset(p, opts) {
 }
 
 // ---------------------------------------------------------------- inline PDFs
-let pdfApi = null, pdfPath = null;
+let pdfApi = null, pdfPath = null, pdfMatches = { current: 0, total: 0 };
 async function openPdf(p, { page, find } = {}) {
   const view = $('#pdf-view');
   closePdf();
   pdfPath = p;
   view.hidden = false;
+  if (!$('#find-bar').hidden) { syncFindPlaceholder(); updateFind(false); }
   $('#pdf-name').textContent = baseName(p);
   $('#pdf-name').title = p;
-  $('#pdf-count').textContent = '';
   $('#pdf-page').textContent = '';
   $('#crumbs').replaceChildren(h('span', { class: 'cur' }, p));
   try {
@@ -1010,13 +1010,13 @@ async function openPdf(p, { page, find } = {}) {
     const { createPdfViewer } = await import('./pdfview.js');
     if (pdfPath !== p) return;
     pdfApi = await createPdfViewer($('#pdf-scroll'), bytes, {
-      onFind: (m) => { const q = $('#pdf-find').value.trim(); $('#pdf-count').textContent = !q ? '' : m.total ? `${m.current} of ${m.total}` : 'No matches'; },
+      onFind: (m) => { pdfMatches = m; if (findInPdf()) updateFindCount(); },
       onPage: (n, total) => { $('#pdf-page').textContent = `Page ${n} of ${total}`; },
     });
     $('#pdf-page').textContent = `Page 1 of ${pdfApi.pages}`;
     if (page) setTimeout(() => pdfApi?.goTo(page), 200);
-    if (find) { $('#pdf-find').value = find; setTimeout(() => pdfApi?.find(find), 300); }
-    $('#pdf-find').focus();
+    if (find) { openFind(false); $('#find-q').value = find; updateFind(true); } else if (!$('#find-bar').hidden) updateFind(true);
+    else $('#pdf-scroll').focus();
   } catch (e) {
     console.error(e);
     $('#pdf-scroll').replaceChildren(h('div', { class: 'hint' }, `Couldn’t show this PDF: ${e.message || e}`));
@@ -1027,29 +1027,23 @@ function closePdf() {
   pdfApi = null;
   if (!pdfPath) return;
   pdfPath = null;
+  pdfMatches = { current: 0, total: 0 };
   $('#pdf-view').hidden = true;
-  $('#pdf-find').value = '';
+  $('#find-bar').classList.remove('pdf');
+  // the find bar carries on in the note underneath, if there is one
+  if (!$('#find-bar').hidden) { if (state.current) { syncFindPlaceholder(); updateFind(false); } else $('#find-bar').hidden = true; }
   renderCrumbs();
 }
 function initPdf() {
-  const f = $('#pdf-find');
-  f.addEventListener('input', debounce(() => pdfApi?.find(f.value.trim()), 150));
-  f.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); pdfApi?.find(f.value.trim(), { previous: e.shiftKey }); }
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (f.value) { f.value = ''; pdfApi?.find(''); } else closePdf(); }
-  });
-  $('#pdf-next').onclick = () => pdfApi?.find(f.value.trim());
-  $('#pdf-prev').onclick = () => pdfApi?.find(f.value.trim(), { previous: true });
   $('#pdf-in').onclick = () => pdfApi?.zoom(1);
   $('#pdf-out').onclick = () => pdfApi?.zoom(-1);
   $('#pdf-fit').onclick = () => pdfApi?.zoom('width');
   $('#pdf-close').onclick = () => closePdf();
   $('#pdf-edge').onclick = async () => { const u = pdfPath && await assetUrl(pdfPath); if (u) window.open(u, '_blank'); };
   $('#pdf-view').addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); e.stopPropagation(); f.focus(); f.select(); }
-    else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) { e.preventDefault(); pdfApi?.zoom(1); }
+    if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) { e.preventDefault(); pdfApi?.zoom(1); }
     else if ((e.ctrlKey || e.metaKey) && e.key === '-') { e.preventDefault(); pdfApi?.zoom(-1); }
-    else if (e.key === 'Escape' && e.target === document.body) closePdf();
+    else if (e.key === 'Escape' && (e.target === document.body || e.target.id === 'pdf-scroll')) closePdf();
   }, true);
 }
 /** ![[file.pdf]] in a note: a card with the first page; click opens the PDF here. */
@@ -3239,7 +3233,7 @@ function initFind() {
   const q = $('#find-q'), r = $('#find-r');
   q.addEventListener('input', () => updateFind(true));
   q.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); ed().findGo(e.shiftKey ? -1 : 1); updateFindCount(); }
+    if (e.key === 'Enter') { e.preventDefault(); findGo(e.shiftKey ? -1 : 1); }
     if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
   });
   r.addEventListener('keydown', (e) => {
@@ -3247,19 +3241,27 @@ function initFind() {
     if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
   });
   $$('#find-bar [data-opt]').forEach((b) => (b.onclick = () => { const k = b.dataset.opt; findOpts[k] = !findOpts[k]; b.classList.toggle('on', findOpts[k]); updateFind(true); q.focus(); }));
-  $('#find-next').onclick = () => { ed().findGo(1); updateFindCount(); };
-  $('#find-prev').onclick = () => { ed().findGo(-1); updateFindCount(); };
+  $('#find-next').onclick = () => findGo(1);
+  $('#find-prev').onclick = () => findGo(-1);
   $('#find-close').onclick = () => closeFind();
   $('#find-expand').onclick = () => { const row = $('#find-replace-row'); row.hidden = !row.hidden; $('#find-expand').classList.toggle('on', !row.hidden); (row.hidden ? q : r).focus(); };
   $('#find-rep').onclick = () => replaceOne();
   $('#find-all').onclick = () => replaceAllInNote();
   $('#find-global').onclick = () => openGlobalReplace($('#find-q').value, $('#find-r').value);
 }
+/** True while the find bar is searching an open PDF rather than the note. */
+const findInPdf = () => !!pdfPath;
+function syncFindPlaceholder() {
+  const pdf = findInPdf();
+  $('#find-bar').classList.toggle('pdf', pdf);
+  $('#find-q').placeholder = pdf ? 'Find in this PDF' : 'Find in this note';
+}
 function openFind(replace) {
-  if (!state.current) return;
+  if (!state.current && !findInPdf()) return;
   const bar = $('#find-bar');
-  const sel = ed().selection().text;
+  const sel = findInPdf() ? ($('#pdf-view').contains(getSelection()?.anchorNode) ? String(getSelection()) : '') : ed().selection().text;
   bar.hidden = false;
+  syncFindPlaceholder();
   $('#find-replace-row').hidden = !replace && $('#find-replace-row').hidden;
   if (replace) $('#find-replace-row').hidden = false;
   $('#find-expand').classList.toggle('on', !$('#find-replace-row').hidden);
@@ -3268,10 +3270,30 @@ function openFind(replace) {
   $('#find-q').select();
   updateFind(false);
 }
-function closeFind() { $('#find-bar').hidden = true; editor.findSet(null); rich.findSet(null); focusDoc(); }
+function closeFind() {
+  $('#find-bar').hidden = true;
+  editor.findSet(null); rich.findSet(null);
+  if (findInPdf()) { pdfApi?.find(''); $('#pdf-scroll').focus(); } else focusDoc();
+}
+function findGo(dir) {
+  if (findInPdf()) { const q = $('#find-q').value; if (q) pdfFind(q, dir < 0); return; }
+  ed().findGo(dir);
+  updateFindCount();
+}
+/** pdf.js finds plain text only, so the regular-expression option doesn't apply to PDFs. */
+const pdfFind = (q, previous = false, move = true) => pdfApi?.find(q, { previous, move, caseSensitive: findOpts.caseSensitive, entireWord: findOpts.wholeWord });
 function findRegex() { return buildRegex($('#find-q').value, findOpts); }
 function updateFind(go) {
   if ($('#find-bar').hidden) return;
+  if (findInPdf()) {
+    editor.findSet(null); rich.findSet(null);
+    $('#find-count').classList.remove('bad');
+    const q = $('#find-q').value;
+    if (!q) pdfMatches = { current: 0, total: 0 };
+    pdfFind(q, false, false);
+    updateFindCount();
+    return;
+  }
   const re = findRegex();
   if (re?.error) { ed().findSet(null); $('#find-count').textContent = 'Invalid pattern'; $('#find-count').classList.add('bad'); return; }
   $('#find-count').classList.remove('bad');
@@ -3280,11 +3302,12 @@ function updateFind(go) {
   updateFindCount();
 }
 function updateFindCount() {
+  if (findInPdf()) { const { current, total } = pdfMatches; $('#find-count').textContent = !$('#find-q').value ? '' : total ? `${current || '–'} of ${total}` : 'No results'; return; }
   const { count, index } = ed().findInfo();
   $('#find-count').textContent = !$('#find-q').value ? '' : count ? `${index >= 0 ? index + 1 : '–'} of ${count}${count >= 10000 ? '+' : ''}` : 'No results';
 }
 /** Re-run the search after the note or the mode changes. */
-function refreshFind() { if (!$('#find-bar').hidden) { (isRich() ? editor : rich).findSet(null); updateFind(false); } }
+function refreshFind() { if (!$('#find-bar').hidden && !findInPdf()) { (isRich() ? editor : rich).findSet(null); updateFind(false); } }
 const expandFor = () => { const rep = $('#find-r').value; return (m) => expandReplacement(m, rep, findOpts.regex); };
 function replaceOne() { ed().findReplace(expandFor()); updateFindCount(); }
 function replaceAllInNote() { const n = ed().findReplaceAll(expandFor()); toast(n ? `Replaced ${n}` : 'Nothing to replace'); updateFind(false); }
