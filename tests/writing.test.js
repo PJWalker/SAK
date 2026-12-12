@@ -162,3 +162,13 @@ test('Social Security Guide phrases: safe swaps and hints', async () => {
   assert.equal(fix('Paid for a period of up to 13 weeks.'), 'Paid for up to 13 weeks.');
   assert.equal(fix('He or she is eligible.'), 'He or she is eligible.'); // "they is": a person decides
 });
+
+test('HTML tags, attributes and comments are never checked', () => {
+  const md = '<div class="note" id="x">Text here</div>\n\nSee <span style="color:red">this</span> and "quoted words".\n\n<!-- sak:rates start -->\n\n<!--\na "multi-line" comment\n-->\n\n<table>\n<tr><td class="a">1</td></tr>\n</table>\n';
+  const hits = [];
+  for (const b of markdownBlocks(md)) for (const h of checkText(b.text, WRITING_DEFAULTS, { heading: b.heading, raw: b.raw })) hits.push(b.raw.slice(h.from, h.to));
+  assert.deepEqual(hits, ['"quoted words"']);
+  // plain text from the rich editor, with HTML shown as text
+  const t = 'Use <a href="x.html" title="Go">link</a> and "this".';
+  assert.deepEqual(checkText(t, WRITING_DEFAULTS).map((h) => t.slice(h.from, h.to)), ['"this"']);
+});

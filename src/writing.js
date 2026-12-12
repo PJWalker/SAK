@@ -323,8 +323,14 @@ export function readingAge(text) {
   return Math.max(5, Math.round(grade + 5));
 }
 
+/** HTML comments and tags (with their attributes) in text: never checked. */
+const HTML_RE = /<!--[\s\S]*?(?:-->|$)|<\/?[A-Za-z][\w:-]*(?:\s+[^<>]*?)?\/?>/g;
+const maskHtml = (t) => (t.includes('<') ? t.replace(HTML_RE, (m) => m.replace(/[^\n]/g, ' ')) : t);
+
 export function checkText(text, opts = WRITING_DEFAULTS, { heading = false, raw = null } = {}) {
   if (!opts.enabled || !text || !text.trim()) return [];
+  text = maskHtml(text);
+  if (!text.trim()) return [];
   const proc = processor(opts);
   const file = new VFile({ value: text });
   try { proc.runSync(proc.parse(text), file); } catch (e) { if (globalThis.process?.env?.SAK_DEBUG) console.error(e); return []; }
@@ -390,13 +396,16 @@ export function markdownBlocks(md) {
   const lineStart = [];
   for (const l of lines) { lineStart.push(off); off += l.length + 1; }
   if (lines[0] === '---') { i = 1; while (i < lines.length && lines[i] !== '---') i++; i++; }
-  let fence = false, cur = null;
+  let fence = false, comment = false, cur = null;
   const flush = () => { if (cur) { out.push(cur); cur = null; } };
   for (; i < lines.length; i++) {
     const l = lines[i];
     if (/^\s*(```|~~~)/.test(l)) { fence = !fence; flush(); continue; }
+    // HTML comments over several lines (<!-- sak:… -->): skipped whole
+    if (comment) { if (l.includes('-->')) comment = false; flush(); continue; }
+    if (!fence && /<!--/.test(l) && !/<!--[\s\S]*?-->/.test(l.slice(l.lastIndexOf('<!--')))) { comment = true; flush(); continue; }
     if (fence || !l.trim() || /^\s*\|/.test(l) || /^\s*\^[\w-]+\s*$/.test(l)) { flush(); continue; }
-    const masked = l
+    const masked = maskHtml(l)
       .replace(/`[^`]*`/g, (s) => ' '.repeat(s.length))
       .replace(/!?\[\[[^\]]*\]\]/g, (s) => ' '.repeat(s.length))
       .replace(/!?\[[^\]]*\]\([^)]*\)/g, (s) => ' '.repeat(s.length))
