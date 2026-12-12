@@ -233,3 +233,38 @@ export function cachedChecker(getOpts) {
     return r;
   };
 }
+
+/**
+ * Writing fixes for a whole Markdown note, without an editor: every hint that
+ * `pick(hint)` gives replacement text for, skipping overlaps and any hint whose
+ * words include masked Markdown (links, code, formatting marks).
+ * Returns [{from, to, was, now}] in document order.
+ */
+export function noteFixes(md, check, pick) {
+  const hints = [];
+  for (const b of markdownBlocks(md)) {
+    for (const h of check(b.text, { heading: b.heading, raw: b.raw })) {
+      if (b.raw.slice(h.from, h.to) !== b.text.slice(h.from, h.to)) continue;
+      hints.push({ ...h, from: b.start + h.from, to: b.start + h.to });
+    }
+  }
+  hints.sort((a, b) => a.from - b.from || a.to - b.to);
+  const out = [];
+  let last = -1;
+  for (const h of hints) {
+    if (h.from < last) continue;
+    const word = md.slice(h.from, h.to);
+    const now = pick({ ...h, word });
+    if (now == null) continue;
+    out.push({ from: h.from, to: h.to, was: word, now });
+    last = h.to;
+  }
+  return out;
+}
+
+/** Apply non-overlapping edits from noteFixes. */
+export function applyFixes(md, fixes) {
+  let out = '', at = 0;
+  for (const f of fixes) { out += md.slice(at, f.from) + f.now; at = f.to; }
+  return out + md.slice(at);
+}

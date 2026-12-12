@@ -100,3 +100,14 @@ test('reading age', () => {
   const hard = readingAge('Notwithstanding the aforementioned considerations, eligibility determinations regarding compensation recovery necessitate comprehensive documentation of administrative circumstances, particularly concerning retrospective entitlements and supplementary obligations. '.repeat(2));
   assert.ok(easy < 9 && hard > 18, easy + ' ' + hard);
 });
+
+test('noteFixes finds one-answer fixes in a whole note and applyFixes makes them', async () => {
+  const { noteFixes, applyFixes } = await import('../src/writing.js');
+  const md = '---\ntitle: utilise\n---\n# Claims\n\nPlease utilise the form. See [utilise](x.md) and `utilise`.\n\n```\nutilise\n```\n';
+  const pick = (h) => (h.expected.length === 1 && h.rule !== 'spell' && h.expected[0] !== h.word ? h.expected[0] : null);
+  const fixes = noteFixes(md, (t, m) => checkText(t, WRITING_DEFAULTS, m), pick);
+  const out = applyFixes(md, fixes);
+  assert.ok(out.includes('Please use the form.'), out);
+  assert.ok(out.includes('title: utilise'));
+  assert.ok(out.includes('[utilise](x.md)') && out.includes('`utilise`') && out.includes('```\nutilise\n```'));
+});

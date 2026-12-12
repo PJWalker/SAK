@@ -305,7 +305,7 @@
           <div class="help-grid">
             <div><span class="write-hint write-spell">Wavy red</span></div><div>Spelling, in Australian English. Services Australia terms (JobSeeker, Centrelink, myGov, Family Tax Benefit…) are accepted.</div>
             <div><span class="write-hint">Dotted amber</span></div><div>Plainer writing: words that assume the reader knows (“just”), wordy phrases (“in order to”), passive voice (“must be served”), vague words (“very”), and the Australian Government Style Manual: “for example” not “e.g.”, 9 am, 8 December 2026, 5%, $1,500, numerals for 2 and above, “from 5 to 10”, a spaced en dash, ‘single quotation marks’, “must” not “shall”, and sentence-case headings. Official names are never flagged.</div>
-            <div>Fix safe issues</div><div>Palette › <b>Fix safe issues in this note</b> makes every change with one clear answer (not spelling, and nothing is deleted). Changed words are highlighted briefly, and <b>Undo</b> puts them back.</div>
+            <div>Fix safe issues</div><div>Palette › <b>Fix safe issues in this note</b> makes every change with one clear answer (not spelling, and nothing is deleted). Changed words are highlighted briefly, and <b>Undo</b> puts them back. <b>Fix safe issues in all notes</b> does the same across the folder: it shows every change first, saves a page-history version of each note it changes, and <b>Undo the last “Fix safe issues in all notes”</b> takes the fixes out again later, keeping anything written since.</div>
             <div><span class="write-hint write-readability">Tinted</span></div><div>A sentence that's hard to read for the reading age you set.</div>
           </div>
         </section>
@@ -452,6 +452,15 @@
     </div>
     <div id="gr-results" class="gr-results"></div>
     <div class="actions"><span class="muted" id="gr-summary"></span><span class="spacer"></span><button class="btn" value="cancel">Close</button><button type="button" class="btn primary" id="gr-go" disabled>Replace</button></div>
+  </form>
+</dialog>
+
+<dialog id="fixall-dialog" class="modal wide">
+  <form method="dialog">
+    <h2>Fix safe issues in all notes</h2>
+    <p class="muted">Every change with one clear answer, as in a single note: not spelling, and nothing is deleted. Rates notes and the vocabulary note are left out. Untick a note to leave it as it is.</p>
+    <div id="fa-results" class="gr-results"></div>
+    <div class="actions"><span class="muted" id="fa-summary"></span><span class="spacer"></span><button class="btn" value="cancel">Close</button><button type="button" class="btn primary" id="fa-go" disabled>Fix</button></div>
   </form>
 </dialog>
 
