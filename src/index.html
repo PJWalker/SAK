@@ -427,6 +427,15 @@
     <div class="actions"><button type="button" class="btn" id="hist-copy">Copy text</button><span class="spacer"></span><button class="btn">Close</button><button type="button" class="btn primary" id="hist-restore">Restore this version</button></div>
   </form>
 </dialog>
+<dialog id="compare-dialog" class="modal wide compare">
+  <form method="dialog">
+    <h2 id="cmp-title">Compare notes</h2>
+    <p class="muted" id="cmp-intro"></p>
+    <div id="cmp-legend" class="cmp-legend"></div>
+    <div id="cmp-view" class="hist-view cmp-view"></div>
+    <div class="actions"><button type="button" class="btn ghost" id="cmp-notdupe">Not a duplicate</button><span class="spacer"></span><button type="button" class="btn" id="cmp-back" hidden>Back</button><button class="btn">Close</button><button type="button" class="btn primary" id="cmp-merge">Merge…</button></div>
+  </form>
+</dialog>
 <dialog id="list-dialog" class="modal wide">
   <form method="dialog">
     <h2 id="list-title"></h2>

@@ -18,7 +18,7 @@ import { Importer } from './importers/index.js';
 import { parseMht } from './importers/mht.js';
 import { ratesFromHtml, tablesFromText, buildRatesNote, diffRates, pageTitle, guideSections } from './rates.js';
 import { drawGraph } from './graph.js';
-import { merge3 } from './merge.js';
+import { merge3, compareBlocks, mergeBlocks } from './merge.js';
 import { extractSection, mergeLinked, headingsOf } from './refactor.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
 import { Calc, isMathLang, setRefResolver, scanValues, codeRanges } from './calc.js';
@@ -2585,8 +2585,8 @@ function renderNoteMeta() {
   banners.querySelector('[data-kind="dupe"]')?.remove();
   if (dupe) {
     const other = dupe.a === cur.path ? dupe.b : dupe.a;
-    banner('dupe', [h('b', {}, 'Possible duplicate. '), `Most of this note’s wording is also in “${titleOf(other)}” (${Math.round(dupe.score * 100)}% overlap).`], [
-      ['Open it', () => openNote(other)], ['Merge into it', () => mergeNotes(cur.path, other), true], ['Not a duplicate', () => { state.dismissed.dupes.push([dupe.a, dupe.b].sort().join('|')); saveMetaSoon(); }],
+    banner('dupe', ['Potential duplicate of ', h('a', { class: 'b-link', href: '#', title: `${Math.round(dupe.score * 100)}% of the wording overlaps`, onclick: (e) => { e.preventDefault(); openNote(other); } }, titleOf(other)), ' –'], [
+      ['Compare', () => openCompare(cur.path, other), true], ['Not a duplicate', () => dismissDupe(cur.path, other)],
     ]);
   }
 }
@@ -2748,7 +2748,7 @@ function checkDuplicates(paths) {
   for (const p of paths) { const m = bestMatch(p); if (m && addDupe(p, m.path, m.score)) { found++; first ||= [p, m.path]; } }
   if (!found) return;
   renderNoteMeta();
-  if (found === 1) toast(`“${titleOf(first[0])}” looks like a duplicate of “${titleOf(first[1])}”`, { action: 'Compare', onAction: () => openNote(first[0]), ms: 8000 });
+  if (found === 1) toast(`“${titleOf(first[0])}” looks like a duplicate of “${titleOf(first[1])}”`, { action: 'Compare', onAction: () => openCompare(first[0], first[1]), ms: 8000 });
   else toast(`${found} new notes look like duplicates of existing ones`, { action: 'Review', onAction: () => openDupes(), ms: 8000 });
 }
 async function findAllDuplicates() {
@@ -2765,34 +2765,135 @@ async function findAllDuplicates() {
 }
 function openDupes() {
   const list = state.dupes.filter((d) => !isDupeDismissed(d) && state.index.notes.has(d.a) && state.index.notes.has(d.b)).sort((x, y) => y.score - x.score);
-  listDialog('Possible duplicates', 'Pairs of notes that say almost the same thing. Merging keeps both texts in one note and adds the other title as an alias, so old links still work.', list.map((d) => {
+  listDialog('Possible duplicates', 'Pairs of notes that say almost the same thing. Compare shows the differences and lets you merge them into one note.', list.map((d) => {
     const row = h('div', { class: 'lrow' },
       h('div', { class: 'l-main' }, h('div', { class: 't' }, `${titleOf(d.a)}  ↔  ${titleOf(d.b)}`), h('div', { class: 'p' }, `${Math.round(d.score * 100)}% of the wording overlaps`)),
       h('div', { class: 'l-act' },
         h('button', { class: 'btn', onclick: () => { $('#list-dialog').close(); openNote(d.a); } }, 'Open'),
-        h('button', { class: 'btn', onclick: async () => { $('#list-dialog').close(); await mergeNotes(d.a, d.b); } }, 'Merge'),
-        h('button', { class: 'btn ghost', onclick: () => { state.dismissed.dupes.push([d.a, d.b].sort().join('|')); saveMetaSoon(); row.remove(); } }, 'Not a duplicate')));
+        h('button', { class: 'btn primary', onclick: () => { $('#list-dialog').close(); openCompare(d.a, d.b); } }, 'Compare'),
+        h('button', { class: 'btn ghost', onclick: () => { dismissDupe(d.a, d.b); row.remove(); } }, 'Not a duplicate')));
     return row;
   }));
 }
-/** Merge note `from` into note `into`: body appended, front matter lists combined, `from`'s title becomes an alias, `from` goes to .trash. */
-async function mergeNotes(from, into) {
+function dismissDupe(a, b) {
+  const key = [a, b].sort().join('|');
+  if (!state.dismissed.dupes.includes(key)) state.dismissed.dupes.push(key);
+  saveMetaSoon();
+  if (state.current?.path === a || state.current?.path === b) $('#note-banner [data-kind="dupe"]')?.remove();
+}
+/** Which of two duplicates to keep by default: the one more notes link to, else `b` (usually the older note). */
+const defaultKeep = (a, b) => (state.index.backlinks(a).length > state.index.backlinks(b).length ? a : b);
+
+/** Side-by-side differences between two notes (body text), with an option to merge them. */
+async function openCompare(a, b) {
   await saveNow();
-  const a = splitFrontmatter((await state.vault.readTextOrNull(from)) ?? state.index.text.get(from) ?? '');
+  const read = async (p) => (await state.vault.readTextOrNull(p)) ?? state.index.text.get(p) ?? '';
+  const [ta, tb] = [await read(a), await read(b)];
+  const fa = splitFrontmatter(ta), fb = splitFrontmatter(tb);
+  const blocks = compareBlocks(fa.body.replace(/\s*$/, ''), fb.body.replace(/\s*$/, ''));
+  const picks = blocks.map(() => ({ a: true, b: true }));
+  const name = { a: titleOf(a), b: titleOf(b) };
+  const d = $('#compare-dialog'), view = $('#cmp-view');
+  let merging = false, keep = defaultKeep(a, b) === a ? 'a' : 'b';
+  const diffs = blocks.filter((x) => !x.same).length;
+  const line = (cls, text) => h('div', { class: 'hist-line ' + cls }, h('span', { class: 'hist-sign' }, cls === 'cmp-a' ? '1' : cls === 'cmp-b' ? '2' : ''), text || ' ');
+  const swatch = (side) => h('span', { class: 'cmp-sw cmp-' + side }, side === 'a' ? '1' : '2');
+  const render = () => {
+    $('#cmp-title').textContent = merging ? 'Merge notes' : 'Compare notes';
+    $('#cmp-intro').textContent = merging
+      ? 'Untick any lines you don’t want. Text both notes share is kept once. Tags, aliases and client phrasings from both are combined, links to the other note are changed to point at the kept one, and the other note goes to the Trash (you can undo).'
+      : diffs ? `${diffs} place${diffs > 1 ? 's' : ''} where the wording differs. Text both notes share is shown plainly.` : 'The two notes have the same text.';
+    const legend = merging
+      ? [h('span', {}, 'Keep the name:'), ...['a', 'b'].map((side) => h('label', { class: 'cmp-keep' }, h('input', { type: 'radio', name: 'cmp-keep', checked: keep === side, onchange: () => { keep = side; render(); } }), swatch(side), ` “${name[side]}”`))]
+      : ['a', 'b'].map((side) => h('span', { class: 'cmp-name' }, swatch(side), ` Only in “${name[side]}”`));
+    $('#cmp-legend').replaceChildren(...legend);
+    const rows = [];
+    blocks.forEach((bl, i) => {
+      if (bl.same) {
+        const n = bl.same.length, first = i === 0, last = i === blocks.length - 1, ctx = 2;
+        if (merging || n <= ctx * 2 + 1) { for (const t of bl.same) rows.push(line('', t)); return; }
+        if (!first) for (const t of bl.same.slice(0, ctx)) rows.push(line('', t));
+        rows.push(h('div', { class: 'hist-line gap' }, `${n - (first ? 0 : ctx) - (last ? 0 : ctx)} matching lines`));
+        if (!last) for (const t of bl.same.slice(n - ctx)) rows.push(line('', t));
+        return;
+      }
+      const order = merging && keep === 'b' ? ['b', 'a'] : ['a', 'b'];
+      if (!merging) { for (const side of order) for (const t of bl[side]) rows.push(line('cmp-' + side, t)); return; }
+      const box = h('div', { class: 'cmp-block' });
+      for (const side of order) {
+        if (!bl[side].length) continue;
+        const part = h('div', { class: 'cmp-part' + (picks[i][side] ? '' : ' off') });
+        part.append(h('label', { class: 'cmp-pick' }, h('input', { type: 'checkbox', checked: picks[i][side], onchange: (e) => { picks[i][side] = e.target.checked; part.classList.toggle('off', !e.target.checked); } }), swatch(side), ` Keep from “${name[side]}”`), ...bl[side].map((t) => line('cmp-' + side, t)));
+        box.append(part);
+      }
+      rows.push(box);
+    });
+    view.replaceChildren(...rows);
+    $('#cmp-merge').textContent = merging ? `Merge into “${name[keep]}”` : 'Merge…';
+    $('#cmp-back').hidden = !merging;
+    $('#cmp-notdupe').hidden = merging;
+  };
+  $('#cmp-back').onclick = () => { merging = false; render(); };
+  $('#cmp-notdupe').onclick = () => { dismissDupe(a, b); d.close(); toast('Marked as not a duplicate'); };
+  $('#cmp-merge').onclick = async () => {
+    if (!merging) { merging = true; render(); view.scrollTop = 0; return; }
+    const [kp, gp] = keep === 'a' ? [a, b] : [b, a];
+    const body = mergeBlocks(blocks, picks, keep);
+    d.close();
+    await mergeNotes(gp, kp, { body, expect: { [a]: ta, [b]: tb } });
+  };
+  render();
+  if (!d.open) d.showModal();
+}
+window.__sakCompare = { openCompare, dismissDupe }; // for tests
+/**
+ * Merge note `from` into note `into`. Front matter lists are combined and `from`'s title becomes an alias.
+ * With `body` (from the compare view) that text replaces `into`'s body; without it `from`'s body is appended.
+ * Links to `from` are pointed at `into`, and `from` goes to the Trash. Undo puts everything back.
+ */
+async function mergeNotes(from, into, { body, expect } = {}) {
+  await saveNow();
+  const fromText = (await state.vault.readTextOrNull(from)) ?? state.index.text.get(from) ?? '';
+  const intoText = (await state.vault.readTextOrNull(into)) ?? state.index.text.get(into) ?? '';
   const fromTitle = titleOf(from), intoTitle = titleOf(into);
+  // the compare view showed one version of each; if either changed since, don't merge from stale text
+  if (expect && (expect[from] !== fromText || expect[into] !== intoText)) return toast('One of the notes changed since you compared them. Compare again to see the latest text.', { bad: true });
+  const a = splitFrontmatter(fromText);
+  const wasOpen = state.current && (state.current.path === from || state.current.path === into);
+  if (wasOpen) showEmpty();
+  const fromNames = namesOf(from);
+  let stale = false;
   const out = await state.vault.editNote(into, (text) => {
+    if (expect && text !== intoText) { stale = true; return text; }
     const b = splitFrontmatter(text);
     const data = { ...b.data };
     for (const k of ['tags', 'aliases', 'phrasings']) data[k] = [...new Set([...listOf(b.data[k]), ...listOf(a.data[k])])];
     data.aliases = [...new Set([...data.aliases, fromTitle])].filter((x) => x !== intoTitle);
-    return joinFrontmatter(data, b.body.replace(/\s*$/, '\n') + `\n## Merged from “${fromTitle}”\n\n` + a.body.trim() + '\n');
+    for (const k of ['tags', 'aliases', 'phrasings']) if (!data[k].length && !(k in b.data)) delete data[k];
+    const merged = body != null ? body.replace(/\s*$/, '\n') : b.body.replace(/\s*$/, '\n') + `\n## Merged from “${fromTitle}”\n\n` + a.body.trim() + '\n';
+    return joinFrontmatter(data, merged);
   });
-  if (out == null) return toast(`Couldn't merge: “${intoTitle}” changed on disk meanwhile. Try again.`, { bad: true });
+  if (out == null || stale) { if (wasOpen) await openNote(into); return toast(`Couldn't merge: “${intoTitle}” changed on disk meanwhile. Try again.`, { bad: true }); }
   state.index.set(into, out);
+  // [[links]] and {{values}} that pointed at the removed note now point at the kept one
+  const changes = await relinkNotes((t) => t.replace(WIKI_RE, (all, bang, target, head, label) => (fromNames.has(target.trim().toLowerCase()) ? `${bang}[[${intoTitle}${head || ''}${relabel(label)}]]` : all))
+    .replace(/\{\{([^{}#\n]+)#/g, (all, target) => (fromNames.has(target.trim().toLowerCase()) ? `{{${intoTitle}#` : all)), new Set([from]));
   state.dupes = state.dupes.filter((d) => d.a !== from && d.b !== from);
-  await del(from, false);
+  const trashed = await state.vault.trash(from);
+  await scan(); renderTree();
   await openNote(into);
-  toast(`Merged into “${titleOf(into)}”. Review the “Merged from” section.`);
+  const links = changes.filter((c) => c.path !== into).length;
+  toast(`Merged “${fromTitle}” into “${intoTitle}”${links ? ` and updated links in ${links} note${links > 1 ? 's' : ''}` : ''}${body == null ? '. Review the “Merged from” section.' : ''}`, {
+    action: 'Undo', ms: 12000,
+    onAction: async () => {
+      if (state.current?.path === into) showEmpty();
+      await state.vault.restore(trashItem(from, trashed));
+      await undoRelinks(changes);
+      await state.vault.editNote(into, (t) => (t === out || changes.some((c) => c.path === into && c.after === t) ? intoText : t)).catch(() => {});
+      await scan(); renderTree();
+      await openNote(into);
+    },
+  });
 }
 
 // ---------------------------------------------------------------- embeds & values

@@ -151,10 +151,52 @@ await step('duplicate check on a new note + merge', async () => {
   await open('Admin/Updating an address.md');
   await page.waitForSelector('.banner.dupe');
   await page.screenshot({ path: shots + '/f10-duplicate.png' });
-  await ev(() => [...document.querySelectorAll('.banner.dupe .btn')].find((b) => b.textContent === 'Merge into it').click());
+  const bt = await ev(() => document.querySelector('.banner.dupe').textContent);
+  if (!/^Potential duplicate of Change of address –\s*Compare\s*Not a duplicate$/.test(bt.replace(/\s+/g, ' ').trim())) throw new Error('banner: ' + bt);
+  // a note linking to the duplicate, to check links are moved over
+  await write('Admin/Links here.md', 'See [[Updating an address]] and [[Updating an address#Answer|how]].\n');
+  await open('Admin/Updating an address.md');
+  await page.waitForSelector('.banner.dupe');
+  await ev(() => [...document.querySelectorAll('.banner.dupe .btn')].find((b) => b.textContent === 'Compare').click());
+  await page.waitForSelector('#compare-dialog[open]');
+  await page.screenshot({ path: shots + '/f10b-compare.png' });
+  await page.click('#cmp-merge');
+  await page.waitForSelector('#cmp-legend input');
+  // more notes link to the new one, so it's offered as the one to keep; keep the original instead
+  await ev(() => [...document.querySelectorAll('#cmp-legend input')][1].click());
+  await page.screenshot({ path: shots + '/f10c-merge.png' });
+  await page.click('#cmp-merge');
   await page.waitForFunction(() => __sak.current?.path === 'Admin/Change of address.md' && !__sak.index.notes.has('Admin/Updating an address.md'));
   const t = await ev(() => __sak.index.text.get('Admin/Change of address.md'));
-  if (!/aliases:[\s\S]*Updating an address/.test(t) || !t.includes('Merged from')) throw new Error(t);
+  if (!/aliases:[\s\S]*Updating an address/.test(t) || !t.includes('Online account, app, or phone. Confirm identity first.') || t.includes('Merged from')) throw new Error(t);
+  if ((t.match(/Online account/g) || []).length !== 1) throw new Error('shared text doubled: ' + t);
+  const l = await ev(() => __sak.index.text.get('Admin/Links here.md'));
+  if (l !== 'See [[Change of address]] and [[Change of address#Answer|how]].\n') throw new Error('links: ' + l);
+  await page.screenshot({ path: shots + '/f10d-merged.png' });
+});
+
+await step('compare: pick lines, undo merge', async () => {
+  await write('Admin/Proof of ID.md', '## Answer\nAsk for two documents.\nCheck the photo.\nRecord the outcome in the system and note the time it was done.\n');
+  await write('Admin/Identity documents.md', '## Answer\nAsk for three documents.\nCheck the photo.\nRecord the outcome in the system and note the time it was done.\n');
+  await ev(() => __sakCompare.openCompare('Admin/Proof of ID.md', 'Admin/Identity documents.md'));
+  await page.waitForSelector('#compare-dialog[open]');
+  const legend = await ev(() => document.querySelector('#cmp-legend').textContent);
+  if (!legend.includes('Only in “Proof of ID”')) throw new Error(legend);
+  await page.screenshot({ path: shots + '/f10f-compare-diff.png' });
+  await page.click('#cmp-merge');
+  // keep "Proof of ID", drop its own "two documents" line
+  await ev(() => [...document.querySelectorAll('#cmp-legend input')][0].click());
+  await ev(() => { const p = [...document.querySelectorAll('.cmp-pick')].find((x) => x.textContent.includes('Proof of ID')); p.querySelector('input').click(); });
+  await page.screenshot({ path: shots + '/f10e-merge-pick.png' });
+  if (!/Merge into “Proof of ID”/.test(await ev(() => document.querySelector('#cmp-merge').textContent))) throw new Error('button');
+  await page.click('#cmp-merge');
+  await page.waitForFunction(() => !__sak.index.notes.has('Admin/Identity documents.md'));
+  const t = await ev(() => __sak.index.text.get('Admin/Proof of ID.md'));
+  if (t.includes('two documents') || !t.includes('three documents')) throw new Error(t);
+  await ev(() => [...document.querySelectorAll('.toast button')].filter((b) => b.textContent === 'Undo').pop().click());
+  await page.waitForFunction(() => __sak.index.notes.has('Admin/Identity documents.md'));
+  const back = await ev(() => __sak.index.text.get('Admin/Proof of ID.md'));
+  if (!back.includes('two documents') || back.includes('aliases')) throw new Error('undo: ' + back);
 });
 
 await step('rename updates {{value}} references', async () => {
