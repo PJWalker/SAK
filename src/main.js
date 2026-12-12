@@ -9,7 +9,7 @@ import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
 import { Reranker } from './rerank.js';
-import { aiReady, aiStatus, aiRecheck, aiDownload, aiJson, PHRASING_SYSTEM, PHRASING_SCHEMA, phrasingPrompt, tidyPhrasings, mergePhrasings, REWRITE_SYSTEM, REWRITE_SCHEMA, rewritePrompt, tidyRewrites, passages, ANSWER_SYSTEM, ANSWER_SCHEMA, answerPrompt } from './ai.js';
+import { rewriterStatus, rewriteText, REWRITE_STYLES, aiReady, aiStatus, aiRecheck, aiDownload, aiJson, PHRASING_SYSTEM, PHRASING_SCHEMA, phrasingPrompt, tidyPhrasings, mergePhrasings, REWRITE_SYSTEM, REWRITE_SCHEMA, rewritePrompt, tidyRewrites, passages, ANSWER_SYSTEM, ANSWER_SCHEMA, answerPrompt } from './ai.js';
 import { hash as hashText } from './search.js';
 import { parseValueRef, lookupValue, embedMarkdown, embedCatalog, findSection, parseTables, valueRefFor } from './embeds.js';
 import { VOCAB_STARTER, slugTag, normPhrase } from './vocab.js';
@@ -239,6 +239,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => ap
 // ---------------------------------------------------------------- boot
 async function boot() {
   aiStatus().then((st) => { aiState = st; });
+  rewriterStatus().then((st) => { rwState = st; });
   if (IS_POPUP) return bootPopup();
   $('#welcome').hidden = false;
   if (!Vault.supported()) {
@@ -1884,6 +1885,7 @@ const COMMANDS = [
   ['alias', 'Add an alias to this note', '', () => runCommand('alias')],
   ['phrasing', 'Add a client phrasing to this note', '', () => runCommand('phrasing')],
   ['vocab', 'Edit vocabulary (synonyms, acronyms, lay terms)', '', () => openVocabulary()],
+  ...Object.entries(REWRITE_STYLES).map(([k, v]) => ['rewrite-' + k, v.label + ' the selected text (on-device model)', '', () => rewriteSelection(k)]),
   ['aiphrasings', 'Write client phrasings for notes that have none from the on-device model', '', () => aiPhrasingsAll(false)],
   ['aiphrasingsnote', 'Rewrite this note’s client phrasings (on-device model)', '', () => state.current && writeAiPhrasings(state.current.path, { force: true }).then((ok) => !ok && toast(aiState === 'available' ? 'No new phrasings for this note' : aiStatusText(aiState), { ms: 6000 }))],
   ['gaps', 'Search gaps: searches that found nothing', '', () => openGaps()],
@@ -2438,10 +2440,11 @@ function aiStatusText(st) {
 async function renderAiStatus(recheck = false) {
   if (recheck) { aiRecheck(); $('#ai-status').textContent = 'Checking…'; }
   aiState = await aiStatus();
-  $('#ai-status').textContent = aiStatusText(aiState).replace(' (Settings › General)', '');
+  rwState = await rewriterStatus(recheck);
+  $('#ai-status').textContent = aiStatusText(aiState).replace(' (Settings › General)', '') + (rwState === 'unavailable' ? ' Rewriting: not available (Rewriter API flag).' : rwState === 'available' ? ' Rewriting: ready.' : ' Rewriting: downloads on first use.');
   $('#ai-download').hidden = aiState !== 'downloadable' && aiState !== 'downloading';
   $('#ai-download').disabled = aiDownloading;
-  $('#set-ai').disabled = aiState !== 'available'; // usable only once the model is on this PC
+  $('#set-ai').disabled = aiState !== 'available' && rwState === 'unavailable'; // usable only once the model is on this PC
 }
 let aiDownloading = false;
 async function downloadAiModel() {
@@ -2530,6 +2533,35 @@ async function pointToAnswer(path, q) {
   flashPassage(re, raw.length + p.start);
   $('#pane-edit').classList.add('answer-flash');
 }
+// 4. Rewrite the selected text (Edge's Rewriter API). Replaces the selection; Ctrl+Z undoes it.
+let rwState = 'unavailable';
+let rewriting = false;
+async function rewriteSelection(style = 'plain') {
+  if (!state.current) return;
+  if (!prefs.ai) return toast('On-device AI is turned off in Settings › General');
+  if (rewriting) return toast('Already rewriting…');
+  rwState = await rewriterStatus();
+  if (rwState === 'unavailable') return toast('Rewriting isn’t available: turn on the Rewriter API in edge://flags (may be blocked on managed PCs).', { ms: 7000 });
+  let sel;
+  if (isRich()) sel = rich.selectionForRewrite();
+  else { const s = editor.selection(); sel = s.from === s.to ? null : { ...s, markdown: /\n/.test(s.text) }; }
+  if (!sel || !sel.text.trim()) return toast('Select some text to rewrite');
+  if (sel.text.length > 6000) return toast('That’s too much to rewrite at once: select a paragraph or two');
+  const before = docText();
+  rewriting = true;
+  const slow = setTimeout(() => { if (rewriting) $('#save-state').textContent = rwState === 'available' ? 'Rewriting…' : 'Downloading the model…'; }, 600);
+  let out;
+  try {
+    out = await rewriteText(sel.text, style, { markdown: sel.markdown, context: `From the note “${titleOf(state.current.path)}”.`, onProgress: (f) => { $('#save-state').textContent = `Downloading the model… ${Math.round(f * 100)}%`; } });
+  } finally { rewriting = false; clearTimeout(slow); $('#save-state').textContent = ''; }
+  if (!out) return toast('Couldn’t rewrite that. Try again, or select less text.', { bad: true });
+  if (docText() !== before) return toast('The note changed while rewriting, so nothing was replaced');
+  if (out === sel.text.trim()) return toast('No changes suggested');
+  if (isRich()) rich.replaceRewrite(sel, out);
+  else editor.replaceRange(sel.from, sel.to, out, true);
+  toast('Rewritten: Ctrl+Z to undo');
+}
+
 function dotVec(a, b) { if (!a || !b) return 0; let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
 
 // ---------------------------------------------------------------- learning search
@@ -3315,6 +3347,7 @@ function editorMenu(e, info) {
     { label: head ? `Copy link to “${head.text}”` : 'Copy link to this section', disabled: !head, run: () => copyText(`[[${titleOf(cur)}#${head.text}]]`) },
     { label: 'Link all mentions in this note', run: () => runCommand('autolink') },
   ] });
+  if (prefs.ai && rwState !== 'unavailable') items.push({ label: 'Rewrite', disabled: !hasSel, sub: Object.entries(REWRITE_STYLES).map(([k, v]) => ({ label: k === 'plain' ? 'Rewrite' : v.label.replace('Rewrite ', '').replace(/^./, (c) => c.toUpperCase()), run: () => rewriteSelection(k) })) });
   items.push(null, { label: 'Find and replace…', key: 'Ctrl+H', run: () => openFind(true) });
   showMenu(e, items);
 }
@@ -4419,4 +4452,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { writeAiPhrasings, aiPhrasingsAll, pointToAnswer, aiPending: () => aiPending, fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { rewriteSelection, writeAiPhrasings, aiPhrasingsAll, pointToAnswer, aiPending: () => aiPending, fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

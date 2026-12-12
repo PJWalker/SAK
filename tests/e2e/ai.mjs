@@ -18,6 +18,13 @@ const step = async (name, fn) => { try { await fn(); console.log('ok  ', name); 
 // carries zero-width characters, as a watermark would.
 function fakeModel() {
   window.__aiCalls = [];
+  window.Rewriter = {
+    availability: async () => 'available',
+    create: async (opts) => ({
+      destroy() {},
+      async rewrite(text) { window.__rwOpts = opts; return '\u200B\u034F\u2060\u200B' + text.replace(/customer/g, 'client') + '\u200B\u034F\u2060\u200B'; },
+    }),
+  };
   window.LanguageModel = {
     availability: async () => 'available',
     create: async ({ initialPrompts }) => {
@@ -117,6 +124,42 @@ async function openApp(withModel) {
     await page.waitForFunction(() => document.querySelector('#pane-edit.answer-flash') && /To lift the suspension/.test(window.getSelection().toString() + (document.querySelector('.find-cur')?.closest('p')?.textContent || '')), null, { timeout: 8000 });
     await page.screenshot({ path: shots + '/ai-03-answer.png' });
   });
+  const selectPara = () => ev(() => { const ed = __sakTest.rich().editor; let from = null, to = null; ed.state.doc.descendants((n, pos) => { if (from == null && n.isTextblock && /Check the customer/.test(n.textContent)) { from = pos + 1; to = pos + 1 + n.content.size; } }); ed.commands.setTextSelection({ from, to }); });
+  await step('rewrite selection in WYSIWYG (one paragraph) and undo', async () => {
+    await ev(() => __sakTest.openNote('Payment suspension.md'));
+    await page.waitForFunction(() => __sak.current?.path === 'Payment suspension.md');
+    await page.click('.ProseMirror p:has-text("Check the customer")', { button: 'right' });
+    await page.waitForSelector('.menu');
+    if (!(await ev(() => [...document.querySelectorAll('.menu button')].some((b) => /^Rewrite/.test(b.textContent))))) throw new Error('no Rewrite in menu');
+    await page.keyboard.press('Escape');
+    await selectPara();
+    await ev(() => __sakTest.rewriteSelection('shorter'));
+    await page.waitForFunction(() => /Check the client's record/.test(__sakTest.docText()));
+    const t = await ev(() => __sakTest.docText());
+    if (/[\u200B\u034F\u2060]/.test(t)) throw new Error('watermark kept');
+    if (!/A payment is suspended when a customer/.test(t)) throw new Error('other paragraph changed');
+    if ((await ev(() => __rwOpts.length)) !== 'shorter') throw new Error('length option not passed');
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => /Check the customer's record/.test(__sakTest.docText()));
+  });
+  await step('rewrite across paragraphs in WYSIWYG keeps paragraphs', async () => {
+    await ev(() => { const ed = __sakTest.rich().editor; let from = null, to = null; ed.state.doc.descendants((n, pos) => { if (n.isTextblock && /Check the customer/.test(n.textContent)) from = pos + 3; if (n.isTextblock && /To lift/.test(n.textContent)) to = pos + 8; }); ed.commands.setTextSelection({ from, to }); });
+    await ev(() => __sakTest.rewriteSelection('plain'));
+    await page.waitForFunction(() => /have the client report/.test(__sakTest.docText()));
+    const t = await ev(() => __sakTest.docText());
+    if (!/\n\nCheck the client's record[^\n]*\n\nTo lift the suspension, have the client report[^\n]*\n\nEscalate/.test(t)) throw new Error(JSON.stringify(t));
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => /have the customer report/.test(__sakTest.docText()));
+  });
+  await step('rewrite a multi-paragraph selection in Code mode', async () => {
+    await ev(() => __sakTest.setMode('code'));
+    await page.waitForFunction(() => !!document.querySelector('.cm-editor'));
+    await ev(() => { const e = __sakTest.ed(); const t = __sakTest.docText(); const a = t.indexOf('Check the customer'); const b = t.indexOf('debt hold.') + 'debt hold.'.length; e.view.dispatch({ selection: { anchor: a, head: b } }); });
+    await ev(() => __sakTest.rewriteSelection('formal'));
+    await page.waitForFunction(() => /Check the client's record[\s\S]*have the client report/.test(__sakTest.docText()));
+    if ((await ev(() => __rwOpts.format)) !== 'markdown') throw new Error('multi-line not sent as markdown');
+    await ev(() => __sakTest.setMode('rich'));
+  });
   await ctx.close();
 }
 
@@ -134,6 +177,11 @@ async function openApp(withModel) {
     await page.waitForFunction(() => /not available/.test(document.querySelector('#ai-status').textContent));
     if (!(await page.isDisabled('#set-ai'))) throw new Error('AI checkbox enabled without a model');
     if (await page.isDisabled('#set-rerank')) throw new Error('rerank disabled though sak-models.js is present');
+    await page.keyboard.press('Escape');
+    await ev(() => __sakTest.openNote('Payment suspension.md'));
+    await page.click('.ProseMirror p:has-text("Check the customer")', { button: 'right' });
+    await page.waitForSelector('.menu');
+    if (await ev(() => [...document.querySelectorAll('.menu button')].some((b) => /^Rewrite/.test(b.textContent)))) throw new Error('Rewrite shown without the API');
   });
   await ctx.close();
 }

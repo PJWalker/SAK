@@ -873,6 +873,25 @@ export function createRichEditor(parent, ctx) {
       (dom.nodeType === 1 ? dom : dom.parentElement)?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     },
     destroy: () => editor.destroy(),
+    /**
+     * The selection, ready to rewrite: inside one paragraph it's plain text;
+     * across blocks it's widened to whole blocks and given as Markdown.
+     */
+    selectionForRewrite() {
+      const { state } = editor;
+      let { from, to, $from, $to } = state.selection;
+      if (from === to) return null;
+      if ($from.sameParent($to) && $from.parent.isTextblock) return { from, to, text: state.doc.textBetween(from, to, ' '), markdown: false };
+      from = $from.depth ? $from.before(1) : from;
+      to = $to.depth ? $to.after(1) : to;
+      let text;
+      try { text = editor.markdown.serialize(state.doc.cut(from, to).toJSON()); } catch { text = state.doc.textBetween(from, to, '\n\n'); }
+      return { from, to, text, markdown: true };
+    },
+    replaceRewrite(sel, out) {
+      if (!sel.markdown) { editor.view.dispatch(editor.state.tr.insertText(out, sel.from, sel.to)); editor.commands.setTextSelection({ from: sel.from, to: sel.from + out.length }); editor.commands.focus(); return; }
+      editor.chain().focus().insertContentAt({ from: sel.from, to: sel.to }, out, { contentType: 'markdown' }).run();
+    },
     /** Selection: {from, to, text} in document positions. */
     selection() { const { from, to } = editor.state.selection; return { from, to, text: editor.state.doc.textBetween(from, to, ' ') }; },
     /** The link at the cursor: a [[wiki link]] node or a link mark. Ranges are document positions. */

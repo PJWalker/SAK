@@ -69,10 +69,15 @@ export function aiJson(system, prompt, schema, { signal, timeout = 45000 } = {})
 export function cleanText(s) {
   return String(s ?? '')
     .normalize('NFKC')
-    .replace(/[­᠎​-‏‪-‮⁠-⁯﻿︀-️]/g, '')
+    .replace(/[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFE00-\uFE0F]/g, '')
     .replace(/[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** Remove only the invisible characters (watermark U+200B U+034F U+2060 U+200B and the like), keeping line breaks and spacing. */
+export function stripMarks(s) {
+  return String(s ?? '').replace(/[\u00AD\u034F\u180E\u200B-\u200F\u2060-\u2064\uFEFF]/g, '').replace(/[\u{E0000}-\u{E007F}]/gu, '');
 }
 
 /** Parse JSON from a model reply, tolerating code fences or text around it. */
@@ -177,4 +182,47 @@ export const ANSWER_SYSTEM = 'You find where a note answers a question. You get 
 
 export function answerPrompt(query, list) {
   return `Question: ${query}\n\nPassages:\n${list.map((p, i) => `[${i + 1}] ${p.text.replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}`;
+}
+
+// ---------------------------------------------------------------- rewrite the selection (Edge's Rewriter API)
+
+export const REWRITE_STYLES = {
+  plain: { label: 'Rewrite', opts: {} },
+  shorter: { label: 'Rewrite shorter', opts: { length: 'shorter' } },
+  formal: { label: 'Rewrite more formally', opts: { tone: 'more-formal' } },
+  casual: { label: 'Rewrite more casually', opts: { tone: 'more-casual' } },
+};
+
+let rwStatus = null;
+export async function rewriterStatus(recheck = false) {
+  if (recheck) rwStatus = null;
+  if (rwStatus) return rwStatus;
+  const R = globalThis.Rewriter;
+  if (!R?.availability) return (rwStatus = 'unavailable');
+  try { rwStatus = await R.availability({ expectedInputLanguages: ['en'], outputLanguage: 'en' }); } catch { try { rwStatus = await R.availability(); } catch { rwStatus = 'unavailable'; } }
+  return rwStatus;
+}
+
+/**
+ * Rewrite `text` with Edge's Rewriter. Must be called from a click or key press
+ * when the model still needs downloading. Returns the new text, or null.
+ */
+export async function rewriteText(text, style = 'plain', { markdown = false, context = '', signal, onProgress } = {}) {
+  const R = globalThis.Rewriter;
+  if (!R?.create) return null;
+  let rw;
+  try {
+    rw = await R.create({
+      ...REWRITE_STYLES[style]?.opts, format: markdown ? 'markdown' : 'plain-text',
+      sharedContext: 'Notes by an Australian Government service desk agent. Use Australian English. Keep every fact, figure, name and link exactly.',
+      expectedInputLanguages: ['en'], outputLanguage: 'en', signal,
+      monitor(m) { m.addEventListener('downloadprogress', (e) => onProgress?.(e.total ? e.loaded / e.total : e.loaded)); },
+    });
+    rwStatus = 'available';
+    const out = await rw.rewrite(text, { context, signal });
+    let clean = stripMarks(out).replace(/\r\n/g, '\n');
+    if (!markdown) clean = clean.trim();
+    else clean = clean.replace(/^\s+|\s+$/g, '');
+    return clean || null;
+  } catch { return null; } finally { try { rw?.destroy(); } catch { /* ignore */ } }
 }
