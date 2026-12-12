@@ -9,6 +9,8 @@ import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
 import { Reranker } from './rerank.js';
+import { aiReady, aiStatus, aiJson, PHRASING_SYSTEM, PHRASING_SCHEMA, phrasingPrompt, tidyPhrasings, mergePhrasings, REWRITE_SYSTEM, REWRITE_SCHEMA, rewritePrompt, tidyRewrites, passages, ANSWER_SYSTEM, ANSWER_SCHEMA, answerPrompt } from './ai.js';
+import { hash as hashText } from './search.js';
 import { parseValueRef, lookupValue, embedMarkdown, embedCatalog, findSection, parseTables, valueRefFor } from './embeds.js';
 import { VOCAB_STARTER, slugTag, normPhrase } from './vocab.js';
 import { marked } from 'marked';
@@ -86,7 +88,7 @@ function toast(msg, { action, onAction, bad, ms = 3800 } = {}) {
 const popupParams = (() => { const m = /^#popup=([^&]*)(?:&h=(.*))?$/.exec(location.hash); return m ? { path: decodeURIComponent(m[1]), heading: m[2] ? decodeURIComponent(m[2]) : null } : null; })();
 const IS_POPUP = !!popupParams;
 /** Settings that belong to this computer (the folder's settings live in .sak/settings.json). */
-const PREF_DEFAULTS = { pinsOpen: true, theme: 'system', fontSize: 16, uiFont: '', uiSize: 14, textFont: '', monoFont: '', monoSize: 14, accent: '', lineNumbers: false, keys: {}, rerank: true, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
+const PREF_DEFAULTS = { pinsOpen: true, theme: 'system', fontSize: 16, uiFont: '', uiSize: 14, textFont: '', monoFont: '', monoSize: 14, accent: '', lineNumbers: false, keys: {}, rerank: true, ai: true, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
 const prefs = { ...PREF_DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('sak.prefs') || '{}'); } catch { return {}; } })() };
 if (!localStorage.getItem('sak.prefs') && localStorage.getItem('sak.theme')) prefs.theme = localStorage.getItem('sak.theme');
 prefs.writing = { ...WRITING_DEFAULTS, ...(prefs.writing || {}) };
@@ -174,6 +176,7 @@ const state = {
   pins: [], // this person's pinned notes (same file)
   log: [], // search log, everyone's (.sak/search-log.<userId>.json)
   dismissed: { gaps: [], dupes: [], phrasings: [] },
+  ai: { notes: {} }, // this person's record of model-written phrasings (.sak/ai.<userId>.json)
   dupes: [], // [{a, b, score}]
   assetUrls: new Map(),
   popup: IS_POPUP,
@@ -235,6 +238,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => ap
 
 // ---------------------------------------------------------------- boot
 async function boot() {
+  aiStatus().then((st) => { aiState = st; });
   if (IS_POPUP) return bootPopup();
   $('#welcome').hidden = false;
   if (!Vault.supported()) {
@@ -1105,7 +1109,7 @@ async function openNote(path, { heading, offset, noHistory, focusTitle, column, 
     return;
   }
   if (!noHistory && state.current) { state.history.push(state.current.path); state.future = []; }
-  if (state.current) flushHistory(state.current.path);
+  if (state.current) { flushHistory(state.current.path); aiPhrasingsNow(state.current.path); }
   state.current = { path, text, base: text, lastModified, dirty: false, original: text, openedLM: lastModified };
   if (state.miller.on) renderColumns();
   updateNavButtons();
@@ -1206,6 +1210,7 @@ async function saveNow() {
       const slow = setTimeout(() => { if (state.current === cur) { $('#save-state').textContent = 'Saving…'; $('#save-state').classList.add('dirty'); } }, 1500);
       try { await writeWithMerge(cur, text); } finally { clearTimeout(slow); }
       recordHistorySoon(cur);
+      aiPhrasingsSoon(cur.path);
       if (state.current === cur && !cur.dirty) { $('#save-state').textContent = ''; $('#save-state').classList.remove('dirty'); }
     } catch (e) {
       // the vault already retried for several seconds; keep the text and try again on the next save
@@ -1731,7 +1736,8 @@ function renderInfo() {
   }
   box.append(h('div', { class: 'insp-h' }, 'Client phrasings', h('span', { class: 'n', title: 'Search finds this note for these words' }, listOf(n.data.phrasings).length)));
   const se = h('div', { class: 'tag-editor says' });
-  for (const sp of listOf(n.data.phrasings)) se.append(h('span', { class: 'chip phr' }, sp, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); editFrontmatter(cur.path, (d) => { d.phrasings = listOf(d.phrasings).filter((x) => x !== sp); }).then(renderInfo); } }, '×')));
+  const byAi = new Set(aiOwned(cur.path, listOf(n.data.phrasings)));
+  for (const sp of listOf(n.data.phrasings)) se.append(h('span', { class: 'chip phr' + (byAi.has(sp) ? ' ai' : ''), title: byAi.has(sp) ? 'Written by Edge’s on-device model. Remove it and it won’t come back.' : null }, sp, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); editFrontmatter(cur.path, (d) => { d.phrasings = listOf(d.phrasings).filter((x) => x !== sp); }).then(renderInfo); } }, '×')));
   const sinp = h('input', { placeholder: '+ how a client might say it' });
   sinp.onkeydown = (e) => { if (e.key === 'Enter' && sinp.value.trim()) addPhrasings(cur.path, [sinp.value.trim()]); };
   se.append(sinp);
@@ -1823,10 +1829,11 @@ const rerankSoon = debounce((q, res, idxs) => {
 
 /** The reranker lives in sak-models.js next to sak.html; without it search simply isn't re-ranked. */
 const hasRerankModel = () => !!document.getElementById('sak-rerank');
-function runSearch(reranked) {
+function runSearch(reranked, { reworded: fromRewrite } = {}) {
   const q = $('#search-input').value;
   const box = $('#search-results');
-  if (!reranked) { rerankSeq++; delete box.dataset.reranked; }
+  if (!reranked || fromRewrite) { rerankSeq++; delete box.dataset.reranked; }
+  if (!reranked) { reworded = null; rewriteCtl?.abort(); }
   box.replaceChildren();
   if (!q.trim()) { box.append(h('div', { class: 'hint' }, state.searchMode === 'semantic' ? 'Describe what you are looking for, in your own words.' : 'Type to search titles, tags and text.')); return; }
   if (state.searchMode !== 'keyword' && !state.embedder) box.append(h('div', { class: 'hint' }, 'Semantic model still loading: showing keyword matches.'));
@@ -1834,7 +1841,10 @@ function runSearch(reranked) {
   if (!reranked) trackQuery(q, res.length);
   box.classList.toggle('reranked', !!reranked);
   const idxs = new Map();
-  if (!res.length) { box.append(h('div', { class: 'hint' }, 'No matches.'), h('button', { class: 'btn', style: 'margin:6px 10px', onclick: () => newNote(undefined, q.trim(), null, [q.trim()]) }, `New note for “${q.trim()}”`)); return; }
+  const aiCanReword = !reranked && prefs.ai && aiState === 'available' && q.trim().length >= 3 && searchMissed(res);
+  if (aiCanReword) rewriteSoon(q, res);
+  if (reworded?.q === q) box.append(h('div', { class: 'hint ai-also', title: 'Edge’s on-device model suggested these words because your search didn’t match well' }, 'Also searched: ', ...reworded.alts.flatMap((a, i) => [i ? ' · ' : '', h('a', { href: '#', onclick: (e) => { e.preventDefault(); $('#search-input').value = a; runSearch(); } }, a)])));
+  if (!res.length) { box.append(h('div', { class: 'hint' }, 'No matches.'), ...(aiCanReword ? [h('div', { class: 'hint ai-wait' }, 'Trying other words…')] : []), h('button', { class: 'btn', style: 'margin:6px 10px', onclick: () => newNote(undefined, q.trim(), null, [q.trim()]) }, `New note for “${q.trim()}”`)); return; }
   const terms = [...new Set(res.flatMap((r) => r.kw?.terms || []))].filter((t) => t.length > 1);
   const termRe = terms.length ? new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi') : null;
   for (const r of res) {
@@ -1847,12 +1857,12 @@ function runSearch(reranked) {
     idxs.set(r.path, idx);
     const snip = state.index.snippet(r.path, Math.max(0, idx), 90);
     const sHtml = termRe ? esc(snip).replace(termRe, '<mark>$1</mark>') : esc(snip);
-    const badges = [r.kw ? h('span', { class: 'badge' }, 'text') : r.lex ? h('span', { class: 'badge' }, 'words') : null, r.sem ? h('span', { class: 'badge sem', title: `similarity ${r.sem.score.toFixed(2)}` }, 'meaning') : null];
+    const badges = [r.alt ? h('span', { class: 'badge alt', title: `Found by searching “${r.alt}”` }, 'reworded') : r.kw ? h('span', { class: 'badge' }, 'text') : r.lex ? h('span', { class: 'badge' }, 'words') : null, r.sem && !r.alt ? h('span', { class: 'badge sem', title: `similarity ${r.sem.score.toFixed(2)}` }, 'meaning') : null];
     const rank = res.indexOf(r);
-    box.append(h('div', { class: 'result', tabindex: '0', dataset: { path: r.path }, onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined, highlight: hl }); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
+    box.append(h('div', { class: 'result', tabindex: '0', dataset: { path: r.path }, onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined, highlight: hl }).then(() => pointToAnswer(r.path, q)); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
       h('div', { class: 't' }, titleOf(r.path), ...badges), h('div', { class: 'p' }, r.path), h('div', { class: 's', html: sHtml })));
   }
-  if (!reranked && prefs.rerank && hasRerankModel() && res.length > 1 && q.trim().length >= 3) rerankSoon(q, res, idxs);
+  if ((!reranked || fromRewrite) && prefs.rerank && hasRerankModel() && res.length > 1 && q.trim().length >= 3) rerankSoon(q, res, idxs);
 }
 
 // ---------------------------------------------------------------- palette
@@ -1874,6 +1884,8 @@ const COMMANDS = [
   ['alias', 'Add an alias to this note', '', () => runCommand('alias')],
   ['phrasing', 'Add a client phrasing to this note', '', () => runCommand('phrasing')],
   ['vocab', 'Edit vocabulary (synonyms, acronyms, lay terms)', '', () => openVocabulary()],
+  ['aiphrasings', 'Write client phrasings for notes that have none from the on-device model', '', () => aiPhrasingsAll(false)],
+  ['aiphrasingsnote', 'Rewrite this note’s client phrasings (on-device model)', '', () => state.current && writeAiPhrasings(state.current.path, { force: true }).then((ok) => !ok && toast(aiState === 'available' ? 'No new phrasings for this note' : aiStatusText(aiState), { ms: 6000 }))],
   ['gaps', 'Search gaps: searches that found nothing', '', () => openGaps()],
   ['review', 'Review queue: notes to re-check', '', () => openReviewQueue()],
   ['formatbar', 'Show or hide the formatting bar', '', () => toggleBar('formatBar', 'Formatting bar')],
@@ -2272,6 +2284,7 @@ async function loadMeta() {
     } catch { /* ignore a damaged file */ }
   }
   for (const { file } of await readAllUserMeta('search-log')) { try { state.log.push(...(JSON.parse(await file.text()) || []).map((x) => ({ ...x, mine: false }))); } catch { /* ignore */ } }
+  try { const f = await readUserMeta('ai'); state.ai = { notes: {}, ...(f ? JSON.parse(await f.text()) : {}) }; } catch { state.ai = { notes: {} }; }
   try { const f = await readUserMeta('search-log'); if (f) { const mine = JSON.parse(await f.text()) || []; const keys = new Set(mine.map((x) => x.t + x.q)); state.log = state.log.filter((x) => !keys.has(x.t + x.q)).concat(mine.map((x) => ({ ...x, mine: true }))); } } catch { /* ignore */ }
 }
 const saveMetaSoon = debounce(() => state.vault && writeUserMeta('usage', JSON.stringify({ usage: state.myUsage, dismissed: state.dismissed, pins: state.pins })), 1500);
@@ -2326,6 +2339,176 @@ function knownNames(path) {
   return new Set([n?.title, stem(path), ...(n?.aliases || []), ...listOf(n?.data.phrasings)].filter(Boolean).map(normPhrase));
 }
 
+// ---------------------------------------------------------------- on-device AI (Edge's built-in model, see ai.js)
+// All optional: when Edge's model isn't on this PC, nothing below runs or shows.
+let aiState = 'unavailable'; // Edge's model, checked once at start
+const aiOn = async () => prefs.ai && (await aiReady());
+const saveAiSoon = debounce(() => state.vault && writeUserMeta('ai', JSON.stringify(state.ai)), 2000);
+
+// 1. Client phrasings, written a minute after you stop editing a note (or when you leave it).
+const AI_PAUSE = 60000;
+const aiPending = new Map(); // path -> timer
+function aiPhrasingsSoon(path, ms = AI_PAUSE) {
+  if (!prefs.ai || !path?.endsWith('.md') || path === state.settings.vocabulary) return;
+  clearTimeout(aiPending.get(path));
+  aiPending.set(path, setTimeout(() => { aiPending.delete(path); writeAiPhrasings(path); }, ms));
+}
+/** Leaving a note with phrasings pending: write them now (once it's no longer open). */
+function aiPhrasingsNow(path) { if (aiPending.has(path)) aiPhrasingsSoon(path, 1500); }
+
+/** Phrasings the model wrote earlier that are still in the note. */
+const aiOwned = (path, current) => (state.ai.notes[path]?.added || []).filter((p) => current.includes(p));
+
+/**
+ * Ask the model how a client might ask about this note and store the answers in
+ * its `phrasings` front matter, replacing the model's earlier ones. Phrasings the
+ * person typed are kept; ones they removed are never suggested again.
+ */
+async function writeAiPhrasings(path, { force = false } = {}) {
+  if (!(await aiOn())) return false;
+  const text = state.index.text.get(path);
+  const n = state.index.notes.get(path);
+  if (text == null || !n) return false;
+  const { body } = splitFrontmatter(text);
+  const h = hashText(body.trim());
+  const rec = state.ai.notes[path] || {};
+  if (!force && rec.h === h) return false;
+  const plain = plainText(maskCode(body)).trim();
+  if (plain.length < 80) return false;
+  const busy = () => state.current?.path === path && (state.current.dirty || !isRich());
+  if (busy()) { aiPhrasingsSoon(path); return false; } // code mode: wait until the note is closed
+  const res = await aiJson(PHRASING_SYSTEM, phrasingPrompt(n.title, plain), PHRASING_SCHEMA);
+  if (!res) return false;
+  const now = state.index.notes.get(path);
+  if (!now || hashText(splitFrontmatter(state.index.text.get(path) || '').body.trim()) !== h) { aiPhrasingsSoon(path); return false; }
+  const current = listOf(now.data.phrasings);
+  const mine = aiOwned(path, current);
+  const rejected = new Set([...(rec.rejected || []), ...(rec.added || []).filter((p) => !current.includes(p))].map(normPhrase));
+  const known = new Set([now.title, stem(path), ...now.aliases, ...current.filter((p) => !mine.includes(p))].map(normPhrase));
+  const fresh = tidyPhrasings(res.phrasings, { known, rejected, key: normPhrase });
+  let added = mine;
+  const same = fresh.length === mine.length && fresh.every((p) => mine.includes(p));
+  if (fresh.length && !same) {
+    if (busy()) { aiPhrasingsSoon(path); return false; }
+    const edit = (d) => { const m = mergePhrasings(listOf(d.phrasings), mine, fresh); added = m.added; d.phrasings = m.phrasings; };
+    if (state.current?.path === path) {
+      // WYSIWYG keeps front matter outside the editor: change it without touching the text being read
+      const { data, body: b } = splitFrontmatter(docText());
+      edit(data);
+      const out = joinFrontmatter(data, b);
+      state.current.fm = splitFrontmatter(out).raw;
+      onEditorChange(out);
+    } else await editFrontmatter(path, edit);
+  }
+  state.ai.notes[path] = { h, added, rejected: [...rejected].slice(-60), t: Date.now() };
+  saveAiSoon();
+  if (state.current?.path === path) renderInspector();
+  return true;
+}
+
+let aiBatch = null;
+/** Palette: write client phrasings for every note the model hasn't read yet (or all, with `force`). */
+async function aiPhrasingsAll(force = false) {
+  const st = await aiStatus();
+  if (!prefs.ai) return toast('On-device AI is turned off in Settings › General');
+  if (st !== 'available') return toast(aiStatusText(st), { ms: 8000 });
+  if (aiBatch) return toast(`Already writing client phrasings: ${aiBatch.done} of ${aiBatch.total} notes`);
+  const paths = [...state.index.notes.keys()].filter((p) => p.endsWith('.md') && p !== state.settings.vocabulary && (force || !state.ai.notes[p]));
+  if (!paths.length) return toast('Every note already has client phrasings from the model');
+  aiBatch = { done: 0, total: paths.length, stop: false };
+  toast(`Writing client phrasings for ${paths.length} notes in the background…`, { action: 'Stop', onAction: () => { if (aiBatch) aiBatch.stop = true; } });
+  let wrote = 0;
+  try {
+    for (const p of paths) {
+      if (aiBatch.stop || !prefs.ai) break;
+      if (await writeAiPhrasings(p, { force })) wrote++;
+      aiBatch.done++;
+    }
+  } finally { aiBatch = null; }
+  toast(`Client phrasings written for ${wrote} ${wrote === 1 ? 'note' : 'notes'}`);
+}
+
+function aiStatusText(st) {
+  if (st === 'available') return 'Edge’s on-device model is ready on this PC.';
+  if (st === 'downloadable' || st === 'downloading') return 'Edge’s on-device model isn’t downloaded on this PC yet. SAK never downloads it; Edge does when another page or edge://on-device-internals asks for it.';
+  return 'Edge’s on-device model isn’t available here (it needs the Prompt API turned on in edge://flags, and may be blocked on managed PCs). Everything else works without it.';
+}
+
+// 2. Reword a search that missed: ask the model for the policy terms, search those too.
+const rewrites = new Map(); // query -> [alternative queries]
+let rewriteCtl = null;
+let reworded = null; // {q, alts} shown above the results
+/** A search "missed" when nothing matched, or nothing matched all the words typed. */
+const searchMissed = (res) => !res.length || !res.some((r) => r.kw && !r.kw.loose);
+function rewriteHints() {
+  const opens = (p) => state.usage[p]?.opens || 0;
+  const titles = [...state.index.notes.keys()].filter((p) => p !== state.settings.vocabulary).sort((a, b) => opens(b) - opens(a)).map((p) => state.index.notes.get(p).title);
+  return [...new Set(titles)];
+}
+const rewriteSoon = debounce(async (q, res) => {
+  rewriteCtl?.abort();
+  const ctl = (rewriteCtl = new AbortController());
+  if ($('#search-input').value !== q || !(await aiOn())) return;
+  let alts = rewrites.get(q);
+  if (!alts) {
+    const r = await aiJson(REWRITE_SYSTEM, rewritePrompt(q.trim(), rewriteHints()), REWRITE_SCHEMA, { signal: ctl.signal, timeout: 20000 });
+    if (!r) { if (!res.length && $('#search-input').value === q) $('#search-results .ai-wait')?.remove(); return; }
+    alts = tidyRewrites(r.queries, q);
+    rewrites.set(q, alts);
+  }
+  if (ctl.signal.aborted || $('#search-input').value !== q) return;
+  $('#search-results .ai-wait')?.remove();
+  if (!alts.length) return;
+  // fuse: the original results first, then each rewording's (reciprocal rank)
+  const K = 60, fused = new Map();
+  const add = (list, w, alt) => list.forEach((r, i) => {
+    const f = fused.get(r.path) || { ...r, score: 0 };
+    f.score += w / (K + i);
+    if (alt && !fused.has(r.path)) f.alt = alt;
+    fused.set(r.path, f);
+  });
+  add(res, 1);
+  for (const a of alts) add(state.search.search(a, state.searchMode), 0.8, a);
+  const merged = [...fused.values()].sort((a, b) => b.score - a.score).slice(0, 40);
+  if (!merged.length) return;
+  reworded = { q, alts };
+  runSearch(merged, { reworded: true });
+}, 500);
+
+// 3. Point to the answer: after opening a search result, highlight the passage that answers the query.
+let answerSeq = 0;
+const ANSWER_MAX = 30;
+async function pointToAnswer(path, q) {
+  q = q.trim();
+  const seq = ++answerSeq, t0 = Date.now();
+  if (q.length < 3 || !(await aiOn())) return;
+  const text = state.index.text.get(path);
+  if (text == null) return;
+  const { body, raw } = splitFrontmatter(text);
+  let list = passages(body);
+  if (list.length < 2) return;
+  if (list.length > ANSWER_MAX) {
+    // keep the passages most like the query (by meaning, else shared words), in note order
+    const qv = state.embedder?.embed(q);
+    const qw = new Set((q.toLowerCase().match(/\p{L}{3,}/gu) || []));
+    const score = (p) => qv ? dotVec(qv, state.embedder.embed(p.text)) : (p.text.toLowerCase().match(/\p{L}{3,}/gu) || []).filter((w) => qw.has(w)).length;
+    list = list.map((p, i) => ({ p, i, s: score(p) })).sort((a, b) => b.s - a.s).slice(0, ANSWER_MAX).sort((a, b) => a.i - b.i).map((x) => x.p);
+  }
+  const r = await aiJson(ANSWER_SYSTEM, answerPrompt(q, list), ANSWER_SCHEMA, { timeout: 30000 });
+  const i = Number(r?.passage);
+  if (!Number.isInteger(i) || i < 1 || i > list.length) return;
+  if (Date.now() - t0 < 250) await new Promise((res) => setTimeout(res, 250 - (Date.now() - t0))); // after openNote's own highlight
+  const cur = state.current;
+  // only if the person is still looking at the note and hasn't started editing
+  if (seq !== answerSeq || cur?.path !== path || cur.dirty || cur.text !== text) return;
+  const p = list[i - 1];
+  const re = passageRegex(body, p.start);
+  if (!re) return;
+  flashPassage(re, raw.length + p.start);
+  $('#pane-edit').classList.add('answer-flash');
+}
+function dotVec(a, b) { if (!a || !b) return 0; let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
+
 // ---------------------------------------------------------------- learning search
 const session = { queries: [], timer: null, last: 0 };
 let commitTimer = null;
@@ -2370,7 +2553,7 @@ function searchOpened(r, rank) {
   const dismissed = new Set(state.dismissed.phrasings.filter((d) => d.path === r.path).map((d) => d.q));
   const cands = [];
   for (const x of earlier) cands.push(x.q);
-  if (rank >= 2 || !r.kw) cands.push(q);
+  if (rank >= 2 || !r.kw || r.alt) cands.push(q);
   const offer = [...new Set(cands.map((c) => c.trim()))].filter((c) => c.length >= 3 && c.length <= 80 && !known.has(normPhrase(c)) && !dismissed.has(normPhrase(c))).slice(0, 4);
   if (offer.length) setTimeout(() => showPhrasingBanner(r.path, offer), 250);
 }
@@ -3365,7 +3548,7 @@ function flashPassage(re, offset) {
 function clearFlash() {
   clearTimeout(flashTimer);
   flashTimer = 0;
-  $('#pane-edit').classList.remove('search-flash');
+  $('#pane-edit').classList.remove('search-flash', 'answer-flash');
   if ($('#find-bar').hidden) { rich?.findSet(null); editor?.findSet(null); }
 }
 
@@ -3757,6 +3940,7 @@ function openSettings(section) {
   for (const el of d.querySelectorAll('[data-writing]')) { const v = prefs.writing[el.dataset.writing]; if (el.type === 'checkbox') el.checked = !!v; else el.value = Array.isArray(v) ? v.join(', ') : v; }
   $('#set-wr-age-v').textContent = prefs.writing.age;
   $('#rerank-missing').hidden = hasRerankModel();
+  $('#ai-status').textContent = aiStatusText(aiState);
   renderShortcuts();
   $('#set-folder-name').textContent = state.vault?.name || 'this folder';
   syncSettingsLabels();
@@ -4209,4 +4393,4 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { writeAiPhrasings, aiPhrasingsAll, pointToAnswer, aiPending: () => aiPending, fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };

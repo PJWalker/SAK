@@ -71,6 +71,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 /* Layout */
 .app { display: flex; height: 100vh; overflow: hidden; }
 .sidebar { width: var(--side-w); flex: none; display: flex; flex-direction: column; background: var(--bg-2); border-right: 1px solid var(--line); min-width: 0; }
+/* pdf.js's viewer CSS has its own floating .sidebar (rounded, shadow, border all round): undo it so ours is flush like the info panel */
+.app > .sidebar { border: 0; border-right: 1px solid var(--line); border-radius: 0; box-shadow: none; padding-block: 0; max-width: none; backdrop-filter: none; inset-block-start: auto; }
 .inspector { width: var(--insp-w); flex: none; display: flex; flex-direction: column; background: var(--bg-2); border-left: 1px solid var(--line); padding: 10px 0 0; min-width: 0; }
 .sidebar, .inspector { transition: margin .22s cubic-bezier(.2,.8,.2,1), visibility .22s; }
 .app.resizing .sidebar, .app.resizing .inspector { transition: none; }
@@ -952,3 +954,11 @@ body.following #fmt-bar { display: none !important; }
 .pdf-embed .pe-s { font-size: 12.5px; color: var(--ink-3); }
 
 .warn-text { color: var(--warn); }
+
+/* ---------------------------------------------------------------- on-device AI */
+.badge.alt { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
+.hint.ai-also { font-size: 12px; }
+.hint.ai-also a { color: var(--accent); text-decoration: none; }
+.hint.ai-also a:hover { text-decoration: underline; }
+.hint.ai-wait { font-size: 12px; opacity: .8; }
+.chip.phr.ai { border-style: dashed; }
