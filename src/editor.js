@@ -406,8 +406,17 @@ export function createEditor(parent, ctx) {
 
   return {
     view,
-    setDoc(text, ro = false) {
-      view.setState(EditorState.create({ doc: text, extensions }));
+    setDoc(text, ro = false, { keepPlace = false } = {}) {
+      let anchor = 0;
+      if (keepPlace) {
+        // same note with someone else's changes in it: the cursor stays with its text
+        const old = view.state.doc.toString(), head = view.state.selection.main.head;
+        let a = 0, z = 0;
+        while (a < old.length && old[a] === text[a]) a++;
+        while (z < old.length - a && z < text.length - a && old[old.length - 1 - z] === text[text.length - 1 - z]) z++;
+        anchor = head <= a ? head : head >= old.length - z ? head + text.length - old.length : a;
+      }
+      view.setState(EditorState.create({ doc: text, extensions, selection: { anchor: Math.min(anchor, text.length) } }));
       if (showLines) view.dispatch({ effects: lineNums.reconfigure(lineNumbers()) });
       if (ro) view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(true)) });
     },

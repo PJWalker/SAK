@@ -17,7 +17,7 @@ A personal knowledge base editor that lives in **one HTML file**. Open it in Mic
 - **Low-upkeep review.** Under each title: when the note was last checked, a **Still right** button and **Needs update** (adds `#needs-review`). Notes you open often get a gentle prompt once they're over six months old. The *Review queue* ranks notes by how much you use them and how long since they were checked.
 - **Duplicates and tags.** New or imported notes that repeat most of an existing note's wording are flagged, with one-click merge (the old title becomes an alias, so links keep working). The Info panel suggests tags from vocabulary terms in the note and from similar notes.
 - **Shared folders.** Per-person data (usage, search log, dismissals, semantic cache) goes in `.sak/<name>.<userId>.json`, so people never overwrite each other's files; SAK reads and merges everyone's.
-- **HTML → Markdown distillation.** Pasting rich text or a web page converts it to clean Markdown, and pasted images are saved as attachments. Importing `.html`/`.mht` runs Mozilla Readability first to keep only the main article.
+- **HTML → Markdown distillation.** Pasting rich text or a web page converts it to clean Markdown, and pasted images are saved as attachments. Lines that start with a bullet character (•, ◦, ▪ and so on, as copied from Word, Outlook and PDFs) become Markdown lists, nested by indent, when pasting (plain text too) and when importing. Importing `.html`/`.mht` runs Mozilla Readability first to keep only the main article.
 - **Import.** `.mht`/`.mhtml`, `.html` (with local images), Word `.docx`, Markdown and text. A chosen folder keeps its subfolders.
 - **Organise.** File tree with drag-and-drop, inline rename and context menus. Also tags with counts, a quick switcher (Ctrl+P), a command palette (Ctrl+/), a graph view, back/forward buttons (Ctrl+[ / Ctrl+]), light and dark themes, and an outline and properties panel.
 
@@ -75,6 +75,7 @@ node tests/e2e/features.mjs   # end-to-end test of search, embeds, review and du
 node tests/e2e/shared.mjs  # two tabs editing one vault: merge, conflict copy, recovery
 node tests/e2e/ai.mjs     # on-device AI features with a stand-in model
 node tests/e2e/editing.mjs  # links, menus, refactoring, folder notes, find/replace, columns, calculations
+node tests/e2e/stories.mjs  # user stories: a service desk agent's day (writing, pasting, finding, renaming, sharing, switching folders)
 ```
 
 `DEV=1 npm run build` makes an unminified build with inline source maps.

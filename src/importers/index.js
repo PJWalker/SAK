@@ -2,7 +2,7 @@
 // Everything runs locally.
 import { distillHtml, htmlToMarkdown, tidy } from '../htmlmd.js';
 import { bulletsToMarkdown } from '../bullets.js';
-import { joinFrontmatter } from '../notes.js';
+import { joinFrontmatter, decodePath } from '../notes.js';
 import { safeName, joinPath, dirOf, baseName, stem, extOf } from '../vault.js';
 import { parseMht } from './mht.js';
 import { blobFromDataTag } from '../assets.js';
@@ -61,7 +61,7 @@ export class Importer {
         if (ext === 'html' || ext === 'htm') {
           const html = decodeText(f.bytes);
           const resolveLocal = (src) => {
-            const p = joinPath(dirOf(f.path), decodeURIComponent(src.split(/[?#]/)[0]));
+            const p = joinPath(dirOf(f.path), decodePath(src.split(/[?#]/)[0]));
             const hit = byPath.get(p);
             if (hit) used.add(p);
             return hit ? { bytes: hit.bytes, name: baseName(p) } : null;

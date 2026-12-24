@@ -38,6 +38,7 @@ await step('open vault', async () => {
   for (const [p, t] of Object.entries(NOTES)) await ev(([p, t]) => __sak.vault.write(p, t), [p, t]);
   await ev(() => __sakTest.scan());
   await page.waitForFunction(() => document.body.dataset.ready === 'semantic', null, { timeout: 30000 });
+  await page.waitForFunction(() => __sak.search.sp.size > 5, null, { timeout: 30000 }); // the notes just added are indexed a moment later
   if (!(await ev(() => __sak.search.sp.size > 5))) throw new Error('sparse index empty');
 });
 

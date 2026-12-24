@@ -1,6 +1,7 @@
 // SAK — a local Markdown knowledge base. Entry point and UI.
 import { Vault, kvGet, kvSet, joinPath, dirOf, baseName, stem, extOf, safeName } from './vault.js';
-import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, plainText, maskCode } from './notes.js';
+import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, plainText, maskCode, decodePath, hash, PARSE_VERSION } from './notes.js';
+import { planMove, mapLinks, linkName, relPath } from './relink.js';
 import { createEditor } from './editor.js';
 import { IndexCache, vaultKey } from './cache.js';
 import { Coordinator } from './coord.js';
@@ -53,7 +54,14 @@ function h(tag, attrs = {}, ...kids) {
   return e;
 }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const debounce = (fn, ms) => { let t; const d = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; d.flush = (...a) => { clearTimeout(t); return fn(...a); }; d.cancel = () => clearTimeout(t); return d; };
+const debounce = (fn, ms) => {
+  let t = 0;
+  const d = (...a) => { clearTimeout(t); t = setTimeout(() => { t = 0; fn(...a); }, ms); };
+  d.cancel = () => { clearTimeout(t); t = 0; };
+  d.flush = (...a) => { d.cancel(); return fn(...a); };
+  d.finish = () => (t ? d.flush() : undefined); // run now, only if a call is waiting
+  return d;
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const idle = () => new Promise((r) => (window.requestIdleCallback ? requestIdleCallback(() => r(), { timeout: 100 }) : setTimeout(r, 1)));
 const isNote = (p) => /\.(md|markdown)$/i.test(p);
@@ -155,6 +163,7 @@ function applyPrefs() {
 }
 
 // ---------------------------------------------------------------- state
+const DEFAULT_SETTINGS = { attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true, ratesFolder: 'Rates', trashDays: 30 };
 const state = {
   vault: null,
   index: new NoteIndex(),
@@ -168,7 +177,7 @@ const state = {
   openDirs: new Set(JSON.parse(localStorage.getItem('sak.openDirs') || '[]')),
   searchMode: 'hybrid',
   selectedTag: null,
-  settings: { attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true, ratesFolder: 'Rates', trashDays: 30 },
+  settings: { ...DEFAULT_SETTINGS },
   usage: {}, // path -> {opens, last, since}, everyone's opens summed
   myUsage: {}, // this person's own counts (.sak/usage.<userId>.json)
   pins: [], // this person's pinned notes (same file)
@@ -192,11 +201,13 @@ const isRich = () => state.mode === 'rich';
 /** Full text of the open note, from whichever editor is active. */
 function docText() { return isRich() ? (state.current?.fm || '') + rich.getMarkdown() : editor.getDoc(); }
 /** Load text into the active editor without marking the note dirty. */
-function loadDoc(text) {
+function loadDoc(text, { keepPlace = false } = {}) {
   if (!state.current) return;
   state.current.fm = splitFrontmatter(text).raw;
-  if (isRich()) rich.setMarkdown(text.slice(state.current.fm.length));
-  else editor.setDoc(text);
+  const top = $('#pane-edit').scrollTop;
+  if (isRich()) rich.setMarkdown(text.slice(state.current.fm.length), { keepPlace });
+  else editor.setDoc(text, false, { keepPlace });
+  if (keepPlace) $('#pane-edit').scrollTop = top;
   ed()?.setFolds?.(readFolds()[state.current.path]);
 }
 // ---------------------------------------------------------------- folded headings, per note, on this computer
@@ -304,8 +315,38 @@ async function bootPopup() {
   $('#welcome').hidden = false;
 }
 
+/** Finish everything that belongs to the open folder and forget it, before opening another one. */
+async function leaveVault() {
+  if (!state.vault) return true;
+  await saveNow();
+  if (state.current?.dirty) { toast(`“${stem(state.current.path)}” couldn’t be saved, so this folder stays open. Try again in a moment.`, { bad: true, ms: 8000 }); return false; }
+  await flushHistory();
+  for (const d of [saveMetaSoon, saveLogSoon, saveAiSoon, flushCacheSoon]) await Promise.resolve(d.finish()).catch((e) => console.warn(e));
+  for (const d of [flushDerivedSoon, saveIndexMeta, sendOwnSoon, debouncedInspector, debouncedVocab, rerankSoon, rewriteSoon]) d.cancel();
+  clearTimeout(semTimer); clearTimeout(embedTimer);
+  for (const t of aiPending.values()) clearTimeout(t);
+  aiPending.clear();
+  if (aiBatch) aiBatch.stop = true;
+  await state.cache?.flush().catch(() => {});
+  state.coord?.close();
+  state.coord = null;
+  closePdf(); closeFollow();
+  $$('dialog[open]').forEach((d) => d.close());
+  showEmpty();
+  for (const x of [toCache, derivedOut, ownChanged, ownRemoved, shingleCache, rewrites, state.openDirs]) x.clear();
+  for (const { url } of state.assetUrls.values()) URL.revokeObjectURL(url);
+  state.assetUrls.clear();
+  Object.assign(state, { history: [], future: [], selectedTag: null, settings: { ...DEFAULT_SETTINGS } });
+  state.miller.cols = []; state.miller.active = 0;
+  vocabHash = null; embedCache = null; reworded = null;
+  $('#search-input').value = ''; $('#search-results').replaceChildren();
+  delete document.body.dataset.ready;
+  return true;
+}
+
 async function openVault(vault, seed = false) {
   const t0 = performance.now();
+  if (!await leaveVault()) return;
   state.vault = vault;
   state.index = new NoteIndex();
   state.files.clear();
@@ -394,13 +435,16 @@ function adoptOpenerIndex() {
 async function restoreFromCache() {
   const c = await state.cache.load(() => new Promise((r) => setTimeout(r, 0)));
   if (!c) return false;
-  const entries = [];
+  const entries = [], stale = [];
   for (const [p, r] of c.notes) {
     if (r?.text == null || state.index.notes.has(p)) continue; // a note read from disk meanwhile is newer
     state.files.set(p, { lastModified: r.lm, size: r.size });
-    entries.push([p, r.text, r.parsed, r.h]);
+    const current = r.parsed?.v === PARSE_VERSION; // else read by an older SAK: parse it again
+    entries.push([p, r.text, current ? r.parsed : null, r.h]);
+    if (!current) stale.push(p);
   }
   state.index.setMany(entries);
+  stale.forEach(cacheNote);
   for (const [p, f] of c.meta.files || []) if (!state.files.has(p)) state.files.set(p, { lastModified: f[0], size: f[1] });
   for (const d of c.meta.dirs || []) state.dirs.add(d);
   return true;
@@ -489,7 +533,7 @@ async function reloadFromCache() {
       have.add(p);
       state.files.set(p, { lastModified: r.lm, size: r.size });
       if (state.index.text.get(p) === r.text || (state.current?.path === p && state.current.dirty)) continue;
-      state.index.set(p, r.text, r.parsed);
+      state.index.set(p, r.text, r.parsed?.v === PARSE_VERSION ? r.parsed : null);
       if (state.search.kwIds.size) state.search.upsertKeyword(p);
       changed.push({ path: p });
     }
@@ -608,7 +652,7 @@ async function afterChanges(changed, removed, initial = false) {
     if (cur.dirty) saveNow(); // merges with the other version
     else {
       const text = state.index.text.get(cur.path);
-      if (text != null && text !== cur.text && text !== cur.base) { cur.text = text; cur.base = text; cur.lastModified = state.files.get(cur.path)?.lastModified; loadDoc(text); if (!initial) showBanner('This note was just changed by someone else (or another app). Showing the latest version.', [], 6000); }
+      if (text != null && text !== cur.text && text !== cur.base) { cur.text = text; cur.base = text; cur.lastModified = state.files.get(cur.path)?.lastModified; loadDoc(text, { keepPlace: true }); if (!initial) showBanner('This note was just changed by someone else (or another app). Showing the latest version.', [], 6000); }
     }
   }
   if (!initial) renderInspector();
@@ -753,7 +797,11 @@ async function embedAll() {
       if (state.search.dirty) saveSemanticSoon();
       if (fresh.length) checkDuplicates(fresh);
     } while (embedding.again && state.vault === vault);
-  } finally { embedding = null; }
+  } finally {
+    const again = embedding.again;
+    embedding = null;
+    if (again && state.vault !== vault && state.coord?.leader) queueEmbed(); // another folder was opened meanwhile
+  }
   state.ready.semantic = true;
   document.body.dataset.ready = 'semantic';
   state.perf.semantic = performance.now() - state.perf.t0;
@@ -1420,6 +1468,7 @@ function renderPdfEmbed(target, hash) {
 
 // ---------------------------------------------------------------- notes: open / save
 function showEmpty() {
+  openSeq++;
   state.current = null;
   $('#note-banner').replaceChildren();
   $('#doc').hidden = true;
@@ -1437,14 +1486,18 @@ function showEmpty() {
 
 /** Open a note. Background indexing waits until it is on screen. */
 function openNote(path, opts) { return foreground(() => openNoteNow(path, opts)); }
+let openSeq = 0;
 async function openNoteNow(path, { heading, offset, noHistory, focusTitle, column, highlight, keepFocus, quiet } = {}) {
   closePdf();
   if (!path) return;
   closeFollow();
   // In column view, opening a note from anywhere but a column starts the columns over
   if (state.miller.on && !column) { state.miller.cols = [{ type: 'note', path }]; state.miller.active = 0; }
-  if (state.current?.path === path) { if (state.miller.on) renderColumns(); if (heading) scrollToHeading(heading); else if (highlight) flashPassage(highlight, offset); else if (offset != null) scrollToOffset(offset); return; }
+  if (state.current?.path === path) { openSeq++; if (state.miller.on) renderColumns(); if (heading) scrollToHeading(heading); else if (highlight) flashPassage(highlight, offset); else if (offset != null) scrollToOffset(offset); return; }
+  const vault = state.vault;
+  const seq = ++openSeq; // a later click wins, even if its note loads first
   await saveNow();
+  if (seq !== openSeq) return;
   if (state.current?.dirty && saveNow.lastErr && Date.now() - saveNow.lastErr < 10000) { toast('This note couldn’t be saved yet, so it stays open. Try again in a moment.', { bad: true }); return; }
   let text = state.index.text.get(path);
   let lastModified = state.files.get(path)?.lastModified;
@@ -1458,9 +1511,13 @@ async function openNoteNow(path, { heading, offset, noHistory, focusTitle, colum
       cacheNote(path);
     }
   } catch {
-    if (!quiet) toast(`Couldn't open ${path}`, { bad: true });
+    if (!quiet && seq === openSeq) toast(`Couldn't open ${path}`, { bad: true });
     return;
   }
+  // keep what was typed in the old note while this one was loading
+  for (let i = 0; i < 3 && seq === openSeq && state.current?.dirty; i++) await saveNow();
+  if (seq !== openSeq || state.vault !== vault) return;
+  if (state.current?.dirty) { toast('This note couldn’t be saved yet, so it stays open. Try again in a moment.', { bad: true }); return; }
   if (!noHistory && state.current) { state.history.push(state.current.path); state.future = []; }
   if (state.current) { flushHistory(state.current.path); aiPhrasingsNow(state.current.path); }
   state.current = { path, text, base: text, lastModified, dirty: false, original: text, openedLM: lastModified };
@@ -1586,6 +1643,7 @@ async function saveNow() {
  */
 async function writeWithMerge(cur, text) {
   const vault = state.vault;
+  let sent = text;
   for (let attempt = 0; attempt < 4; attempt++) {
     const r = await vault.writeNote(cur.path, text, cur.base);
     if (!r.conflict) {
@@ -1609,18 +1667,20 @@ async function writeWithMerge(cur, text) {
     }
     const m = merge3(cur.base ?? r.theirs, text, r.theirs);
     if (!m.conflict) {
-      const typedMeanwhile = cur.text !== text && cur.dirty;
-      // retry the write against what is on disk now, with the merged text
-      cur.base = r.theirs;
-      text = m.text;
-      if (!typedMeanwhile) {
-        cur.text = text;
-        if (state.current === cur && docText() !== text) {
-          loadDoc(text);
+      // Anything typed since this save began goes on top of the merged text, or the next
+      // save would write over their changes.
+      const typed = cur.dirty && cur.text !== sent ? merge3(sent, cur.text, m.text) : { text: m.text };
+      if (!typed.conflict) {
+        // retry the write against what is on disk now, with the merged text
+        cur.base = r.theirs;
+        text = sent = m.text;
+        cur.text = typed.text;
+        if (state.current === cur && docText() !== cur.text) {
+          loadDoc(cur.text, { keepPlace: true });
           showBanner('Someone else edited this note at the same time. Their changes were merged with yours.', [], 6000);
         }
+        continue;
       }
-      continue;
     }
     // Overlapping edits: keep both. Ours stays in the note; theirs goes to a conflict copy.
     const when = new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(/[/:]/g, '.');
@@ -1697,19 +1757,22 @@ async function followLink(target, heading) {
 async function createFromLink(target) {
   const name = safeName(target.split('/').pop());
   const p = await state.vault.createFile(joinPath(target.includes('/') ? dirOf(target) : dirOf(state.current?.path || ''), name + '.md'), '');
-  await scan();
   await openNote(p);
+  await scan();
+  if (state.current?.path === p) revealInTree(p);
   toast(`Created “${name}”`);
 }
 
 // ---------------------------------------------------------------- note operations
 async function newNote(folder, name = 'Untitled', body = null, says = []) {
   folder = folder ?? (state.current ? dirOf(state.current.path) : '');
+  if ($('#doc').contains(document.activeElement)) document.activeElement.blur(); // keys typed from here on aren't meant for the old note
   if (body == null) body = says.length ? `---\nphrasings: [${says.map(yamlStr).join(', ')}]\n---\n` : '';
   const p = await state.vault.uniquePath(joinPath(folder, safeName(name) + '.md'));
   await state.vault.write(p, body);
+  await openNote(p, { focusTitle: name === 'Untitled' }); // show it at once; the folder list follows
   await scan();
-  await openNote(p, { focusTitle: name === 'Untitled' });
+  if (state.current?.path === p) { revealInTree(p); updateStatus(); }
   return p;
 }
 
@@ -1753,10 +1816,11 @@ async function movePath(from, to) {
   await saveNow();
   // Windows folders ignore case: "jobseeker" → "JobSeeker" is the same file, not a clash
   const caseOnly = from.toLowerCase() === to.toLowerCase();
-  if (!caseOnly && await state.vault.exists(to)) { toast(`“${baseName(to)}” already exists there`, { bad: true }); renderTree(); return; }
+  if (!caseOnly && await state.vault.exists(to)) { toast(`“${baseName(to)}” already exists there`, { bad: true }); renderTree(); if (state.current) $('#title-input').value = stem(state.current.path); return; }
   const moved = [...state.index.notes.keys()].filter((p) => p === from || p.startsWith(from + '/'));
   const mapping = new Map(moved.map((p) => [p, to + p.slice(from.length)]));
   await flushHistory();
+  const plan = planMove(state.index, from, to, (p) => state.files.has(p));
   try { await state.vault.move(from, to); } catch (e) {
     toast(`Couldn’t rename “${baseName(from)}”: ${e.message || e.name}`, { bad: true });
     renderTree();
@@ -1764,28 +1828,15 @@ async function movePath(from, to) {
     return;
   }
   for (const [o, nw] of mapping) { await state.vault.moveMeta(histFile(o), histFile(nw)).catch(() => {}); moveFolds(o, nw); } // history and folds follow the note
-  // update links in other notes
+  // update links in this and other notes: re-read each and edit the latest version on disk
   let updated = 0;
-  const relink = (text) => {
-    let out = text;
-    for (const [oldP, newP] of mapping) {
-      if (stem(oldP) === stem(newP)) continue; // name unchanged: links still resolve
-      const oldNames = [stem(oldP), oldP.replace(/\.md$/i, '')];
-      out = out.replace(WIKI_RE, (all, bang, target, head, label) => {
-        if (!oldNames.some((n) => n.toLowerCase() === target.trim().toLowerCase())) return all;
-        const n = state.index.notes.get(oldP);
-        if (n && n.data.title && n.data.title.toLowerCase() === target.trim().toLowerCase()) return all;
-        return `${bang}[[${stem(newP)}${head || ''}${label != null ? '|' + label : ''}]]`;
-      });
-      out = out.replace(/\{\{([^{}#\n]+)#/g, (all, target) => (oldNames.some((n) => n.toLowerCase() === target.trim().toLowerCase()) ? `{{${stem(newP)}#` : all));
-    }
-    return out;
-  };
-  for (const [src, text] of [...state.index.text]) {
-    if (relink(text) === text) continue;
-    // re-read and edit the latest version on disk, so a concurrent edit isn't overwritten
-    try { if (await state.vault.editNote(mapping.get(src) || src, relink) != null) updated++; } catch (e) { toast(e.message, { bad: true }); }
+  for (const src of plan.affected) {
+    try { if (await state.vault.editNote(plan.move(src), (text) => plan.relink(src, text)) != null) updated++; } catch (e) { toast(e.message, { bad: true }); }
   }
+  for (const list of [state.history, state.future]) list.forEach((p, k) => { list[k] = plan.move(p); });
+  for (const c of state.miller.cols) if (c.path) c.path = plan.move(c.path);
+  for (const [o, nw] of mapping) if (state.ai.notes[o]) { state.ai.notes[nw] = state.ai.notes[o]; delete state.ai.notes[o]; saveAiSoon(); }
+  if (state.dismissed.dupes.length) state.dismissed.dupes = state.dismissed.dupes.map((k) => k.split('|').map(plan.move).sort().join('|'));
   for (const d of [...state.openDirs]) if (d === from || d.startsWith(from + '/')) { state.openDirs.delete(d); state.openDirs.add(to + d.slice(from.length)); }
   const cur = state.current?.path;
   state.current = null;
@@ -1860,18 +1911,17 @@ async function openLink(l, { popup = false, fromColumn = null } = {}) {
   }
   const url = (l.url || '').trim();
   if (!url) return;
-  if (url.startsWith('#')) return openLink({ kind: 'wiki', target: '', heading: decodeURIComponent(url.slice(1)) }, { popup, fromColumn });
+  if (url.startsWith('#')) return openLink({ kind: 'wiki', target: '', heading: decodePath(url.slice(1)) }, { popup, fromColumn });
   if (isExternalUrl(url)) {
     if (/^(javascript|data|vbscript):/i.test(url)) return;
     return openExternal(url);
   }
   // relative link to a file in the folder: [text](Other note.md#Heading)
   const [rel, hash] = url.split('#');
-  let target = rel;
-  try { target = decodeURI(rel); } catch { /* keep as is */ }
+  const target = decodePath(rel);
   const from = fromColumn != null ? colPath(fromColumn) : state.current?.path;
   const p = state.index.resolve(joinPath(dirOf(from || ''), target), from) || state.index.resolve(target, from);
-  if (p) return openLink({ kind: 'wiki', target: p, heading: hash ? decodeURIComponent(hash) : null }, { popup, fromColumn });
+  if (p) return openLink({ kind: 'wiki', target: p, heading: hash ? decodePath(hash) : null }, { popup, fromColumn });
   const asset = joinPath(dirOf(from || ''), target);
   if (state.files.has(asset)) return openAsset(asset);
   toast(`Can't find “${target}”`, { bad: true });
@@ -1923,19 +1973,19 @@ function updateNavButtons() {
 function autoLinkText(path, text) {
   const { raw: fm, body } = splitFrontmatter(text);
   const masked = body
-    .replace(/(```|~~~)[\s\S]*?(\1|$)/g, (s) => ' '.repeat(s.length))
-    .replace(/`[^`\n]*`|!?\[\[[^\]\n]*\]\]|\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|<[^>\n]+>|^#{1,6} .*$/gm, (s) => ' '.repeat(s.length));
+    .replace(/(```|~~~)[\s\S]*?(\1|$)|<!--[\s\S]*?(?:-->|$)/g, (s) => ' '.repeat(s.length))
+    .replace(/`[^`\n]*`|\{\{[^}\n]*\}\}|(?<![\p{L}\p{N}_&])#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*|!?\[\[[^\]\n]*\]\]|\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|<[^>\n]+>|^#{1,6} .*$/gmu, (s) => ' '.repeat(s.length));
   const hits = [];
   const linked = new Set();
   for (const m of state.index.mentions(masked)) {
     const target = m.path;
     if (!target || target === path || linked.has(target)) continue; // link first mention only
     linked.add(target);
-    hits.push({ index: m.index, length: m.length, title: titleOf(target), text: m.text });
+    hits.push({ index: m.index, length: m.length, name: linkName(state.index, target, path), text: m.text, table: /^\s*\|/.test(body.slice(body.lastIndexOf('\n', m.index) + 1)) });
   }
   let out = body;
   for (const hh of hits.reverse()) {
-    const link = hh.text.toLowerCase() === hh.title.toLowerCase() ? `[[${hh.text}]]` : `[[${hh.title}|${hh.text}]]`;
+    const link = hh.text.toLowerCase() === hh.name.toLowerCase() ? `[[${hh.text}]]` : `[[${hh.name}${hh.table ? '\\' : ''}|${hh.text}]]`;
     out = out.slice(0, hh.index) + link + out.slice(hh.index + hh.length);
   }
   return fm + out;
@@ -2302,7 +2352,7 @@ function runSearch(reranked, { reworded: fromRewrite } = {}) {
     if (!hl && idx >= 0) hl = passageRegex(body, idx);
     idxs.set(r.path, idx);
     const snip = state.index.snippet(r.path, Math.max(0, idx), 90);
-    const sHtml = termRe ? esc(snip).replace(termRe, '<mark>$1</mark>') : esc(snip);
+    const sHtml = termRe ? snip.split(termRe).map((x, k) => (k % 2 ? `<mark>${esc(x)}</mark>` : esc(x))).join('') : esc(snip); // odd parts are the matches
     const badges = [r.alt ? h('span', { class: 'badge alt', title: `Found by searching “${r.alt}”` }, 'reworded') : r.kw ? h('span', { class: 'badge' }, 'text') : r.lex ? h('span', { class: 'badge' }, 'words') : null, r.sem && !r.alt ? h('span', { class: 'badge sem', title: `similarity ${r.sem.score.toFixed(2)}` }, 'meaning') : null];
     const rank = res.indexOf(r);
     box.append(h('div', { class: 'result', tabindex: '0', dataset: { path: r.path }, onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined, highlight: hl }).then(() => pointToAnswer(r.path, q)); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
@@ -2317,7 +2367,7 @@ const COMMANDS = [
   ['palette', 'Show commands', 'Ctrl+/', () => openPalette('>')],
   ['new', 'New note', 'Ctrl+N', () => newNote()],
   ['newfolder', 'New folder beside this note', 'Ctrl+Shift+N', () => newFolder(state.current ? dirOf(state.current.path) : '')],
-  ['save', 'Save now', 'Ctrl+S', () => saveNow().then(() => toast('Saved'))],
+  ['save', 'Save now', 'Ctrl+S', () => saveNow().then(() => { if (!state.current?.dirty) toast('Saved'); })],
   ['mode', 'Switch between WYSIWYG and code', 'Ctrl+Shift+E', () => cycleMode()],
   ['sidebar', 'Show or hide the sidebar', 'Ctrl+\\', () => $('#app').classList.toggle('no-side')],
   ['inspector', 'Show or hide the info panel', 'Ctrl+Shift+\\', () => { $('#app').classList.toggle('no-insp'); $('#app').classList.add('force-insp'); }],
@@ -2643,7 +2693,7 @@ async function collectDropped(dt) {
 }
 
 async function runImport() {
-  const dest = safeName($('#import-dest').value.trim() || 'Imported', 'Imported').split('/').map((s) => safeName(s)).join('/');
+  const dest = $('#import-dest').value.split(/[\\/]/).map((x) => safeName(x, '')).filter(Boolean).join('/') || 'Imported';
   const prog = $('#import-progress');
   prog.hidden = false;
   $('#import-go').disabled = true;
@@ -2767,11 +2817,11 @@ async function loadMeta() {
   try { const f = await readUserMeta('ai'); state.ai = { notes: {}, ...(f ? JSON.parse(await f.text()) : {}) }; } catch { state.ai = { notes: {} }; }
   try { const f = await readUserMeta('search-log'); if (f) { const mine = JSON.parse(await f.text()) || []; const keys = new Set(mine.map((x) => x.t + x.q)); state.log = state.log.filter((x) => !keys.has(x.t + x.q)).concat(mine.map((x) => ({ ...x, mine: true }))); } } catch { /* ignore */ }
 }
-const saveMetaSoon = debounce(() => state.vault && writeUserMeta('usage', JSON.stringify({ usage: state.myUsage, dismissed: state.dismissed, pins: state.pins })), 1500);
-const saveLogSoon = debounce(() => {
+const saveMetaSoon = debounce(async () => state.vault && writeUserMeta('usage', JSON.stringify({ usage: state.myUsage, dismissed: state.dismissed, pins: state.pins })), 1500);
+const saveLogSoon = debounce(async () => {
   if (!state.vault) return;
   const mine = state.log.filter((x) => x.mine !== false).slice(-3000).map(({ mine, ...x }) => x);
-  writeUserMeta('search-log', JSON.stringify(mine));
+  await writeUserMeta('search-log', JSON.stringify(mine));
 }, 2000);
 
 /** Rewrite the open note's (or another note's) front matter with `fn(data)`. */
@@ -2795,7 +2845,7 @@ let vocabHash = null;
 function refreshVocab() {
   const p = state.settings.vocabulary;
   const text = (state.current?.path === p ? state.current.text : state.index.text.get(p)) || '';
-  const hsh = text.length + ':' + text.slice(0, 64) + text.slice(-64);
+  const hsh = hash(text);
   if (hsh === vocabHash) return;
   vocabHash = hsh;
   state.search.setVocabulary(text);
@@ -3580,7 +3630,6 @@ async function mergeNotes(from, into, { body, expect } = {}) {
   const a = splitFrontmatter(fromText);
   const wasOpen = state.current && (state.current.path === from || state.current.path === into);
   if (wasOpen) showEmpty();
-  const fromNames = namesOf(from);
   let stale = false;
   const out = await state.vault.editNote(into, (text) => {
     if (expect && text !== intoText) { stale = true; return text; }
@@ -3590,13 +3639,16 @@ async function mergeNotes(from, into, { body, expect } = {}) {
     data.aliases = [...new Set([...data.aliases, fromTitle])].filter((x) => x !== intoTitle);
     for (const k of ['tags', 'aliases', 'phrasings']) if (!data[k].length && !(k in b.data)) delete data[k];
     const merged = body != null ? body.replace(/\s*$/, '\n') : b.body.replace(/\s*$/, '\n') + `\n## Merged from “${fromTitle}”\n\n` + a.body.trim() + '\n';
-    return joinFrontmatter(data, merged);
+    return joinFrontmatter(data, merged, b.raw);
   });
   if (out == null || stale) { if (wasOpen) await openNote(into); return toast(`Couldn't merge: “${intoTitle}” changed on disk meanwhile. Try again.`, { bad: true }); }
   state.index.set(into, out);
   // [[links]] and {{values}} that pointed at the removed note now point at the kept one
-  const changes = await relinkNotes((t) => t.replace(WIKI_RE, (all, bang, target, head, label) => (fromNames.has(target.trim().toLowerCase()) ? `${bang}[[${intoTitle}${head || ''}${relabel(label)}]]` : all))
-    .replace(/\{\{([^{}#\n]+)#/g, (all, target) => (fromNames.has(target.trim().toLowerCase()) ? `{{${intoTitle}#` : all)), new Set([from]));
+  const reaches = linkFinder();
+  const changes = await relinkNotes((t, p) => mapLinks(t, (l) => {
+    if (!reaches(l, p, from)) return null;
+    return l.kind === 'md' ? { target: relPath(dirOf(p), into) } : { target: linkName(state.index, into, p) };
+  }), new Set([from]));
   state.dupes = state.dupes.filter((d) => d.a !== from && d.b !== from);
   const trashed = await state.vault.trash(from);
   await scan(); renderTree();
@@ -3717,7 +3769,7 @@ function renderEmbed(target, heading) {
   else if (p === from) body.append(h('div', { class: 'hint' }, 'A note can’t embed itself.'));
   else {
     body.append(embedHtml(md, p, 0));
-    body.querySelectorAll('img[src]').forEach((img) => { const src = decodeURI(img.getAttribute('src')); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(p), src)).then((u) => { if (u) img.src = u; }); } });
+    body.querySelectorAll('img[src]').forEach((img) => { const src = decodePath(img.getAttribute('src')); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(p), src)).then((u) => { if (u) img.src = u; }); } });
   }
   return [head, body];
 }
@@ -3981,21 +4033,25 @@ function linkOffsets(l, pos, text) {
   }
   return null;
 }
-/** Apply fn to every other note's text (safely, on the latest version on disk). Returns what changed, for undo. */
+/** Apply fn(text, path) to every other note's text (safely, on the latest version on disk). Returns what changed, for undo. */
 async function relinkNotes(fn, skip = new Set()) {
   const changes = [];
   for (const [p, t] of [...state.index.text]) {
-    if (skip.has(p) || fn(t) === t) continue;
+    if (skip.has(p) || fn(t, p) === t) continue;
     try {
-      const out = await state.vault.editNote(p, fn);
+      const out = await state.vault.editNote(p, (x) => fn(x, p));
       if (out != null) { changes.push({ path: p, before: t, after: out }); state.index.set(p, out); state.search.upsertKeyword(p); }
     } catch (e) { toast(e.message, { bad: true }); }
   }
   return changes;
 }
 async function undoRelinks(changes) { for (const c of changes) await state.vault.editNote(c.path, (t) => (t === c.after ? c.before : t)).catch(() => {}); }
-const namesOf = (p) => { const n = state.index.notes.get(p); return new Set([n?.title, stem(p), p.replace(/\.md$/i, ''), ...(n?.aliases || [])].filter(Boolean).map((x) => x.toLowerCase())); };
-const relabel = (label) => (label != null ? '|' + label : '');
+/** Which note a link reaches, as things stand now: (link, in note, path) => boolean. */
+function linkFinder() {
+  const snap = new NoteIndex();
+  snap.notes = new Map(state.index.notes);
+  return (l, src, path) => (snap.resolve(l.kind === 'md' ? joinPath(dirOf(src), l.target) : l.target, src) === path);
+}
 
 async function extractSectionHere(pos) {
   const cur = state.current;
@@ -4011,13 +4067,12 @@ async function extractSectionHere(pos) {
   replaceDoc(r.text);
   await saveNow();
   // links elsewhere to [[This#Heading]] now point at the new note
-  const mine = namesOf(cur.path), title = r.title.toLowerCase(), subs = new Set(headingsOf(r.newNote).map((x) => plainText(x.text).toLowerCase()));
-  const changes = await relinkNotes((t) => t.replace(WIKI_RE, (all, bang, target, head2, label) => {
-    if (!head2 || !mine.has(target.trim().toLowerCase())) return all;
-    const hh = head2.slice(1).trim();
-    if (hh.toLowerCase() === title) return `${bang}[[${stem(newPath)}${relabel(label)}]]`;
-    if (subs.has(hh.toLowerCase())) return `${bang}[[${stem(newPath)}#${hh}${relabel(label)}]]`;
-    return all;
+  const reaches = linkFinder(), title = r.title.toLowerCase(), subs = new Set(headingsOf(r.newNote).map((x) => plainText(x.text).toLowerCase()));
+  const changes = await relinkNotes((t, p) => mapLinks(t, (l) => {
+    if (l.kind !== 'wiki' || !l.head || !reaches(l, p, cur.path)) return null;
+    const hh = l.head.trim();
+    if (hh.toLowerCase() === title) return { target: stem(newPath), head: null };
+    return subs.has(hh.toLowerCase()) ? { target: stem(newPath) } : null;
   }), new Set([cur.path, newPath]));
   await scan(); renderTree();
   toast(`Moved “${r.title}” to its own note${changes.length ? `, updated links in ${changes.length} note${changes.length > 1 ? 's' : ''}` : ''}`, {
@@ -4039,8 +4094,13 @@ async function mergeLinkedHere(l, pos) {
   const out = mergeLinked(text, off.from, off.to, other, otherTitle, l.label);
   replaceDoc(out);
   await saveNow();
-  const theirs = namesOf(p);
-  const changes = await relinkNotes((t) => t.replace(WIKI_RE, (all, bang, target, head, label) => (theirs.has(target.trim().toLowerCase()) ? `${bang}[[${curTitle}${head || '#' + otherTitle}${relabel(label ?? (head ? null : target.trim()))}]]` : all)), new Set([cur.path, p]));
+  const reaches = linkFinder();
+  const changes = await relinkNotes((t, src) => mapLinks(t, (l) => {
+    if (!reaches(l, src, p)) return null;
+    if (l.kind === 'md') return { target: relPath(dirOf(src), cur.path) };
+    const target = linkName(state.index, cur.path, src);
+    return l.kind === 'value' ? { target } : { target, head: l.head || otherTitle, label: l.label ?? (l.head ? null : l.target) };
+  }), new Set([cur.path, p]));
   const trashed = await state.vault.trash(p);
   await scan(); renderTree();
   toast(`Merged “${otherTitle}” into this note${changes.length ? ` and updated links in ${changes.length} note${changes.length > 1 ? 's' : ''}` : ''}`, {
@@ -4555,11 +4615,11 @@ function hoverContent({ link, note, mention, from }) {
     return [h('div', { class: 'hc-title' }, link.target), h('div', { class: 'hc-sub' }, 'No note with this name yet'), h('div', { class: 'hc-foot' }, 'Click to create it')];
   }
   const url = link.url || '';
-  if (url.startsWith('#')) return noteHover(from, decodeURIComponent(url.slice(1)), 'Click to jump to this heading');
+  if (url.startsWith('#')) return noteHover(from, decodePath(url.slice(1)), 'Click to jump to this heading');
   if (!isExternalUrl(url)) {
-    let t = url.split('#')[0]; try { t = decodeURI(t); } catch { /* raw */ }
+    const t = decodePath(url.split('#')[0]);
     const p = state.index.resolve(joinPath(dirOf(from || ''), t), from) || state.index.resolve(t, from);
-    if (p) return noteHover(p, url.includes('#') ? decodeURIComponent(url.split('#')[1]) : null, 'Click to open · middle-click for a window');
+    if (p) return noteHover(p, url.includes('#') ? decodePath(url.split('#')[1]) : null, 'Click to open · middle-click for a window');
     return [h('div', { class: 'hc-title' }, t), h('div', { class: 'hc-sub' }, 'File not found in this folder')];
   }
   let host = url; try { host = new URL(normUrl(url)).host.replace(/^www\./, ''); } catch { /* keep */ }
@@ -4580,7 +4640,7 @@ function noteHover(p, heading, foot) {
   const meta = h('div', { class: 'hc-meta' }, dirOf(p) ? h('span', {}, dirOf(p)) : null, n.tags.slice(0, 4).map((t) => h('span', { class: 'chip' }, '#' + t)), n.data.checked != null || n.tags.includes('needs-review') ? h('span', { class: 'age ' + (n.tags.includes('needs-review') ? 'stale' : ageClass(age)) }, n.tags.includes('needs-review') ? 'Needs update' : ageLabel(age)) : null);
   const bodyEl = h('div', { class: 'hc-body prose' });
   bodyEl.append(embedHtml(md, p, 1));
-  bodyEl.querySelectorAll('img').forEach((img) => { const src = decodeURI(img.getAttribute('src') || ''); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(p), src)).then((u) => { if (u) img.src = u; }); } });
+  bodyEl.querySelectorAll('img').forEach((img) => { const src = decodePath(img.getAttribute('src') || ''); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(p), src)).then((u) => { if (u) img.src = u; }); } });
   if (!bodyEl.textContent.trim() && !bodyEl.querySelector('img')) bodyEl.append(h('div', { class: 'muted' }, 'Empty note'));
   return [h('div', { class: 'hc-title' }, n.title, heading ? h('span', { class: 'hc-head' }, ' › ' + heading.replace(/^\^/, '^')) : null), meta, bodyEl, h('div', { class: 'hc-foot' }, foot)];
 }
@@ -4645,7 +4705,7 @@ function refreshPreview(el, c) {
   if (pv._text === text) return;
   pv._text = text;
   pv.replaceChildren(h('div', { class: 'title-input col-title-text' }, stem(c.path)), h('div', { class: 'note-meta' }, ...metaItems(c.path, false)), h('div', { class: 'note-banner' }), h('div', { class: 'rich-wrap' }, h('div', { class: 'rich prose' }, embedHtml(splitFrontmatter(text).body, c.path, 0))));
-  pv.querySelectorAll('img[src]').forEach((img) => { const src = decodeURI(img.getAttribute('src')); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(c.path), src)).then((u) => { if (u) img.src = u; }); } });
+  pv.querySelectorAll('img[src]').forEach((img) => { const src = decodePath(img.getAttribute('src')); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(c.path), src)).then((u) => { if (u) img.src = u; }); } });
   if (c.heading) setTimeout(() => scrollPreviewTo(pv, c.heading), 30);
 }
 function scrollPreviewTo(pv, heading) {

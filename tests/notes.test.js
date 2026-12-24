@@ -89,9 +89,39 @@ test('unlinked mentions: async form matches the plain one', async () => {
 test('front matter round-trip', () => {
   const { data, body } = splitFrontmatter('---\ntags: [a]\n---\nBody');
   data.aliases = ['B'];
-  assert.equal(joinFrontmatter(data, body), '---\ntags:\n  - a\naliases:\n  - B\n---\nBody');
+  assert.equal(joinFrontmatter(data, body), '---\ntags: [a]\naliases:\n  - B\n---\nBody');
 });
 
 test('plainText strips markdown', () => {
   assert.equal(plainText('# Title\n- [ ] **Do** the [[Thing|thing]] and [link](http://x) `code`'), 'Title Do the thing and link code');
+});
+
+test('front matter: untouched entries stay exactly as written', () => {
+  const t = '---\n# from the Guide\nguide_ref: 1.10\ndate: 2026-07-01\ntags:\n  - a\n\n  - b\nempty:\n---\nBody';
+  const { data, body } = splitFrontmatter(t);
+  assert.equal(joinFrontmatter(data, body), t);
+  data.aliases = ['X'];
+  assert.equal(joinFrontmatter(data, body), t.replace('empty:\n', 'empty:\naliases:\n  - X\n'));
+  delete data.guide_ref; delete data.tags;
+  assert.equal(joinFrontmatter(data, body), '---\n# from the Guide\ndate: 2026-07-01\nempty:\naliases:\n  - X\n---\nBody');
+});
+test('front matter that is not valid YAML is read as far as possible, never dropped', () => {
+  const { data, body } = splitFrontmatter('---\ntitle: Rates: 2026\ntags: [x]\n---\nBody');
+  assert.deepEqual(data, { title: 'Rates: 2026', tags: ['x'] });
+  data.tags = ['x', 'y'];
+  assert.equal(joinFrontmatter(data, body), "---\ntitle: 'Rates: 2026'\ntags:\n  - x\n  - 'y'\n---\nBody");
+});
+test('a rule at the top of a note is not front matter', () => {
+  const t = '---\nJust some text\n---\nMore';
+  assert.equal(splitFrontmatter(t).body, t);
+});
+test('aliases as one string split on commas only; odd links do not break parsing', () => {
+  const n = parseNote('a.md', '---\naliases: Job Seeker Payment, JSP\ntags: a b\n---\n[x](50%.md) [y](<my note.md>) [[T\\|l]]');
+  assert.deepEqual(n.aliases, ['Job Seeker Payment', 'JSP']);
+  assert.deepEqual(n.tags, ['a', 'b']);
+  assert.deepEqual(n.links.map((l) => l.target), ['T', '50%.md', 'my note.md']);
+});
+test('links to names a file cannot have find the saved note', () => {
+  const ix = new NoteIndex(); ix.set('Who is eligible.md', '');
+  assert.equal(ix.resolve('Who is eligible?'), 'Who is eligible.md');
 });

@@ -78,8 +78,10 @@ await step('rename link updates edit the latest text', async () => {
   if (!idx.includes('[[Search and tags]]') || !idx.includes('B-WAS-HERE')) throw new Error('lost edit or link:\n' + idx);
 });
 await step('per-user semantic cache file', async () => {
-  await A.waitForTimeout(500);
-  const meta = await A.evaluate(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('.sak'); const n = []; for await (const [k] of d.entries()) n.push(k); return [n, __sak.vault.userId]; });
+  // the window doing the indexing writes it a couple of seconds after the last change
+  const read = () => A.evaluate(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('.sak'); const n = []; for await (const [k] of d.entries()) n.push(k); return [n, __sak.vault.userId]; });
+  let meta = await read();
+  for (let i = 0; i < 40 && !meta[0].includes(`semantic.${meta[1]}.json`); i++) { await A.waitForTimeout(250); meta = await read(); }
   if (!meta[0].includes(`semantic.${meta[1]}.json`)) throw new Error(JSON.stringify(meta));
 });
 console.log(errors.length ? '\nERRORS:\n' + errors.join('\n') : '\nno errors');

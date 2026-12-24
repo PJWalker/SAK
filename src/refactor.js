@@ -83,7 +83,7 @@ function levelAt(text, pos) { let l = 0; for (const h of headingsOf(text)) if (h
  * Merge note `other` (its raw text, title `otherTitle`) into `text` at the link [from, to).
  * - A link alone on its line is replaced by the other note's content under a heading.
  * - A link inside a sentence becomes a link to the new heading; the content goes after that paragraph.
- * Front matter lists (tags, aliases, says) are combined and the other title becomes an alias.
+ * Front matter lists (tags, aliases, phrasings) are combined and the other title becomes an alias.
  */
 export function mergeLinked(text, from, to, other, otherTitle, label = null) {
   const a = splitFrontmatter(text);
@@ -109,7 +109,7 @@ export function mergeLinked(text, from, to, other, otherTitle, label = null) {
     body = body.slice(0, at) + (m ? '' : '\n\n') + section + (m ? '\n' : '') + body.slice(at);
   }
   const data = { ...a.data };
-  for (const k of ['tags', 'aliases', 'says']) { const v = [...new Set([...listOf(a.data[k]), ...listOf(b.data[k])])]; if (v.length) data[k] = v; }
+  for (const k of ['tags', 'aliases', 'phrasings']) { const v = [...new Set([...listOf(a.data[k]), ...listOf(b.data[k])])]; if (v.length) data[k] = v; }
   data.aliases = [...new Set([...listOf(data.aliases), otherTitle])];
-  return joinFrontmatter(data, body.replace(/\n{3,}/g, '\n\n'));
+  return joinFrontmatter(data, body.replace(/\n{3,}/g, '\n\n'), a.raw);
 }

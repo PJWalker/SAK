@@ -47,9 +47,9 @@ export function joinPath(...parts) {
   }
   return out.join('/');
 }
-/** Make a name safe for Windows/macOS/Linux file systems. */
+/** Make a name safe for Windows/macOS/Linux file systems, and for [[links]] (no # [ ] ^). */
 export function safeName(name, fallback = 'Untitled') {
-  let s = String(name).replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
+  let s = String(name).replace(/[\\/:*?"<>|#[\]^\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
   if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(s)) s += '_';
   return s.slice(0, 120) || fallback;
 }

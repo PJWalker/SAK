@@ -14,6 +14,7 @@ import { findAll } from './findreplace.js';
 import { Calc, isMathLang, scanValues, isRefValue } from './calc.js';
 import { drawInto } from './flowchart.js';
 import { SakParagraph, SakCodeBlock, SakOrderedList, SakEntities, HtmlMark, HtmlInline, HtmlBlock, patchManager, toMarkdown } from './richmd.js';
+import { decodePath } from './notes.js';
 
 const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 
@@ -166,7 +167,7 @@ const LocalImage = Image.extend({
       const src = node.attrs.src || '';
       if (/^(data:|blob:)/i.test(src)) img.src = src;
       else if (/^https?:/i.test(src)) { img.classList.add('remote'); img.title = 'Remote image (not loaded: offline)'; }
-      else this.options.loadAsset(decodeURI(src)).then((u) => { if (u) img.src = u; else img.classList.add('missing'); });
+      else this.options.loadAsset(decodePath(src)).then((u) => { if (u) img.src = u; else img.classList.add('missing'); });
       return { dom: img };
     };
   },
@@ -812,15 +813,24 @@ export function createRichEditor(parent, ctx) {
   const api = {
     editor,
     kind: 'rich',
-    setMarkdown(md) {
+    /** Load a note. keepPlace: the same note with someone else's changes in it, so the cursor stays with its text. */
+    setMarkdown(md, { keepPlace = false } = {}) {
       suppress = true;
+      const before = keepPlace && { doc: editor.state.doc, pos: editor.state.selection.from };
       editor.view.dispatch(editor.state.tr.setMeta(foldKey, 'reset'));
       // loading a note isn't an edit: Ctrl+Z must never undo back to the previous note or an empty page
       editor.chain().setMeta('addToHistory', false).setContent(md || '', { contentType: 'markdown', emitUpdate: false }).run();
       // and start a fresh undo history, so undo never replays the last note's edits here
       const plugins = editor.state.plugins, hist = plugins.find((p) => p.key.startsWith('history$'));
       if (hist) { editor.view.updateState(editor.state.reconfigure({ plugins: plugins.filter((p) => p !== hist) })); editor.view.updateState(editor.state.reconfigure({ plugins })); }
-      editor.commands.setTextSelection(1);
+      let pos = 1;
+      if (before) {
+        const doc = editor.state.doc, start = before.doc.content.findDiffStart(doc.content);
+        const end = start != null && before.doc.content.findDiffEnd(doc.content);
+        pos = start == null || before.pos <= start ? before.pos : before.pos >= end.a ? before.pos + end.b - end.a : start;
+        pos = Math.max(1, Math.min(pos, doc.content.size));
+      }
+      editor.commands.setTextSelection(pos);
       suppress = false;
       editor.view.dispatch(editor.state.tr.setMeta(writingKey, 'run'));
     },
