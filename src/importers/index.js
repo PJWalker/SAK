@@ -1,7 +1,8 @@
 // Importers: MHT/MHTML, HTML (+ local assets), Word .docx and Markdown/text.
 // Everything runs locally.
 import { distillHtml, htmlToMarkdown, tidy } from '../htmlmd.js';
-import { joinFrontmatter } from '../notes.js';
+import { bulletsToMarkdown } from '../bullets.js';
+import { joinFrontmatter, decodePath } from '../notes.js';
 import { safeName, joinPath, dirOf, baseName, stem, extOf } from '../vault.js';
 import { parseMht } from './mht.js';
 import { blobFromDataTag } from '../assets.js';
@@ -60,7 +61,7 @@ export class Importer {
         if (ext === 'html' || ext === 'htm') {
           const html = decodeText(f.bytes);
           const resolveLocal = (src) => {
-            const p = joinPath(dirOf(f.path), decodeURIComponent(src.split(/[?#]/)[0]));
+            const p = joinPath(dirOf(f.path), decodePath(src.split(/[?#]/)[0]));
             const hit = byPath.get(p);
             if (hit) used.add(p);
             return hit ? { bytes: hit.bytes, name: baseName(p) } : null;
@@ -78,11 +79,11 @@ export class Importer {
         } else if (ext === 'md' || ext === 'markdown') {
           if (used.has(f.path)) continue;
           const p = await this.vault.uniquePath(joinPath(dir, safeName(stem(f.path)) + '.md'));
-          await this.vault.write(p, f.bytes);
+          await this.vault.write(p, bulletsToMarkdown(decodeText(f.bytes)));
           report.notes.push(p);
         } else if (ext === 'txt') {
           const p = await this.vault.uniquePath(joinPath(dir, safeName(stem(f.path)) + '.md'));
-          await this.vault.write(p, decodeText(f.bytes));
+          await this.vault.write(p, bulletsToMarkdown(decodeText(f.bytes)));
           report.notes.push(p);
         } else if (!used.has(f.path) && !/^(\.|thumbs\.db|desktop\.ini)/i.test(baseName(f.path))) {
           const p = await this.vault.uniquePath(joinPath(dir, safeName(baseName(f.path))));

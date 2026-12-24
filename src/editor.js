@@ -113,20 +113,17 @@ function mentionPlugin(getCtx) {
     update(u) { if (u.docChanged || u.viewportChanged || u.transactions.some((tr) => tr.reconfigured)) this.decorations = this.build(u.view); }
     build(view) {
       const { index, path } = getCtx();
-      const re = index?.mentionRegex();
-      if (!re) return Decoration.none;
+      if (!index) return Decoration.none;
       const ranges = [];
       for (const { from, to } of view.visibleRanges) {
         const text = view.state.doc.sliceString(from, to);
         const masked = text
           .replace(/(```|~~~)[\s\S]*?(\1|$)/g, (s) => ' '.repeat(s.length))
           .replace(/`[^`\n]*`|!?\[\[[^\]\n]*\]\]|\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|^---[\s\S]*?^---|^#{1,6} .*$/gm, (s) => ' '.repeat(s.length));
-        re.lastIndex = 0;
-        let m;
-        while ((m = re.exec(masked))) {
-          const target = index.names.get(m[0].toLowerCase().normalize('NFC'));
+        for (const m of index.mentions(masked)) {
+          const target = m.path;
           if (!target || target === path) continue;
-          ranges.push(Decoration.mark({ class: 'cm-mention', attributes: { 'data-path': target, title: `Mention of “${index.notes.get(target)?.title}” — Ctrl+click to open, Alt+Enter to link` } }).range(from + m.index, from + m.index + m[0].length));
+          ranges.push(Decoration.mark({ class: 'cm-mention', attributes: { 'data-path': target, title: `Mention of “${index.notes.get(target)?.title}” — Ctrl+click to open, Alt+Enter to link` } }).range(from + m.index, from + m.index + m.length));
         }
       }
       return Decoration.set(ranges, true);
@@ -409,8 +406,17 @@ export function createEditor(parent, ctx) {
 
   return {
     view,
-    setDoc(text, ro = false) {
-      view.setState(EditorState.create({ doc: text, extensions }));
+    setDoc(text, ro = false, { keepPlace = false } = {}) {
+      let anchor = 0;
+      if (keepPlace) {
+        // same note with someone else's changes in it: the cursor stays with its text
+        const old = view.state.doc.toString(), head = view.state.selection.main.head;
+        let a = 0, z = 0;
+        while (a < old.length && old[a] === text[a]) a++;
+        while (z < old.length - a && z < text.length - a && old[old.length - 1 - z] === text[text.length - 1 - z]) z++;
+        anchor = head <= a ? head : head >= old.length - z ? head + text.length - old.length : a;
+      }
+      view.setState(EditorState.create({ doc: text, extensions, selection: { anchor: Math.min(anchor, text.length) } }));
       if (showLines) view.dispatch({ effects: lineNums.reconfigure(lineNumbers()) });
       if (ro) view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(true)) });
     },

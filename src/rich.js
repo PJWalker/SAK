@@ -13,27 +13,10 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { findAll } from './findreplace.js';
 import { Calc, isMathLang, scanValues, isRefValue } from './calc.js';
 import { drawInto } from './flowchart.js';
+import { SakParagraph, SakCodeBlock, SakOrderedList, SakEntities, HtmlMark, HtmlInline, HtmlBlock, patchManager, toMarkdown } from './richmd.js';
+import { decodePath } from './notes.js';
 
 const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
-
-/**
- * Lighter escaping than Tiptap's default: only escape characters where they
- * would really change the meaning, so files stay readable (a & b, snake_case,
- * [!tip] callouts, etc.).
- */
-function escapeText(text) {
-  return text
-    .replace(/\\(?=[\\`*_[\]#+\-.!~=<>|])/g, '\\\\')
-    .replace(/`/g, '\\`')
-    .replace(/\*/g, (m, i, s) => ((s.match(/\*/g) || []).length < 2 && !/^\s*\*\s/.test(s) ? m : '\\*'))
-    .replace(/(^|[^\p{L}\p{N}])_|_(?=[^\p{L}\p{N}]|$)/gu, (m) => m.replace('_', '\\_'))
-    .replace(/~~/g, '\\~\\~')
-    .replace(/==/g, '\\==')
-    .replace(/\[\[/g, '\\[\\[')
-    .replace(/\[(?=[^\]\n]*\]\()/g, '\\[')
-    .replace(/<(?=[a-zA-Z\/!?])/g, '&lt;')
-    .replace(/&(?=#?\w+;)/g, '&amp;');
-}
 
 // ---------------------------------------------------------------- wiki links
 const WikiLink = Node.create({
@@ -184,7 +167,7 @@ const LocalImage = Image.extend({
       const src = node.attrs.src || '';
       if (/^(data:|blob:)/i.test(src)) img.src = src;
       else if (/^https?:/i.test(src)) { img.classList.add('remote'); img.title = 'Remote image (not loaded: offline)'; }
-      else this.options.loadAsset(decodeURI(src)).then((u) => { if (u) img.src = u; else img.classList.add('missing'); });
+      else this.options.loadAsset(decodePath(src)).then((u) => { if (u) img.src = u; else img.classList.add('missing'); });
       return { dom: img };
     };
   },
@@ -194,7 +177,6 @@ const LocalImage = Image.extend({
 const decoKey = new PluginKey('sakDecorations');
 function buildDecorations(doc, getCtx) {
   const { index, path } = getCtx();
-  const re = index?.mentionRegex();
   const decos = [];
   doc.descendants((node, pos, parent) => {
     if (node.type.name === 'codeBlock' || node.type.name === 'heading') return false;
@@ -207,12 +189,11 @@ function buildDecorations(doc, getCtx) {
       const from = pos + m.index + m[1].length;
       decos.push(Decoration.inline(from, from + m[2].length + 1, { class: 'rich-tag', 'data-tag': m[2].toLowerCase() }));
     }
-    if (re) {
-      re.lastIndex = 0;
-      for (const m of text.matchAll(re)) {
-        const target = index.names.get(m[0].toLowerCase().normalize('NFC'));
+    if (index) {
+      for (const m of index.mentions(text)) {
+        const target = m.path;
         if (!target || target === path) continue;
-        decos.push(Decoration.inline(pos + m.index, pos + m.index + m[0].length, { class: 'rich-mention', 'data-path': target, title: `Mention of “${index.notes.get(target)?.title}” · Ctrl+click to open · Alt+Enter to link` }));
+        decos.push(Decoration.inline(pos + m.index, pos + m.index + m.length, { class: 'rich-mention', 'data-path': target, title: `Mention of “${index.notes.get(target)?.title}” · Ctrl+click to open · Alt+Enter to link` }));
       }
     }
     void parent;
@@ -704,7 +685,9 @@ export function createRichEditor(parent, ctx) {
   const editor = new Editor({
     element: parent,
     extensions: [
-      StarterKit.configure({ link: { openOnClick: false, autolink: true, linkOnPaste: true, HTMLAttributes: { rel: 'noopener', target: null } }, codeBlock: { HTMLAttributes: { spellcheck: 'false' } } }),
+      StarterKit.configure({ paragraph: false, orderedList: false, codeBlock: false, link: { openOnClick: false, autolink: true, linkOnPaste: true, HTMLAttributes: { rel: 'noopener', target: null } } }),
+      SakParagraph, SakOrderedList, SakCodeBlock.configure({ HTMLAttributes: { spellcheck: 'false' } }),
+      SakEntities, HtmlMark, HtmlInline, HtmlBlock.configure({ render: (raw) => ctx.renderHtml?.(raw) }),
       Markdown.configure({ indentation: { style: 'space', size: 2 }, markedOptions: { gfm: true } }),
       Highlight,
       LocalImage.configure({ inline: false, allowBase64: true, loadAsset: (src) => ctx.loadAsset(src) }),
@@ -792,17 +775,10 @@ export function createRichEditor(parent, ctx) {
     onTransaction: () => ctx.onSelection?.(),
   });
 
-  // Swap in readable escaping (see escapeText)
-  if (editor.markdown) {
-    const mm = editor.markdown;
-    mm.encodeTextForMarkdown = function (text, node, parentNode) {
-      const inCode = (parentNode?.type != null && this.codeTypes.has(parentNode.type)) || (node.marks || []).some((m) => this.codeTypes.has(typeof m === 'string' ? m : m.type));
-      return inCode ? text : escapeText(text);
-    };
-  }
+  if (editor.markdown) patchManager(editor.markdown);
 
   function serialize() {
-    return editor.getMarkdown().replace(/ /g, ' ').replace(/\n{3,}/g, '\n\n').replace(/^\s+/, '').replace(/\s*$/, '\n');
+    return toMarkdown(editor.markdown, editor.getJSON()).replace(/ /g, ' ').replace(/\n{3,}/g, '\n\n').replace(/^\s+/, '').replace(/\s*$/, '\n');
   }
 
   function linkMentionAtCursor() {
@@ -837,15 +813,24 @@ export function createRichEditor(parent, ctx) {
   const api = {
     editor,
     kind: 'rich',
-    setMarkdown(md) {
+    /** Load a note. keepPlace: the same note with someone else's changes in it, so the cursor stays with its text. */
+    setMarkdown(md, { keepPlace = false } = {}) {
       suppress = true;
+      const before = keepPlace && { doc: editor.state.doc, pos: editor.state.selection.from };
       editor.view.dispatch(editor.state.tr.setMeta(foldKey, 'reset'));
       // loading a note isn't an edit: Ctrl+Z must never undo back to the previous note or an empty page
       editor.chain().setMeta('addToHistory', false).setContent(md || '', { contentType: 'markdown', emitUpdate: false }).run();
       // and start a fresh undo history, so undo never replays the last note's edits here
       const plugins = editor.state.plugins, hist = plugins.find((p) => p.key.startsWith('history$'));
       if (hist) { editor.view.updateState(editor.state.reconfigure({ plugins: plugins.filter((p) => p !== hist) })); editor.view.updateState(editor.state.reconfigure({ plugins })); }
-      editor.commands.setTextSelection(1);
+      let pos = 1;
+      if (before) {
+        const doc = editor.state.doc, start = before.doc.content.findDiffStart(doc.content);
+        const end = start != null && before.doc.content.findDiffEnd(doc.content);
+        pos = start == null || before.pos <= start ? before.pos : before.pos >= end.a ? before.pos + end.b - end.a : start;
+        pos = Math.max(1, Math.min(pos, doc.content.size));
+      }
+      editor.commands.setTextSelection(pos);
       suppress = false;
       editor.view.dispatch(editor.state.tr.setMeta(writingKey, 'run'));
     },
@@ -873,6 +858,25 @@ export function createRichEditor(parent, ctx) {
       (dom.nodeType === 1 ? dom : dom.parentElement)?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     },
     destroy: () => editor.destroy(),
+    /**
+     * The selection, ready to rewrite: inside one paragraph it's plain text;
+     * across blocks it's widened to whole blocks and given as Markdown.
+     */
+    selectionForRewrite() {
+      const { state } = editor;
+      let { from, to, $from, $to } = state.selection;
+      if (from === to) return null;
+      if ($from.sameParent($to) && $from.parent.isTextblock) return { from, to, text: state.doc.textBetween(from, to, ' '), markdown: false };
+      from = $from.depth ? $from.before(1) : from;
+      to = $to.depth ? $to.after(1) : to;
+      let text;
+      try { text = toMarkdown(editor.markdown, state.doc.cut(from, to).toJSON()); } catch { text = state.doc.textBetween(from, to, '\n\n'); }
+      return { from, to, text, markdown: true };
+    },
+    replaceRewrite(sel, out) {
+      if (!sel.markdown) { editor.view.dispatch(editor.state.tr.insertText(out, sel.from, sel.to)); editor.commands.setTextSelection({ from: sel.from, to: sel.from + out.length }); editor.commands.focus(); return; }
+      editor.chain().focus().insertContentAt({ from: sel.from, to: sel.to }, out, { contentType: 'markdown' }).run();
+    },
     /** Selection: {from, to, text} in document positions. */
     selection() { const { from, to } = editor.state.selection; return { from, to, text: editor.state.doc.textBetween(from, to, ' ') }; },
     /** The link at the cursor: a [[wiki link]] node or a link mark. Ranges are document positions. */

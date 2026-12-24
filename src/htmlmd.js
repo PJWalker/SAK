@@ -3,6 +3,7 @@
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
 import { Readability } from '@mozilla/readability';
+import { bulletsToMarkdown, markWordLists } from './bullets.js';
 
 function makeTurndown() {
   const td = new TurndownService({
@@ -61,19 +62,20 @@ function makeTurndown() {
 let _td;
 const turndown = () => (_td ||= makeTurndown());
 
-/** Clean up markdown output: collapse blank lines, trim trailing spaces, nbsp. */
+/** Clean up markdown output: collapse blank lines, trim trailing spaces, nbsp; • lines become lists. */
 export function tidy(md) {
-  return md
+  return bulletsToMarkdown(md
     .replace(/ /g, ' ')
     .replace(/[ \t]+$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
-    .replace(/^\s+|\s+$/g, '') + '\n';
+    .replace(/^\s+|\s+$/g, '')) + '\n';
 }
 
 /** Convert an HTML string or element to markdown. */
 export function htmlToMarkdown(html, { baseUrl } = {}) {
   const doc = typeof html === 'string' ? new DOMParser().parseFromString(html, 'text/html') : null;
   const root = doc ? doc.body : html;
+  if (doc) markWordLists(doc);
   if (baseUrl && doc) absolutize(doc, baseUrl);
   return tidy(turndown().turndown(root));
 }
@@ -96,6 +98,7 @@ function absolutize(doc, baseUrl) {
  */
 export function distillHtml(html, { baseUrl, distill = true } = {}) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
+  markWordLists(doc);
   if (baseUrl) absolutize(doc, baseUrl);
   const pageTitle = doc.querySelector('title')?.textContent?.trim() || doc.querySelector('h1')?.textContent?.trim() || '';
   const sourceUrl = baseUrl || doc.querySelector('link[rel=canonical]')?.href || doc.querySelector('meta[property="og:url"]')?.content;
@@ -112,7 +115,7 @@ export function distillHtml(html, { baseUrl, distill = true } = {}) {
 
 /** Does clipboard HTML carry meaningful structure worth converting? */
 export function isRichHtml(html) {
-  return /<(h[1-6]|ul|ol|table|a |img|strong|b>|em|i>|pre|blockquote|code)/i.test(html);
+  return /mso-list:|<(h[1-6]|ul|ol|table|a |img|strong|b>|em|i>|pre|blockquote|code)/i.test(html);
 }
 
 // ---------------------------------------------------------------- clipping: aggressive clean-up
@@ -208,6 +211,7 @@ export function cleanClipMarkdown(md) {
  */
 export function clipToMarkdown(html, { distill = true, baseUrl } = {}) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
+  markWordLists(doc);
   if (baseUrl) absolutize(doc, baseUrl);
   const pageTitle = doc.querySelector('title')?.textContent?.trim() || doc.querySelector('h1')?.textContent?.trim() || '';
   const sourceUrl = baseUrl || doc.querySelector('link[rel=canonical]')?.href || doc.querySelector('meta[property="og:url"]')?.content;

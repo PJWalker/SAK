@@ -1,7 +1,11 @@
 // SAK — a local Markdown knowledge base. Entry point and UI.
 import { Vault, kvGet, kvSet, joinPath, dirOf, baseName, stem, extOf, safeName } from './vault.js';
-import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, plainText, maskCode } from './notes.js';
+import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, plainText, maskCode, decodePath, hash, PARSE_VERSION } from './notes.js';
+import { planMove, mapLinks, linkName, relPath } from './relink.js';
 import { createEditor } from './editor.js';
+import { IndexCache, vaultKey } from './cache.js';
+import { Coordinator } from './coord.js';
+import { pause, slicer, work, foreground } from './bg.js';
 import { createRichEditor, valueLook } from './rich.js';
 import { createFollow, isFollowable } from './follow.js';
 import { flowchartOf, drawInto, nodeIdAt } from './flowchart.js';
@@ -9,21 +13,26 @@ import { SearchEngine } from './search.js';
 import { Embedder } from './embed.js';
 import { SparseEncoder } from './sparse.js';
 import { Reranker } from './rerank.js';
+import { rewriterStatus, rewriteText, rewriteWithPrompt, REWRITE_STYLES, aiReady, aiStatus, aiRecheck, aiDownload, aiJson, PHRASING_SYSTEM, PHRASING_SCHEMA, phrasingPrompt, tidyPhrasings, mergePhrasings, REWRITE_SYSTEM, REWRITE_SCHEMA, rewritePrompt, tidyRewrites, passages, ANSWER_SYSTEM, ANSWER_SCHEMA, answerPrompt } from './ai.js';
+import { hash as hashText } from './search.js';
 import { parseValueRef, lookupValue, embedMarkdown, embedCatalog, findSection, parseTables, valueRefFor } from './embeds.js';
 import { VOCAB_STARTER, slugTag, normPhrase } from './vocab.js';
 import { marked } from 'marked';
 import { htmlToMarkdown, distillHtml, isRichHtml } from './htmlmd.js';
+import { bulletsToMarkdown, hasBullets } from './bullets.js';
+import { escapeText, escapeLineStarts } from './richmd.js';
 import { embedded, embeddedText } from './assets.js';
 import { Importer } from './importers/index.js';
 import { parseMht } from './importers/mht.js';
 import { ratesFromHtml, tablesFromText, buildRatesNote, diffRates, pageTitle, guideSections } from './rates.js';
 import { drawGraph } from './graph.js';
-import { merge3 } from './merge.js';
+import { merge3, compareBlocks, mergeBlocks } from './merge.js';
 import { extractSection, mergeLinked, headingsOf } from './refactor.js';
+import { buildUrlMap, webLinksToNotes, urlKey } from './urllinks.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
 import { Calc, isMathLang, setRefResolver, scanValues, codeRanges } from './calc.js';
 import { HISTORY_DIR, historyName, addVersion, expand as expandHistory, makeDiff, changeSize } from './history.js';
-import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker, setSpeller, suggest as suggestSpelling, readingAge, markdownBlocks } from './writing.js';
+import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker, setSpeller, suggest as suggestSpelling, readingAge, markdownBlocks, noteFixes, applyFixes, safeFix, fixKind, fixIds } from './writing.js';
 import nspell from 'nspell';
 import enAuAff from '../node_modules/dictionary-en-au/index.aff';
 import enAuDic from '../node_modules/dictionary-en-au/index.dic';
@@ -45,7 +54,14 @@ function h(tag, attrs = {}, ...kids) {
   return e;
 }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const debounce = (fn, ms) => { let t; const d = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; d.flush = (...a) => { clearTimeout(t); return fn(...a); }; d.cancel = () => clearTimeout(t); return d; };
+const debounce = (fn, ms) => {
+  let t = 0;
+  const d = (...a) => { clearTimeout(t); t = setTimeout(() => { t = 0; fn(...a); }, ms); };
+  d.cancel = () => { clearTimeout(t); t = 0; };
+  d.flush = (...a) => { d.cancel(); return fn(...a); };
+  d.finish = () => (t ? d.flush() : undefined); // run now, only if a call is waiting
+  return d;
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const idle = () => new Promise((r) => (window.requestIdleCallback ? requestIdleCallback(() => r(), { timeout: 100 }) : setTimeout(r, 1)));
 const isNote = (p) => /\.(md|markdown)$/i.test(p);
@@ -86,7 +102,7 @@ function toast(msg, { action, onAction, bad, ms = 3800 } = {}) {
 const popupParams = (() => { const m = /^#popup=([^&]*)(?:&h=(.*))?$/.exec(location.hash); return m ? { path: decodeURIComponent(m[1]), heading: m[2] ? decodeURIComponent(m[2]) : null } : null; })();
 const IS_POPUP = !!popupParams;
 /** Settings that belong to this computer (the folder's settings live in .sak/settings.json). */
-const PREF_DEFAULTS = { pinsOpen: true, theme: 'system', fontSize: 16, uiFont: '', uiSize: 14, textFont: '', monoFont: '', monoSize: 14, accent: '', lineNumbers: false, keys: {}, rerank: true, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
+const PREF_DEFAULTS = { pinsOpen: true, theme: 'system', fontSize: 16, uiFont: '', uiSize: 14, textFont: '', monoFont: '', monoSize: 14, accent: '', lineNumbers: false, keys: {}, rerank: true, ai: true, lineWidth: 'normal', spellcheck: true, hoverPreviews: true, columnWidth: 520, formatBar: true, statusBar: true, popupWidth: 760, popupHeight: 860 };
 const prefs = { ...PREF_DEFAULTS, ...(() => { try { return JSON.parse(localStorage.getItem('sak.prefs') || '{}'); } catch { return {}; } })() };
 if (!localStorage.getItem('sak.prefs') && localStorage.getItem('sak.theme')) prefs.theme = localStorage.getItem('sak.theme');
 prefs.writing = { ...WRITING_DEFAULTS, ...(prefs.writing || {}) };
@@ -102,14 +118,6 @@ function loadSpeller() {
 function setWriting(k, v) {
   setPref('writing', { ...prefs.writing, [k]: v });
   editor?.recheckWriting(); rich?.recheckWriting();
-}
-/** A hint's one clear fix, or null: spelling and deletions are left for a person. */
-function safeFix(h) {
-  if (h.rule === 'spell' || h.rule === 'readability' || h.expected.length !== 1 || !h.expected[0]) return null;
-  let t = h.expected[0];
-  // keep a capital at the start of a sentence ("Approximately" → "About")
-  if (h.rule !== 'style' && /^\p{Lu}/u.test(h.word) && h.word !== h.word.toUpperCase()) t = t[0].toUpperCase() + t.slice(1);
-  return t === h.word ? null : t;
 }
 /** Make every safe writing fix in this note in one step, highlight the changes, and offer Undo. */
 function fixSafe() {
@@ -155,6 +163,7 @@ function applyPrefs() {
 }
 
 // ---------------------------------------------------------------- state
+const DEFAULT_SETTINGS = { attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true, ratesFolder: 'Rates', trashDays: 30 };
 const state = {
   vault: null,
   index: new NoteIndex(),
@@ -168,16 +177,21 @@ const state = {
   openDirs: new Set(JSON.parse(localStorage.getItem('sak.openDirs') || '[]')),
   searchMode: 'hybrid',
   selectedTag: null,
-  settings: { attachments: 'attachments', autolinkOnSave: false, vocabulary: 'Vocabulary.md', template: true, ratesFolder: 'Rates', trashDays: 30 },
+  settings: { ...DEFAULT_SETTINGS },
   usage: {}, // path -> {opens, last, since}, everyone's opens summed
   myUsage: {}, // this person's own counts (.sak/usage.<userId>.json)
   pins: [], // this person's pinned notes (same file)
   log: [], // search log, everyone's (.sak/search-log.<userId>.json)
   dismissed: { gaps: [], dupes: [], phrasings: [] },
+  ai: { notes: {} }, // this person's record of model-written phrasings (.sak/ai.<userId>.json)
   dupes: [], // [{a, b, score}]
   assetUrls: new Map(),
   popup: IS_POPUP,
   miller: { on: !IS_POPUP && localStorage.getItem('sak.view') === 'columns', cols: [], active: 0 },
+  ready: { notes: false, keyword: false, semantic: false }, // background indexing progress
+  perf: { t0: performance.now() }, // load timings (ms since the page started), for checking speed
+  cache: null, // this computer's IndexedDB cache of the folder's index (cache.js)
+  coord: null, // shares folder-wide work with other windows on the same folder (coord.js)
 };
 let editor; // CodeMirror (code mode)
 let rich; // Tiptap (WYSIWYG mode)
@@ -187,11 +201,13 @@ const isRich = () => state.mode === 'rich';
 /** Full text of the open note, from whichever editor is active. */
 function docText() { return isRich() ? (state.current?.fm || '') + rich.getMarkdown() : editor.getDoc(); }
 /** Load text into the active editor without marking the note dirty. */
-function loadDoc(text) {
+function loadDoc(text, { keepPlace = false } = {}) {
   if (!state.current) return;
   state.current.fm = splitFrontmatter(text).raw;
-  if (isRich()) rich.setMarkdown(text.slice(state.current.fm.length));
-  else editor.setDoc(text);
+  const top = $('#pane-edit').scrollTop;
+  if (isRich()) rich.setMarkdown(text.slice(state.current.fm.length), { keepPlace });
+  else editor.setDoc(text, false, { keepPlace });
+  if (keepPlace) $('#pane-edit').scrollTop = top;
   ed()?.setFolds?.(readFolds()[state.current.path]);
 }
 // ---------------------------------------------------------------- folded headings, per note, on this computer
@@ -235,6 +251,8 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => ap
 
 // ---------------------------------------------------------------- boot
 async function boot() {
+  aiStatus().then((st) => { aiState = st; });
+  rewriterStatus().then((st) => { rwState = st; });
   if (IS_POPUP) return bootPopup();
   $('#welcome').hidden = false;
   if (!Vault.supported()) {
@@ -297,41 +315,243 @@ async function bootPopup() {
   $('#welcome').hidden = false;
 }
 
+/** Finish everything that belongs to the open folder and forget it, before opening another one. */
+async function leaveVault() {
+  if (!state.vault) return true;
+  await saveNow();
+  if (state.current?.dirty) { toast(`“${stem(state.current.path)}” couldn’t be saved, so this folder stays open. Try again in a moment.`, { bad: true, ms: 8000 }); return false; }
+  await flushHistory();
+  for (const d of [saveMetaSoon, saveLogSoon, saveAiSoon, flushCacheSoon]) await Promise.resolve(d.finish()).catch((e) => console.warn(e));
+  for (const d of [flushDerivedSoon, saveIndexMeta, sendOwnSoon, debouncedInspector, debouncedVocab, rerankSoon, rewriteSoon]) d.cancel();
+  clearTimeout(semTimer); clearTimeout(embedTimer);
+  for (const t of aiPending.values()) clearTimeout(t);
+  aiPending.clear();
+  if (aiBatch) aiBatch.stop = true;
+  await state.cache?.flush().catch(() => {});
+  state.coord?.close();
+  state.coord = null;
+  closePdf(); closeFollow();
+  $$('dialog[open]').forEach((d) => d.close());
+  showEmpty();
+  for (const x of [toCache, derivedOut, ownChanged, ownRemoved, shingleCache, rewrites, state.openDirs]) x.clear();
+  for (const { url } of state.assetUrls.values()) URL.revokeObjectURL(url);
+  state.assetUrls.clear();
+  Object.assign(state, { history: [], future: [], selectedTag: null, settings: { ...DEFAULT_SETTINGS } });
+  state.miller.cols = []; state.miller.active = 0;
+  vocabHash = null; embedCache = null; reworded = null;
+  $('#search-input').value = ''; $('#search-results').replaceChildren();
+  delete document.body.dataset.ready;
+  return true;
+}
+
 async function openVault(vault, seed = false) {
+  const t0 = performance.now();
+  if (!await leaveVault()) return;
   state.vault = vault;
   state.index = new NoteIndex();
   state.files.clear();
   state.dirs.clear();
   state.search = new SearchEngine(state.index);
+  state.ready = { notes: false, keyword: false, semantic: false };
   if (state.embedder) state.search.setEmbedder(state.embedder);
+  if (state.sparse) state.search.setSparse(state.sparse);
   $('#welcome').hidden = true;
   $('#app').hidden = false;
   $('#vault-name').textContent = vault.name;
   document.title = `${vault.name} — SAK`;
   if (!editor) { initUi(); loadSpeller(); }
   vault.onSlow = () => { if (state.current?.dirty || saveBusy) { $('#save-state').textContent = 'Saving…'; $('#save-state').classList.add('dirty'); } };
-  await loadSettings();
-  await loadMeta();
-  renderHome();
-  setStatus('Reading notes…', true);
-  await scan(true);
-  renderHome();
-  if (!IS_POPUP) setTimeout(purgeOldTrash, 5000);
-  if (seed && state.index.notes.size === 0) await seedWelcome();
+  state.cache = new IndexCache(vault);
+  watchIndex(state.index);
+  // Which note to show first: the popup's note, or the one open last time
+  const wanted = IS_POPUP ? popupParams.path : localStorage.getItem('sak.last.' + vault.name);
+  const direct = wanted && /\.md$/i.test(wanted);
+  // 1. What we already know about the folder: the opening window's index (popups), or this computer's cache.
+  //    Meanwhile the note itself is read straight from disk and shown: it needs nothing else.
+  const fromOpener = IS_POPUP && adoptOpenerIndex();
+  const restoring = fromOpener ? Promise.resolve(true) : restoreFromCache();
+  const settled = Promise.all([loadSettings(), loadMeta()]);
+  if (direct && !fromOpener) {
+    await settled;
+    await openNote(wanted, { noHistory: true, heading: IS_POPUP ? popupParams.heading : undefined, quiet: true });
+    state.perf.noteShown = performance.now() - t0;
+  }
+  const known = await restoring;
+  await settled;
+  state.perf.restored = performance.now() - t0;
   renderTree();
   renderTags();
-  if (IS_POPUP) {
-    const p = state.index.resolve(popupParams.path) || popupParams.path;
-    if (state.index.notes.has(p)) await openNote(p, { noHistory: true, heading: popupParams.heading });
-    else showEmpty();
-    return; // no semantic model in popups: keeps them light
+  if (state.current) {
+    // names and links are known now: underline mentions, fill the side panels
+    rich?.refreshDecorations(); editor?.refreshDecorations();
+    renderInspector(); updateStatus(); revealInTree(state.current.path); renderNoteMeta();
+  } else if (direct) {
+    const p = state.index.resolve(wanted) || wanted;
+    if (state.index.notes.has(p) || !known) await openNote(p, { noHistory: true, heading: IS_POPUP ? popupParams.heading : undefined, quiet: !state.index.notes.has(p) });
   }
-  const last = localStorage.getItem('sak.last.' + vault.name);
-  if (last && state.index.notes.has(last)) await openNote(last, { noHistory: true });
-  else if (state.index.notes.has('Welcome.md')) await openNote('Welcome.md', { noHistory: true });
-  else showEmpty();
-  loadSemantic();
+  if (!state.current) {
+    if (state.index.notes.has('Welcome.md') && !IS_POPUP) await openNote('Welcome.md', { noHistory: true });
+    else showEmpty();
+  }
+  state.perf.noteShown ??= performance.now() - t0;
+  renderHome();
+  // 3. Everything else happens in the background, one window doing the folder-wide work.
+  state.coord?.close();
+  state.coord = new Coordinator(vaultKey(vault), { onLeader: () => onLeader(seed), onMessage: onPeerMessage });
+  const leads = await state.coord.start();
+  if (!leads) followerStart(known);
 }
+
+/** Every change to the index goes to the cache, and (for this window's own edits) to other windows. */
+function watchIndex(idx) {
+  const set = idx.set.bind(idx), del = idx.delete.bind(idx);
+  idx.set = (p, t, parsed) => { set(p, t, parsed); if (!applyingPeer) { cacheNote(p); ownChange(p); } };
+  idx.delete = (p) => { const had = idx.notes.has(p); del(p); if (had && !applyingPeer) { cacheNote(p); ownChange(p, true); } };
+}
+let inScan = 0;
+const ownChanged = new Set(), ownRemoved = new Set();
+function ownChange(p, gone = false) {
+  if (inScan) return; // a scan reports its own changes in one message
+  (gone ? ownRemoved : ownChanged).add(p);
+  if (gone) ownChanged.delete(p); else ownRemoved.delete(p);
+  sendOwnSoon();
+}
+const sendOwnSoon = debounce(() => { const c = [...ownChanged], r = [...ownRemoved]; ownChanged.clear(); ownRemoved.clear(); broadcast(c, r); }, 300);
+
+/** Popups: take a copy of the opening window's index, so nothing needs reading. */
+function adoptOpenerIndex() {
+  try {
+    const o = window.opener?.__sak;
+    if (!o?.index?.notes?.size || o.vault?.name !== state.vault.name) return false;
+    state.index.setMany([...o.index.text].map(([p, t]) => [p, t, o.index.notes.get(p), o.index.hashOf?.(p)]));
+    for (const [p, f] of o.files) state.files.set(p, { ...f });
+    for (const d of o.dirs) state.dirs.add(d);
+    state.ready.notes = true;
+    return true;
+  } catch { return false; }
+}
+
+/** Fill the index from this computer's cache. Returns true if there was one. */
+async function restoreFromCache() {
+  const c = await state.cache.load(() => new Promise((r) => setTimeout(r, 0)));
+  if (!c) return false;
+  const entries = [], stale = [];
+  for (const [p, r] of c.notes) {
+    if (r?.text == null || state.index.notes.has(p)) continue; // a note read from disk meanwhile is newer
+    state.files.set(p, { lastModified: r.lm, size: r.size });
+    const current = r.parsed?.v === PARSE_VERSION; // else read by an older SAK: parse it again
+    entries.push([p, r.text, current ? r.parsed : null, r.h]);
+    if (!current) stale.push(p);
+  }
+  state.index.setMany(entries);
+  stale.forEach(cacheNote);
+  for (const [p, f] of c.meta.files || []) if (!state.files.has(p)) state.files.set(p, { lastModified: f[0], size: f[1] });
+  for (const d of c.meta.dirs || []) state.dirs.add(d);
+  return true;
+}
+
+/** This window watches the folder and builds the indexes. */
+let leaderScanned = Promise.resolve();
+async function onLeader(seed) {
+  const vault = state.vault;
+  let scanned;
+  leaderScanned = new Promise((r) => (scanned = r));
+  try { await scan(true); } finally { scanned(); }
+  if (state.vault !== vault) return;
+  state.ready.notes = true;
+  if (seed && state.index.notes.size === 0) { await seedWelcome(); if (!state.current && state.index.notes.has('Welcome.md')) await openNote('Welcome.md', { noHistory: true }); }
+  if (!IS_POPUP) setTimeout(purgeOldTrash, 5000);
+  await buildKeyword();
+  if (state.vault !== vault) return;
+  saveIndexMeta();
+  if (!IS_POPUP) loadSemantic();
+}
+
+/** Another window leads: use its cache now and its messages later. */
+async function followerStart(known) {
+  if (!known) { await scan(true); } // nothing cached yet: read what we need ourselves
+  else state.coord.post({ type: 'hello' }); // the leader answers with 'reload' once the cache is current
+  state.ready.notes = true;
+  if (!IS_POPUP) { await buildKeyword(); loadSemantic(); }
+}
+
+/** Messages from other windows on the same folder. */
+async function onPeerMessage(m) {
+  if (!state.vault || !m) return;
+  if (m.type === 'scan') { if (state.coord?.leader) scan(); return; }
+  if (m.type === 'reload') { await reloadFromCache(); return; }
+  if (m.type === 'hello') {
+    // a new window: once our own first look at the folder is done, make sure the cache has it all
+    if (!state.coord?.leader) return;
+    await leaderScanned;
+    flushCacheSoon.flush();
+    await state.cache.flush();
+    state.coord.post({ type: 'reload' });
+    return;
+  }
+  if (m.type === 'changed') {
+    const changed = [], removed = [];
+    let dirs = false;
+    applyingPeer = true;
+    try {
+      for (const n of m.notes || []) {
+        if (n.text == null) {
+          if (!state.files.has(n.path)) continue;
+          state.files.delete(n.path);
+          if (state.index.notes.has(n.path)) { state.index.delete(n.path); state.search.remove(n.path); }
+          removed.push(n.path);
+        } else {
+          state.files.set(n.path, { lastModified: n.lm, size: n.size });
+          if (!isNote(n.path)) { changed.push({ path: n.path }); continue; }
+          if (state.index.text.get(n.path) === n.text) continue;
+          if (state.current?.path === n.path && state.current.dirty) { changed.push({ path: n.path }); continue; }
+          state.index.set(n.path, n.text);
+          if (state.ready.keyword || state.search.kwIds.size) state.search.upsertKeyword(n.path);
+          changed.push({ path: n.path });
+        }
+      }
+      if (m.dirs) { state.dirs = new Set(m.dirs); dirs = true; }
+    } finally { applyingPeer = false; }
+    if (changed.length || removed.length || dirs) await afterChanges(changed, removed);
+    if (m.codes?.length && state.embedder) {
+      const recs = await state.cache.getDerived(m.codes);
+      for (const [p, r] of recs) state.search.importCodes(p, r);
+    }
+  }
+}
+
+/** Another window changed many notes at once: take them from the cache. */
+async function reloadFromCache() {
+  const c = await state.cache.load();
+  if (!c) return;
+  const changed = [], removed = [];
+  const have = new Set();
+  applyingPeer = true;
+  try {
+    for (const [p, r] of c.notes) {
+      if (r?.text == null) continue;
+      have.add(p);
+      state.files.set(p, { lastModified: r.lm, size: r.size });
+      if (state.index.text.get(p) === r.text || (state.current?.path === p && state.current.dirty)) continue;
+      state.index.set(p, r.text, r.parsed?.v === PARSE_VERSION ? r.parsed : null);
+      if (state.search.kwIds.size) state.search.upsertKeyword(p);
+      changed.push({ path: p });
+    }
+    for (const p of [...state.index.notes.keys()]) if (!have.has(p)) { state.index.delete(p); state.search.remove(p); state.files.delete(p); removed.push(p); }
+    for (const d of c.meta.dirs || []) state.dirs.add(d);
+  } finally { applyingPeer = false; }
+  if (changed.length || removed.length) await afterChanges(changed, removed);
+}
+
+/** Save the keyword index and folder list to the cache (the leader, now and then). */
+const saveIndexMeta = debounce(async () => {
+  if (!state.vault || !state.coord?.leader || !state.ready.keyword) return;
+  await pause();
+  const files = [...state.files].filter(([p]) => !isNote(p)).map(([p, f]) => [p, [f.lastModified, f.size]]);
+  await state.cache.putMeta({ dirs: [...state.dirs], files });
+  await pause();
+  await state.cache.putKeyword(state.search.exportKeyword(), pause);
+}, 30000);
 
 async function loadSettings() {
   const f = await state.vault.readMeta('settings.json');
@@ -340,56 +560,131 @@ async function loadSettings() {
 /** Save one setting, merged into the latest shared settings file. */
 const saveSetting = (key, value) => state.vault.updateMeta('settings.json', (t) => { let d = {}; try { d = JSON.parse(t || '{}'); } catch { /* corrupt */ } d[key] = value; return JSON.stringify(d, null, 2); });
 
-/** Read the vault, updating the index for changed files. */
-async function scan(initial = false) {
-  const list = await state.vault.list();
-  const seen = new Set();
-  const changed = [];
-  state.dirs = new Set(list.filter((e) => e.kind === 'dir' && !state.vault.recentlyGone?.(e.path)).map((e) => e.path));
-  for (const e of list) {
-    if (state.vault.recentlyGone?.(e.path)) continue; // a slow listing still shows what we just moved
-    if (e.kind !== 'file') continue;
-    seen.add(e.path);
-    const prev = state.files.get(e.path);
-    state.files.set(e.path, { lastModified: e.lastModified, size: e.size });
-    if (isNote(e.path) && (!prev || prev.lastModified !== e.lastModified || prev.size !== e.size)) changed.push(e);
-  }
-  const removed = [...state.files.keys()].filter((p) => !seen.has(p));
-  for (const p of removed) { state.files.delete(p); state.index.delete(p); state.search.remove(p); }
-  // read changed notes in parallel batches
-  for (let i = 0; i < changed.length; i += 32) {
-    const batch = changed.slice(i, i + 32);
-    const texts = await Promise.all(batch.map((e) => e.handle.getFile().then((f) => f.text()).catch(() => null)));
-    batch.forEach((e, j) => {
-      if (texts[j] == null) return;
-      if (state.current?.path === e.path && state.current.dirty) return; // don't clobber unsaved edits
-      if (state.vault.isStale?.(e.path, texts[j])) return; // a slow file system showing an older version of ours
-      state.index.set(e.path, texts[j]);
-      state.search.upsertKeyword(e.path);
+/**
+ * Read the vault, updating the index for changed files. Calls made while a scan is running
+ * share the next one, so a burst of changes doesn't list a big folder many times over.
+ */
+let scanRunning = null, scanQueued = null;
+function scan(initial = false) {
+  if (!scanQueued) {
+    const before = scanRunning || Promise.resolve();
+    scanQueued = before.catch(() => {}).then(() => {
+      scanQueued = null;
+      scanRunning = doScan(initial).finally(() => { scanRunning = null; });
+      return scanRunning;
     });
-    if (initial) setStatus(`Reading notes… ${Math.min(i + 32, changed.length)}/${changed.length}`, true);
   }
-  if (!initial && (changed.length || removed.length)) {
-    renderTree(); renderTags();
-    if (state.miller.on) renderColumns();
-    const cur = state.current;
-    if (cur && removed.includes(cur.path)) {
-      if (cur.dirty) await saveNow(); // writeWithMerge keeps the unsaved text as a recovered copy
-      else { toast(`“${stem(cur.path)}” was deleted or moved outside the app`); showEmpty(); }
-    } else if (cur && changed.some((c) => c.path === cur.path)) {
-      if (cur.dirty) saveNow(); // merges with the other version
-      else {
-        const text = state.index.text.get(cur.path);
-        if (text !== cur.text && text !== cur.base) { cur.text = text; cur.base = text; cur.lastModified = state.files.get(cur.path).lastModified; loadDoc(text); showBanner('This note was just changed by someone else (or another app). Showing the latest version.', [], 6000); }
-      }
+  return scanQueued;
+}
+let lastScanMs = 0, lastScanAt = 0;
+async function doScan(initial) {
+  const vault = state.vault;
+  const t0 = performance.now();
+  const job = initial ? work.start('Checking the folder for changes') : null;
+  inScan++;
+  try {
+    const list = await vault.list();
+    if (state.vault !== vault) return { changed: [], removed: [] };
+    const seen = new Set();
+    const changed = [];
+    const dirs = new Set(list.filter((e) => e.kind === 'dir' && !vault.recentlyGone?.(e.path)).map((e) => e.path));
+    const dirsChanged = dirs.size !== state.dirs.size || [...dirs].some((d) => !state.dirs.has(d));
+    state.dirs = dirs;
+    const otherFiles = [];
+    for (const e of list) {
+      if (vault.recentlyGone?.(e.path)) continue; // a slow listing still shows what we just moved
+      if (e.kind !== 'file') continue;
+      seen.add(e.path);
+      const prev = state.files.get(e.path);
+      state.files.set(e.path, { lastModified: e.lastModified, size: e.size });
+      const differs = !prev || prev.lastModified !== e.lastModified || prev.size !== e.size;
+      if (isNote(e.path) && (differs || !state.index.notes.has(e.path))) changed.push(e);
+      else if (differs) otherFiles.push(e);
     }
-    renderInspector();
-    queueEmbed();
+    const removed = [...state.files.keys()].filter((p) => !seen.has(p));
+    for (const p of removed) { state.files.delete(p); state.index.delete(p); state.search.remove(p); }
+    // read changed notes in parallel batches, the open note's folder first
+    const here = dirOf(state.current?.path || '');
+    if (changed.length > 32) changed.sort((a, b) => (dirOf(a.path) === here ? 0 : 1) - (dirOf(b.path) === here ? 0 : 1));
+    const read = changed.length > 50 ? work.start('Reading notes', changed.length) : null;
+    const slice = slicer();
+    const applied = [];
+    try {
+      for (let i = 0; i < changed.length; i += 32) {
+        const batch = changed.slice(i, i + 32);
+        const texts = await Promise.all(batch.map((e) => e.handle.getFile().then((f) => f.text()).catch(() => null)));
+        if (state.vault !== vault) return { changed: [], removed: [] };
+        batch.forEach((e, j) => {
+          if (texts[j] == null) return;
+          if (state.current?.path === e.path && state.current.dirty) { applied.push(e); return; } // don't clobber unsaved edits
+          if (vault.isStale?.(e.path, texts[j])) return; // a slow file system showing an older version of ours
+          if (state.index.text.get(e.path) === texts[j]) { cacheNote(e.path); return; } // only the time changed
+          state.index.set(e.path, texts[j]);
+          if (state.ready.keyword) state.search.upsertKeyword(e.path);
+          applied.push(e);
+        });
+        read?.set(Math.min(i + 32, changed.length));
+        if (changed.length > 32) await slice();
+      }
+    } finally { read?.end(); }
+    lastScanMs = performance.now() - t0; lastScanAt = Date.now();
+    if (initial) state.perf.scan = lastScanMs;
+    const all = applied.concat(otherFiles);
+    if (all.length || removed.length || dirsChanged) {
+      broadcast(all.map((e) => e.path), removed, dirsChanged);
+      await afterChanges(all, removed, initial);
+    }
+    refreshVocab();
+    setStatus(`${state.index.notes.size.toLocaleString()} notes`);
+    return { changed: applied, removed };
+  } finally { job?.end(); inScan--; }
+}
+
+/** Update the screen after notes changed on disk (found by a scan, or sent by another window). */
+async function afterChanges(changed, removed, initial = false) {
+  renderTree(); renderTags();
+  if (state.miller.on) renderColumns();
+  const cur = state.current;
+  if (cur && removed.includes(cur.path)) {
+    if (cur.dirty) await saveNow(); // writeWithMerge keeps the unsaved text as a recovered copy
+    else { toast(`“${stem(cur.path)}” was deleted or moved outside the app`); showEmpty(); }
+  } else if (cur && changed.some((c) => c.path === cur.path)) {
+    if (cur.dirty) saveNow(); // merges with the other version
+    else {
+      const text = state.index.text.get(cur.path);
+      if (text != null && text !== cur.text && text !== cur.base) { cur.text = text; cur.base = text; cur.lastModified = state.files.get(cur.path)?.lastModified; loadDoc(text, { keepPlace: true }); if (!initial) showBanner('This note was just changed by someone else (or another app). Showing the latest version.', [], 6000); }
+    }
   }
+  if (!initial) renderInspector();
+  if (state.ready.keyword) { queueEmbed(); saveIndexMeta(); }
   refreshVocab();
-  if (changed.length || removed.length) { embedCache = null; rich?.refreshEmbeds(); }
-  setStatus(`${state.index.notes.size} notes`);
-  return { changed, removed };
+  embedCache = null; rich?.refreshEmbeds();
+}
+
+// ---- keeping the cache and other windows up to date
+let applyingPeer = false;
+const toCache = new Set();
+/** Queue a note's current text and file details for the cache. */
+function cacheNote(path) { toCache.add(path); flushCacheSoon(); }
+const flushCacheSoon = debounce(() => {
+  const c = state.cache;
+  if (!c) return;
+  for (const p of toCache) {
+    const t = state.index.text.get(p);
+    if (t == null) { c.dropNote(p); continue; }
+    const f = state.files.get(p) || {};
+    c.putNote(p, { lm: f.lastModified ?? null, size: f.size ?? null, h: state.index.hashOf(p), text: t, parsed: state.index.notes.get(p) });
+  }
+  toCache.clear();
+}, 400);
+/** Tell other windows which notes and files changed (texts included for small batches). */
+function broadcast(paths, removed = [], dirsChanged = false) {
+  if (!state.coord || applyingPeer) return;
+  const notes = [];
+  for (const p of removed) notes.push({ path: p, text: null });
+  for (const p of paths) { const f = state.files.get(p) || {}; notes.push({ path: p, text: isNote(p) ? state.index.text.get(p) ?? null : '', lm: f.lastModified, size: f.size }); }
+  if (notes.length > 400) { state.cache.flush().then(() => state.coord?.post({ type: 'reload' })); return; }
+  if (notes.length || dirsChanged) state.coord.post({ type: 'changed', notes, dirs: dirsChanged ? [...state.dirs] : null });
 }
 
 async function seedWelcome() {
@@ -402,48 +697,151 @@ async function seedWelcome() {
   await scan();
 }
 
-// ---------------------------------------------------------------- semantic index
+// ---------------------------------------------------------------- search indexes (background)
+/** Build the keyword index: from the cache if it has one, then only notes that changed. */
+async function buildKeyword() {
+  const vault = state.vault;
+  if (!state.search.kwIds.size || !state.ready.keyword) {
+    const kw = await state.cache.loadKeyword(pause);
+    if (state.vault !== vault) return;
+    if (kw) { await pause(); await state.search.importKeyword(kw); }
+    if (state.vault !== vault) return;
+  }
+  for (const p of [...state.search.kwIds.keys()]) if (!state.index.notes.has(p)) state.search.remove(p);
+  let todo, total = 0;
+  while ((todo = [...state.index.notes.keys()].filter((p) => state.search.needsKeyword(p))).length) {
+    total += todo.length;
+    const job = todo.length > 50 ? work.start('Indexing words', todo.length) : null;
+    const slice = slicer();
+    try {
+      for (let i = 0; i < todo.length; i++) {
+        if (state.index.notes.has(todo[i])) state.search.upsertKeyword(todo[i]);
+        if (i % 20 === 0) job?.set(i);
+        if (await slice() && state.vault !== vault) return;
+      }
+    } finally { job?.end(); }
+  }
+  state.ready.keyword = true;
+  state.perf.keyword = performance.now() - state.perf.t0;
+  if (total) saveIndexMeta.flush();
+  if ($('#pane-search')?.classList.contains('on')) runSearch();
+}
+
 let embedTimer = null;
 async function loadSemantic() {
+  const vault = state.vault;
+  const job = work.start('Loading the search models');
   try {
-    setStatus('Loading semantic model…', true);
-    await sleep(30);
+    await pause();
     if (!state.embedder) state.embedder = new Embedder(await embedded('sak-model'));
+    await pause();
     if (!state.sparse) state.sparse = new SparseEncoder(await embedded('sak-sparse'), state.embedder);
+    if (state.vault !== vault) return;
     state.search.setEmbedder(state.embedder);
     state.search.setSparse(state.sparse);
-    const cache = (await readUserMeta('semantic')) || (await readAllUserMeta('semantic')).sort((a, b) => b.file.lastModified - a.file.lastModified)[0]?.file || (await state.vault.readMeta('semantic.json'));
-    if (cache) state.search.load(await cache.text());
+    // codes made earlier on this computer
+    const derived = await state.cache.loadDerived(pause);
+    let slice = slicer();
+    for (const [p, r] of derived) { if (state.index.notes.has(p)) state.search.importCodes(p, r); await slice(); }
+    // vectors from the folder's shared file, for notes this computer hasn't done yet
+    const missing = [...state.index.notes.keys()].filter((p) => !state.search.vec.has(p)).length;
+    if (missing > 20) {
+      const cache = (await readUserMeta('semantic')) || (await readAllUserMeta('semantic')).sort((a, b) => b.file.lastModified - a.file.lastModified)[0]?.file || (await state.vault.readMeta('semantic.json'));
+      if (cache) { await pause(); state.search.load(await cache.text()); state.search.dirty = false; }
+    }
     state.search.prune();
-    await embedAll();
   } catch (e) {
     console.error(e);
     setStatus('Semantic search unavailable');
-  }
+    return;
+  } finally { job.end(); }
+  if (state.vault !== vault) return;
+  state.search.onDerived = (p) => { derivedOut.add(p); flushDerivedSoon(); };
+  if (state.coord?.leader) await embedAll();
+  else { state.ready.semantic = true; document.body.dataset.ready = 'semantic'; renderRelated(); }
 }
+const derivedOut = new Set();
+const flushDerivedSoon = debounce(() => {
+  const paths = [...derivedOut];
+  derivedOut.clear();
+  for (const p of paths) if (state.index.notes.has(p)) state.cache.putDerived(p, state.search.exportCodes(p));
+  state.cache.flush().then(() => { if (paths.length <= 400) state.coord?.post({ type: 'changed', notes: [], codes: paths }); });
+}, 2000);
+
+let embedding = null;
 async function embedAll() {
-  const paths = [...state.index.notes.keys()];
-  let n = 0, t0 = performance.now();
-  const firstRun = state.search.vec.size === 0;
-  const fresh = [];
-  for (const p of paths) {
-    const isNew = !state.search.vec.has(p);
-    if (state.search.upsertVector(p)) { n++; if (isNew && !firstRun) fresh.push(p); }
-    if (performance.now() - t0 > 30) { setStatus(`Indexing meaning… ${Math.round((paths.indexOf(p) / paths.length) * 100)}%`, true); await idle(); t0 = performance.now(); }
+  if (embedding) { embedding.again = true; return; }
+  embedding = { again: false };
+  const vault = state.vault;
+  try {
+    do {
+      embedding.again = false;
+      const firstRun = state.search.vec.size === 0;
+      // the open note first, then notes linked from it, then the rest
+      const cur = state.current?.path;
+      const near = new Set(cur ? [cur, ...(state.index.notes.get(cur)?.links || []).map((l) => state.index.resolve(l.target, cur)).filter(Boolean)] : []);
+      const paths = [...near, ...[...state.index.notes.keys()].filter((p) => !near.has(p))].filter((p) => state.search.needsCodes(p));
+      const job = paths.length > 20 ? work.start('Indexing meaning', paths.length) : null;
+      const fresh = [];
+      const slice = slicer();
+      try {
+        for (let i = 0; i < paths.length; i++) {
+          const p = paths[i];
+          if (!state.index.notes.has(p)) continue;
+          const isNew = !state.search.vec.has(p);
+          if (state.search.upsertVector(p) && isNew && !firstRun) fresh.push(p);
+          job?.set(i + 1);
+          if (await slice() && state.vault !== vault) return;
+        }
+      } finally { job?.end(); }
+      if (state.search.dirty) saveSemanticSoon();
+      if (fresh.length) checkDuplicates(fresh);
+    } while (embedding.again && state.vault === vault);
+  } finally {
+    const again = embedding.again;
+    embedding = null;
+    if (again && state.vault !== vault && state.coord?.leader) queueEmbed(); // another folder was opened meanwhile
   }
-  if (state.search.dirty) { await writeUserMeta('semantic', state.search.serialize()); state.search.dirty = false; }
-  setStatus(`${state.index.notes.size} notes · semantic index ready`);
-  if (fresh.length) checkDuplicates(fresh);
+  state.ready.semantic = true;
+  document.body.dataset.ready = 'semantic';
+  state.perf.semantic = performance.now() - state.perf.t0;
+  setStatus(`${state.index.notes.size.toLocaleString()} notes`);
   renderRelated();
   if ($('#pane-search').classList.contains('on')) runSearch();
 }
-function queueEmbed() { clearTimeout(embedTimer); embedTimer = setTimeout(() => state.embedder && embedAll(), 1500); }
-
-function setStatus(msg, busy = false) {
-  const s = $('#st-index');
-  s.textContent = msg;
-  s.classList.toggle('busy', busy);
+function queueEmbed() { clearTimeout(embedTimer); embedTimer = setTimeout(() => state.embedder && state.coord?.leader && embedAll(), 1500); }
+/** The folder's shared vectors file (.sak/semantic.<id>.json) is big: write it seldom, in the background. */
+let semTimer = 0;
+function saveSemanticSoon() {
+  clearTimeout(semTimer);
+  semTimer = setTimeout(saveSemantic, state.search.vec.size > 1500 ? 60000 : 2000);
 }
+async function saveSemantic() {
+  clearTimeout(semTimer);
+  await pause();
+  if (!state.vault || !state.search?.dirty || !state.coord?.leader) return;
+  state.search.dirty = false;
+  await writeUserMeta('semantic', state.search.serialize());
+}
+
+/** The status bar: the note count, and a small spinner only while background work runs. */
+function setStatus(msg, busy = false) {
+  $('#st-index').textContent = msg;
+  if (busy) { statusJob ||= work.start(msg); statusJob.set(0, 0, msg); } else { statusJob?.end(); statusJob = null; }
+}
+let statusJob = null;
+work.onChange((jobs) => {
+  const el = $('#st-work');
+  if (!el) return;
+  el.hidden = !jobs.length;
+  document.body.dataset.busy = jobs.length ? '1' : '';
+  if (!jobs.length) return;
+  const j = jobs[0];
+  const pct = j.total ? Math.min(1, j.done / j.total) : null;
+  el.classList.toggle('spin', pct == null);
+  el.style.setProperty('--p', pct == null ? 0.25 : pct);
+  el.title = jobs.map((x) => x.label + (x.total ? ` · ${x.done.toLocaleString()} of ${x.total.toLocaleString()}` : '')).join('\n');
+});
 
 // ---------------------------------------------------------------- UI init
 function initUi() {
@@ -481,6 +879,7 @@ function initUi() {
     onDropFiles: (files) => handleDropFiles(files),
     loadAsset: (src) => (state.current ? assetUrl(joinPath(dirOf(state.current.path), src)).then((u) => u || assetUrl(findAsset(src))) : Promise.resolve(null)),
     renderEmbed: (t, hd) => renderEmbed(t, hd),
+    renderHtml: (raw) => sanitize(raw),
     renderFileEmbed: (t, hd) => (/\.pdf$/i.test(t) ? renderPdfEmbed(t, hd) : null),
     resolveValue: (ref) => resolveValue(ref),
     onOpenValue: (ref) => { const r = resolveValue(ref); if (r) openNote(r.path); },
@@ -546,9 +945,12 @@ function initUi() {
 
   // shortcuts
   window.addEventListener('keydown', onKey, true);
-  window.addEventListener('focus', () => state.vault && scan().catch(() => {}));
-  setInterval(() => { if (document.visibilityState === 'visible' && state.vault) scan().catch(() => {}); }, 20000);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow().then(() => flushHistory()); });
+  // Outside changes: the leading window looks every 20 s (less often if a look takes long, as on a
+  // big network folder) and when a window regains focus; other windows hear about it from the leader.
+  const look = () => { if (!state.vault || !state.ready.notes) return; if (state.coord?.leader) scan().catch(() => {}); else state.coord?.post({ type: 'scan' }); };
+  window.addEventListener('focus', () => { if (Date.now() - lastScanAt > Math.max(3000, lastScanMs * 3)) look(); });
+  setInterval(() => { if (document.visibilityState === 'visible' && Date.now() - lastScanAt > Math.max(20000, lastScanMs * 10)) look(); }, 5000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow().then(() => flushHistory()).then(() => saveSemantic()); });
   window.addEventListener('beforeunload', (e) => { if (state.current?.dirty) { saveNow(); e.preventDefault(); } });
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu')) closeMenus(); });
   // A second right-click while SAK's menu is open shows Edge's own menu instead
@@ -576,6 +978,7 @@ function initUi() {
   initRates();
   initLinkEditor();
   initGlobalReplace();
+  initFixAll();
   if (IS_POPUP) { $('#app').classList.add('no-side', 'no-insp'); }
 }
 
@@ -673,8 +1076,8 @@ function setKey(id, combo) {
 // when a shortcut only makes sense in some places
 const inDialog = (e) => !!e.target.closest?.('dialog');
 const KEY_WHEN = {
-  find: (e) => state.current && !inDialog(e),
-  replace: (e) => state.current && !inDialog(e),
+  find: (e) => (state.current || pdfPath) && !inDialog(e),
+  replace: (e) => (state.current || pdfPath) && !inDialog(e),
   link: (e) => !e.target.closest?.('dialog, #link-editor'),
 };
 let recordingKey = false;
@@ -994,15 +1397,15 @@ async function openAsset(p, opts) {
 }
 
 // ---------------------------------------------------------------- inline PDFs
-let pdfApi = null, pdfPath = null;
+let pdfApi = null, pdfPath = null, pdfMatches = { current: 0, total: 0 };
 async function openPdf(p, { page, find } = {}) {
   const view = $('#pdf-view');
   closePdf();
   pdfPath = p;
   view.hidden = false;
+  if (!$('#find-bar').hidden) { syncFindPlaceholder(); updateFind(false); }
   $('#pdf-name').textContent = baseName(p);
   $('#pdf-name').title = p;
-  $('#pdf-count').textContent = '';
   $('#pdf-page').textContent = '';
   $('#crumbs').replaceChildren(h('span', { class: 'cur' }, p));
   try {
@@ -1010,13 +1413,13 @@ async function openPdf(p, { page, find } = {}) {
     const { createPdfViewer } = await import('./pdfview.js');
     if (pdfPath !== p) return;
     pdfApi = await createPdfViewer($('#pdf-scroll'), bytes, {
-      onFind: (m) => { const q = $('#pdf-find').value.trim(); $('#pdf-count').textContent = !q ? '' : m.total ? `${m.current} of ${m.total}` : 'No matches'; },
+      onFind: (m) => { pdfMatches = m; if (findInPdf()) updateFindCount(); },
       onPage: (n, total) => { $('#pdf-page').textContent = `Page ${n} of ${total}`; },
     });
     $('#pdf-page').textContent = `Page 1 of ${pdfApi.pages}`;
     if (page) setTimeout(() => pdfApi?.goTo(page), 200);
-    if (find) { $('#pdf-find').value = find; setTimeout(() => pdfApi?.find(find), 300); }
-    $('#pdf-find').focus();
+    if (find) { openFind(false); $('#find-q').value = find; updateFind(true); } else if (!$('#find-bar').hidden) updateFind(true);
+    else $('#pdf-scroll').focus();
   } catch (e) {
     console.error(e);
     $('#pdf-scroll').replaceChildren(h('div', { class: 'hint' }, `Couldn’t show this PDF: ${e.message || e}`));
@@ -1027,29 +1430,23 @@ function closePdf() {
   pdfApi = null;
   if (!pdfPath) return;
   pdfPath = null;
+  pdfMatches = { current: 0, total: 0 };
   $('#pdf-view').hidden = true;
-  $('#pdf-find').value = '';
+  $('#find-bar').classList.remove('pdf');
+  // the find bar carries on in the note underneath, if there is one
+  if (!$('#find-bar').hidden) { if (state.current) { syncFindPlaceholder(); updateFind(false); } else $('#find-bar').hidden = true; }
   renderCrumbs();
 }
 function initPdf() {
-  const f = $('#pdf-find');
-  f.addEventListener('input', debounce(() => pdfApi?.find(f.value.trim()), 150));
-  f.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); pdfApi?.find(f.value.trim(), { previous: e.shiftKey }); }
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (f.value) { f.value = ''; pdfApi?.find(''); } else closePdf(); }
-  });
-  $('#pdf-next').onclick = () => pdfApi?.find(f.value.trim());
-  $('#pdf-prev').onclick = () => pdfApi?.find(f.value.trim(), { previous: true });
   $('#pdf-in').onclick = () => pdfApi?.zoom(1);
   $('#pdf-out').onclick = () => pdfApi?.zoom(-1);
   $('#pdf-fit').onclick = () => pdfApi?.zoom('width');
   $('#pdf-close').onclick = () => closePdf();
   $('#pdf-edge').onclick = async () => { const u = pdfPath && await assetUrl(pdfPath); if (u) window.open(u, '_blank'); };
   $('#pdf-view').addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); e.stopPropagation(); f.focus(); f.select(); }
-    else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) { e.preventDefault(); pdfApi?.zoom(1); }
+    if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) { e.preventDefault(); pdfApi?.zoom(1); }
     else if ((e.ctrlKey || e.metaKey) && e.key === '-') { e.preventDefault(); pdfApi?.zoom(-1); }
-    else if (e.key === 'Escape' && e.target === document.body) closePdf();
+    else if (e.key === 'Escape' && (e.target === document.body || e.target.id === 'pdf-scroll')) closePdf();
   }, true);
 }
 /** ![[file.pdf]] in a note: a card with the first page; click opens the PDF here. */
@@ -1071,6 +1468,7 @@ function renderPdfEmbed(target, hash) {
 
 // ---------------------------------------------------------------- notes: open / save
 function showEmpty() {
+  openSeq++;
   state.current = null;
   $('#note-banner').replaceChildren();
   $('#doc').hidden = true;
@@ -1086,26 +1484,42 @@ function showEmpty() {
   $$('.tree-item.active').forEach((x) => x.classList.remove('active'));
 }
 
-async function openNote(path, { heading, offset, noHistory, focusTitle, column, highlight, keepFocus } = {}) {
+/** Open a note. Background indexing waits until it is on screen. */
+function openNote(path, opts) { return foreground(() => openNoteNow(path, opts)); }
+let openSeq = 0;
+async function openNoteNow(path, { heading, offset, noHistory, focusTitle, column, highlight, keepFocus, quiet } = {}) {
   closePdf();
   if (!path) return;
   closeFollow();
   // In column view, opening a note from anywhere but a column starts the columns over
   if (state.miller.on && !column) { state.miller.cols = [{ type: 'note', path }]; state.miller.active = 0; }
-  if (state.current?.path === path) { if (state.miller.on) renderColumns(); if (heading) scrollToHeading(heading); else if (highlight) flashPassage(highlight, offset); else if (offset != null) scrollToOffset(offset); return; }
+  if (state.current?.path === path) { openSeq++; if (state.miller.on) renderColumns(); if (heading) scrollToHeading(heading); else if (highlight) flashPassage(highlight, offset); else if (offset != null) scrollToOffset(offset); return; }
+  const vault = state.vault;
+  const seq = ++openSeq; // a later click wins, even if its note loads first
   await saveNow();
+  if (seq !== openSeq) return;
   if (state.current?.dirty && saveNow.lastErr && Date.now() - saveNow.lastErr < 10000) { toast('This note couldn’t be saved yet, so it stays open. Try again in a moment.', { bad: true }); return; }
   let text = state.index.text.get(path);
   let lastModified = state.files.get(path)?.lastModified;
   try {
     const f = await state.vault.readFile(path);
-    if (f.lastModified !== lastModified || text == null) { text = await f.text(); lastModified = f.lastModified; state.index.set(path, text); state.search.upsertKeyword(path); }
+    if (f.lastModified !== lastModified || text == null) {
+      const fresh = await f.text();
+      if (fresh !== text) { text = fresh; state.index.set(path, text); if (state.ready.keyword) state.search.upsertKeyword(path); }
+      lastModified = f.lastModified;
+      state.files.set(path, { lastModified, size: f.size });
+      cacheNote(path);
+    }
   } catch {
-    toast(`Couldn't open ${path}`, { bad: true });
+    if (!quiet && seq === openSeq) toast(`Couldn't open ${path}`, { bad: true });
     return;
   }
+  // keep what was typed in the old note while this one was loading
+  for (let i = 0; i < 3 && seq === openSeq && state.current?.dirty; i++) await saveNow();
+  if (seq !== openSeq || state.vault !== vault) return;
+  if (state.current?.dirty) { toast('This note couldn’t be saved yet, so it stays open. Try again in a moment.', { bad: true }); return; }
   if (!noHistory && state.current) { state.history.push(state.current.path); state.future = []; }
-  if (state.current) flushHistory(state.current.path);
+  if (state.current) { flushHistory(state.current.path); aiPhrasingsNow(state.current.path); }
   state.current = { path, text, base: text, lastModified, dirty: false, original: text, openedLM: lastModified };
   if (state.miller.on) renderColumns();
   updateNavButtons();
@@ -1206,6 +1620,7 @@ async function saveNow() {
       const slow = setTimeout(() => { if (state.current === cur) { $('#save-state').textContent = 'Saving…'; $('#save-state').classList.add('dirty'); } }, 1500);
       try { await writeWithMerge(cur, text); } finally { clearTimeout(slow); }
       recordHistorySoon(cur);
+      aiPhrasingsSoon(cur.path);
       if (state.current === cur && !cur.dirty) { $('#save-state').textContent = ''; $('#save-state').classList.remove('dirty'); }
     } catch (e) {
       // the vault already retried for several seconds; keep the text and try again on the next save
@@ -1228,6 +1643,7 @@ async function saveNow() {
  */
 async function writeWithMerge(cur, text) {
   const vault = state.vault;
+  let sent = text;
   for (let attempt = 0; attempt < 4; attempt++) {
     const r = await vault.writeNote(cur.path, text, cur.base);
     if (!r.conflict) {
@@ -1251,18 +1667,20 @@ async function writeWithMerge(cur, text) {
     }
     const m = merge3(cur.base ?? r.theirs, text, r.theirs);
     if (!m.conflict) {
-      const typedMeanwhile = cur.text !== text && cur.dirty;
-      // retry the write against what is on disk now, with the merged text
-      cur.base = r.theirs;
-      text = m.text;
-      if (!typedMeanwhile) {
-        cur.text = text;
-        if (state.current === cur && docText() !== text) {
-          loadDoc(text);
+      // Anything typed since this save began goes on top of the merged text, or the next
+      // save would write over their changes.
+      const typed = cur.dirty && cur.text !== sent ? merge3(sent, cur.text, m.text) : { text: m.text };
+      if (!typed.conflict) {
+        // retry the write against what is on disk now, with the merged text
+        cur.base = r.theirs;
+        text = sent = m.text;
+        cur.text = typed.text;
+        if (state.current === cur && docText() !== cur.text) {
+          loadDoc(cur.text, { keepPlace: true });
           showBanner('Someone else edited this note at the same time. Their changes were merged with yours.', [], 6000);
         }
+        continue;
       }
-      continue;
     }
     // Overlapping edits: keep both. Ours stays in the note; theirs goes to a conflict copy.
     const when = new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(/[/:]/g, '.');
@@ -1339,19 +1757,22 @@ async function followLink(target, heading) {
 async function createFromLink(target) {
   const name = safeName(target.split('/').pop());
   const p = await state.vault.createFile(joinPath(target.includes('/') ? dirOf(target) : dirOf(state.current?.path || ''), name + '.md'), '');
-  await scan();
   await openNote(p);
+  await scan();
+  if (state.current?.path === p) revealInTree(p);
   toast(`Created “${name}”`);
 }
 
 // ---------------------------------------------------------------- note operations
 async function newNote(folder, name = 'Untitled', body = null, says = []) {
   folder = folder ?? (state.current ? dirOf(state.current.path) : '');
+  if ($('#doc').contains(document.activeElement)) document.activeElement.blur(); // keys typed from here on aren't meant for the old note
   if (body == null) body = says.length ? `---\nphrasings: [${says.map(yamlStr).join(', ')}]\n---\n` : '';
   const p = await state.vault.uniquePath(joinPath(folder, safeName(name) + '.md'));
   await state.vault.write(p, body);
+  await openNote(p, { focusTitle: name === 'Untitled' }); // show it at once; the folder list follows
   await scan();
-  await openNote(p, { focusTitle: name === 'Untitled' });
+  if (state.current?.path === p) { revealInTree(p); updateStatus(); }
   return p;
 }
 
@@ -1395,10 +1816,11 @@ async function movePath(from, to) {
   await saveNow();
   // Windows folders ignore case: "jobseeker" → "JobSeeker" is the same file, not a clash
   const caseOnly = from.toLowerCase() === to.toLowerCase();
-  if (!caseOnly && await state.vault.exists(to)) { toast(`“${baseName(to)}” already exists there`, { bad: true }); renderTree(); return; }
+  if (!caseOnly && await state.vault.exists(to)) { toast(`“${baseName(to)}” already exists there`, { bad: true }); renderTree(); if (state.current) $('#title-input').value = stem(state.current.path); return; }
   const moved = [...state.index.notes.keys()].filter((p) => p === from || p.startsWith(from + '/'));
   const mapping = new Map(moved.map((p) => [p, to + p.slice(from.length)]));
   await flushHistory();
+  const plan = planMove(state.index, from, to, (p) => state.files.has(p));
   try { await state.vault.move(from, to); } catch (e) {
     toast(`Couldn’t rename “${baseName(from)}”: ${e.message || e.name}`, { bad: true });
     renderTree();
@@ -1406,28 +1828,15 @@ async function movePath(from, to) {
     return;
   }
   for (const [o, nw] of mapping) { await state.vault.moveMeta(histFile(o), histFile(nw)).catch(() => {}); moveFolds(o, nw); } // history and folds follow the note
-  // update links in other notes
+  // update links in this and other notes: re-read each and edit the latest version on disk
   let updated = 0;
-  const relink = (text) => {
-    let out = text;
-    for (const [oldP, newP] of mapping) {
-      if (stem(oldP) === stem(newP)) continue; // name unchanged: links still resolve
-      const oldNames = [stem(oldP), oldP.replace(/\.md$/i, '')];
-      out = out.replace(WIKI_RE, (all, bang, target, head, label) => {
-        if (!oldNames.some((n) => n.toLowerCase() === target.trim().toLowerCase())) return all;
-        const n = state.index.notes.get(oldP);
-        if (n && n.data.title && n.data.title.toLowerCase() === target.trim().toLowerCase()) return all;
-        return `${bang}[[${stem(newP)}${head || ''}${label != null ? '|' + label : ''}]]`;
-      });
-      out = out.replace(/\{\{([^{}#\n]+)#/g, (all, target) => (oldNames.some((n) => n.toLowerCase() === target.trim().toLowerCase()) ? `{{${stem(newP)}#` : all));
-    }
-    return out;
-  };
-  for (const [src, text] of [...state.index.text]) {
-    if (relink(text) === text) continue;
-    // re-read and edit the latest version on disk, so a concurrent edit isn't overwritten
-    try { if (await state.vault.editNote(mapping.get(src) || src, relink) != null) updated++; } catch (e) { toast(e.message, { bad: true }); }
+  for (const src of plan.affected) {
+    try { if (await state.vault.editNote(plan.move(src), (text) => plan.relink(src, text)) != null) updated++; } catch (e) { toast(e.message, { bad: true }); }
   }
+  for (const list of [state.history, state.future]) list.forEach((p, k) => { list[k] = plan.move(p); });
+  for (const c of state.miller.cols) if (c.path) c.path = plan.move(c.path);
+  for (const [o, nw] of mapping) if (state.ai.notes[o]) { state.ai.notes[nw] = state.ai.notes[o]; delete state.ai.notes[o]; saveAiSoon(); }
+  if (state.dismissed.dupes.length) state.dismissed.dupes = state.dismissed.dupes.map((k) => k.split('|').map(plan.move).sort().join('|'));
   for (const d of [...state.openDirs]) if (d === from || d.startsWith(from + '/')) { state.openDirs.delete(d); state.openDirs.add(to + d.slice(from.length)); }
   const cur = state.current?.path;
   state.current = null;
@@ -1502,18 +1911,17 @@ async function openLink(l, { popup = false, fromColumn = null } = {}) {
   }
   const url = (l.url || '').trim();
   if (!url) return;
-  if (url.startsWith('#')) return openLink({ kind: 'wiki', target: '', heading: decodeURIComponent(url.slice(1)) }, { popup, fromColumn });
+  if (url.startsWith('#')) return openLink({ kind: 'wiki', target: '', heading: decodePath(url.slice(1)) }, { popup, fromColumn });
   if (isExternalUrl(url)) {
     if (/^(javascript|data|vbscript):/i.test(url)) return;
     return openExternal(url);
   }
   // relative link to a file in the folder: [text](Other note.md#Heading)
   const [rel, hash] = url.split('#');
-  let target = rel;
-  try { target = decodeURI(rel); } catch { /* keep as is */ }
+  const target = decodePath(rel);
   const from = fromColumn != null ? colPath(fromColumn) : state.current?.path;
   const p = state.index.resolve(joinPath(dirOf(from || ''), target), from) || state.index.resolve(target, from);
-  if (p) return openLink({ kind: 'wiki', target: p, heading: hash ? decodeURIComponent(hash) : null }, { popup, fromColumn });
+  if (p) return openLink({ kind: 'wiki', target: p, heading: hash ? decodePath(hash) : null }, { popup, fromColumn });
   const asset = joinPath(dirOf(from || ''), target);
   if (state.files.has(asset)) return openAsset(asset);
   toast(`Can't find “${target}”`, { bad: true });
@@ -1564,27 +1972,102 @@ function updateNavButtons() {
 /** Convert all plain-text mentions in `text` into [[links]] (used by command + optional on-save). */
 function autoLinkText(path, text) {
   const { raw: fm, body } = splitFrontmatter(text);
-  const re = state.index.mentionRegex();
-  if (!re) return text;
   const masked = body
-    .replace(/(```|~~~)[\s\S]*?(\1|$)/g, (s) => ' '.repeat(s.length))
-    .replace(/`[^`\n]*`|!?\[\[[^\]\n]*\]\]|\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|<[^>\n]+>|^#{1,6} .*$/gm, (s) => ' '.repeat(s.length));
+    .replace(/(```|~~~)[\s\S]*?(\1|$)|<!--[\s\S]*?(?:-->|$)/g, (s) => ' '.repeat(s.length))
+    .replace(/`[^`\n]*`|\{\{[^}\n]*\}\}|(?<![\p{L}\p{N}_&])#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*|!?\[\[[^\]\n]*\]\]|\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|<[^>\n]+>|^#{1,6} .*$/gmu, (s) => ' '.repeat(s.length));
   const hits = [];
   const linked = new Set();
-  re.lastIndex = 0;
-  let m;
-  while ((m = re.exec(masked))) {
-    const target = state.index.names.get(m[0].toLowerCase().normalize('NFC'));
+  for (const m of state.index.mentions(masked)) {
+    const target = m.path;
     if (!target || target === path || linked.has(target)) continue; // link first mention only
     linked.add(target);
-    hits.push({ index: m.index, length: m[0].length, title: titleOf(target), text: m[0] });
+    hits.push({ index: m.index, length: m.length, name: linkName(state.index, target, path), text: m.text, table: /^\s*\|/.test(body.slice(body.lastIndexOf('\n', m.index) + 1)) });
   }
   let out = body;
   for (const hh of hits.reverse()) {
-    const link = hh.text.toLowerCase() === hh.title.toLowerCase() ? `[[${hh.text}]]` : `[[${hh.title}|${hh.text}]]`;
+    const link = hh.text.toLowerCase() === hh.name.toLowerCase() ? `[[${hh.text}]]` : `[[${hh.name}${hh.table ? '\\' : ''}|${hh.text}]]`;
     out = out.slice(0, hh.index) + link + out.slice(hh.index + hh.length);
   }
   return fm + out;
+}
+
+// ---------------------------------------------------------------- web links → note links
+// A link to a web page that a note records as its `url:` or `source:` becomes a [[link]] to that note.
+const webLinkOpts = (self) => ({
+  map: buildUrlMap(state.index.notes),
+  self,
+  // the title when it finds this note, else the path (titles can be shared)
+  linkName: (p) => { const t = titleOf(p); return state.index.resolve(t) === p ? t : p.replace(/\.md$/i, ''); },
+  headings: (p) => (state.index.notes.get(p)?.headings || []).map((hd) => hd.text.replace(/\s*\{#[^}]*\}$/, '').trim()),
+});
+function webLinksText(path, text) { return webLinksToNotes(text, webLinkOpts(path)); }
+/** The note a pasted web address is for, or null. */
+function noteForUrl(url) {
+  const k = urlKey(url);
+  const p = k && buildUrlMap(state.index.notes).get(k);
+  return p && p !== state.current?.path ? p : null;
+}
+function webLinksThisNote() {
+  const before = docText();
+  const { text, count } = webLinksText(state.current.path, before);
+  if (!count) return toast('No web links to pages you have as notes');
+  replaceDoc(text);
+  toast(`Changed ${count} web link${count === 1 ? '' : 's'} to note links`, { action: 'Undo', onAction: () => replaceDoc(before) });
+}
+async function webLinksAllNotes() {
+  await saveNow();
+  const opts = webLinkOpts(null);
+  if (!opts.map.size) return toast('No notes have a url or source in their front matter');
+  const plan = [];
+  for (const [p, t] of state.index.text) {
+    const r = webLinksToNotes(t, { ...opts, self: p });
+    if (r.count) plan.push({ path: p, count: r.count });
+  }
+  if (!plan.length) return toast('No web links to pages you have as notes');
+  const total = plan.reduce((a, x) => a + x.count, 0);
+  const d = h('dialog', { class: 'modal wide' });
+  const list = h('div', { class: 'rates-preview' }, ...plan.slice(0, 300).map((x) => h('div', { class: 'rp-head' }, h('b', {}, titleOf(x.path)), h('span', { class: 'muted' }, `${x.count} link${x.count === 1 ? '' : 's'} · ${x.path}`))), plan.length > 300 ? h('div', { class: 'muted' }, `…and ${plan.length - 300} more notes`) : '');
+  const go = h('button', { type: 'button', class: 'btn primary' }, 'Change links');
+  d.append(h('form', { method: 'dialog' },
+    h('h2', {}, 'Change web links to note links'),
+    h('p', { class: 'muted' }, `${total} link${total === 1 ? '' : 's'} in ${plan.length} note${plan.length === 1 ? '' : 's'} go to web pages you have as notes (their url or source). They will link to those notes instead. Link text that differs from the note's name is kept.`),
+    list,
+    h('div', { class: 'actions' }, h('span', { class: 'spacer' }), h('button', { class: 'btn', value: 'cancel' }, 'Cancel'), go)));
+  document.body.append(d);
+  d.onclose = () => d.remove();
+  go.onclick = async () => {
+    go.disabled = true;
+    const done = [];
+    let skipped = 0;
+    for (const [i, x] of plan.entries()) {
+      if (i % 20 === 0) go.textContent = `Changing… ${i} of ${plan.length}`;
+      try {
+        let before = null;
+        // read-modify-write against what is on disk now, so others' edits are kept
+        const out = await state.vault.editNote(x.path, (t) => { before = t; return webLinksToNotes(t, { ...opts, self: x.path }).text; });
+        if (out == null) { skipped++; continue; }
+        if (out !== before) { done.push({ path: x.path, before, after: out }); state.index.set(x.path, out); state.search.upsertKeyword(x.path); }
+      } catch { skipped++; }
+    }
+    d.close();
+    await reloadCurrentIf(done);
+    const n = done.reduce((a, c) => a + webLinksToNotes(c.before, { ...opts, self: c.path }).count, 0);
+    toast(`Changed ${n} link${n === 1 ? '' : 's'} in ${done.length} note${done.length === 1 ? '' : 's'}${skipped ? ` (${skipped} skipped: changed on disk meanwhile)` : ''}`, { action: 'Undo', ms: 15000, onAction: async () => {
+      for (const c of done) {
+        const out = await state.vault.editNote(c.path, (t) => (t === c.after ? c.before : t)).catch(() => null);
+        if (out != null) { state.index.set(c.path, out); state.search.upsertKeyword(c.path); }
+      }
+      await reloadCurrentIf(done);
+      toast('Link changes undone');
+    } });
+  };
+  d.showModal();
+}
+async function reloadCurrentIf(changed) {
+  const cur = state.current;
+  if (!cur || !changed.some((c) => c.path === cur.path)) return;
+  const t = await state.vault.readTextOrNull(cur.path);
+  if (t != null && !cur.dirty) { cur.text = cur.base = t; loadDoc(t); }
 }
 
 // ---------------------------------------------------------------- inspector
@@ -1617,14 +2100,25 @@ function renderLinks() {
   if (!bl.length) box.append(h('div', { class: 'hint' }, 'No notes link here yet.'));
   for (const b of bl) box.append(card(b.path, hl(b.snippets[0] || '')));
 
-  const um = state.index.unlinkedMentions(cur.path);
-  const total = um.reduce((s, x) => s + x.hits.length, 0);
-  const linkAll = um.length ? h('button', { class: 'btn ghost', style: 'padding:0 8px;font-size:12px', onclick: async () => { for (const x of um) await linkMentionIn(x.path, x.hits, title, false); toast(`Linked ${total} mention${total > 1 ? 's' : ''}`); renderLinks(); } }, 'Link all') : null;
-  box.append(h('div', { class: 'insp-h' }, 'Unlinked mentions', h('span', { class: 'n' }, total), linkAll));
-  if (!um.length) box.append(h('div', { class: 'hint' }, 'No plain-text mentions of this note.'));
-  for (const x of um) {
-    const btn = h('button', { class: 'act', title: 'Turn these mentions into links', onclick: async (e) => { e.stopPropagation(); await linkMentionIn(x.path, x.hits, title); renderLinks(); } }, 'Link');
-    box.append(card(x.path, hl(x.snippets[0]), btn));
+  // Unlinked mentions mean reading every note: done in the background, filled in when ready
+  const umBox = h('div', { class: 'um-box' });
+  box.append(umBox);
+  const token = (renderLinks.token = {});
+  const fill = (um) => {
+    if (renderLinks.token !== token || !um) return;
+    const total = um.reduce((s, x) => s + x.hits.length, 0);
+    const linkAll = um.length ? h('button', { class: 'btn ghost', style: 'padding:0 8px;font-size:12px', onclick: async () => { for (const x of um) await linkMentionIn(x.path, x.hits, title, false); toast(`Linked ${total} mention${total > 1 ? 's' : ''}`); renderLinks(); } }, 'Link all') : null;
+    umBox.replaceChildren(h('div', { class: 'insp-h' }, 'Unlinked mentions', h('span', { class: 'n' }, total), linkAll));
+    if (!um.length) umBox.append(h('div', { class: 'hint' }, 'No plain-text mentions of this note.'));
+    for (const x of um) {
+      const btn = h('button', { class: 'act', title: 'Turn these mentions into links', onclick: async (e) => { e.stopPropagation(); await linkMentionIn(x.path, x.hits, title); renderLinks(); } }, 'Link');
+      umBox.append(card(x.path, hl(x.snippets[0]), btn));
+    }
+  };
+  if (state.index.notes.size < 600) fill(state.index.unlinkedMentions(cur.path));
+  else {
+    umBox.append(h('div', { class: 'insp-h' }, 'Unlinked mentions', h('span', { class: 'n' }, '…')));
+    state.index.unlinkedMentionsAsync(cur.path, async () => { await pause(); return renderLinks.token !== token; }).then(fill);
   }
 
   const out = [...new Map(n.links.map((l) => [state.index.resolve(l.target, cur.path) || '?' + l.target, l])).entries()];
@@ -1731,7 +2225,8 @@ function renderInfo() {
   }
   box.append(h('div', { class: 'insp-h' }, 'Client phrasings', h('span', { class: 'n', title: 'Search finds this note for these words' }, listOf(n.data.phrasings).length)));
   const se = h('div', { class: 'tag-editor says' });
-  for (const sp of listOf(n.data.phrasings)) se.append(h('span', { class: 'chip phr' }, sp, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); editFrontmatter(cur.path, (d) => { d.phrasings = listOf(d.phrasings).filter((x) => x !== sp); }).then(renderInfo); } }, '×')));
+  const byAi = new Set(aiOwned(cur.path, listOf(n.data.phrasings)));
+  for (const sp of listOf(n.data.phrasings)) se.append(h('span', { class: 'chip phr' + (byAi.has(sp) ? ' ai' : ''), title: byAi.has(sp) ? 'Written by Edge’s on-device model. Remove it and it won’t come back.' : null }, sp, h('span', { class: 'x', title: 'Remove', onclick: (e) => { e.stopPropagation(); editFrontmatter(cur.path, (d) => { d.phrasings = listOf(d.phrasings).filter((x) => x !== sp); }).then(renderInfo); } }, '×')));
   const sinp = h('input', { placeholder: '+ how a client might say it' });
   sinp.onkeydown = (e) => { if (e.key === 'Enter' && sinp.value.trim()) addPhrasings(cur.path, [sinp.value.trim()]); };
   se.append(sinp);
@@ -1757,13 +2252,20 @@ function renderInfo() {
   const saveSrc = () => { const v = src.value.trim(); if (v === String(n.data.source ?? '')) return; editFrontmatter(cur.path, (d) => { if (v) d.source = v; else delete d.source; }).then(renderInfo); };
   src.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); saveSrc(); } if (e.key === 'Escape') { src.value = n.data.source ?? ''; src.blur(); } };
   src.onblur = saveSrc;
-  const srcLink = /^https?:\/\//.test(String(n.data.source || '')) ? h('a', { class: 'kv-open', href: '#', title: 'Open in Edge', onclick: (e) => { e.preventDefault(); openLink(String(n.data.source)); } }, '↗') : '';
+  const srcLink = /^https?:\/\//.test(String(n.data.source || '')) ? h('a', { class: 'kv-open', href: '#', title: 'Open in Edge', onclick: (e) => { e.preventDefault(); openExternal(String(n.data.source)); } }, '↗') : '';
   dl.append(h('dt', {}, 'Source'), h('dd', { class: 'kv-edit' }, src, srcLink));
-  for (const [k, v] of Object.entries(n.data)) if (!['tags', 'aliases', 'title', 'phrasings', 'source'].includes(k)) add(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+  for (const [k, v] of Object.entries(n.data)) {
+    if (['tags', 'aliases', 'title', 'phrasings', 'source'].includes(k)) continue;
+    const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    // web addresses (e.g. `url`) open in Edge, like links in the note
+    if (/^https?:\/\/\S+$/.test(s.trim())) dl.append(h('dt', {}, k), h('dd', {}, h('a', { class: 'kv-url', href: s.trim(), title: 'Open in Edge', onclick: (e) => { e.preventDefault(); openExternal(s.trim()); } }, s.trim())));
+    else add(k, s);
+  }
   box.append(dl);
   box.append(h('div', { class: 'insp-h' }, 'Actions'));
   box.append(h('div', { class: 'row', style: 'margin:4px' },
-    h('button', { class: 'btn', onclick: () => runCommand('autolink') }, 'Link all mentions')));
+    h('button', { class: 'btn', onclick: () => runCommand('autolink') }, 'Link all mentions'),
+    h('button', { class: 'btn', title: 'Links to web pages you have as notes (their url or source) become links to those notes', onclick: () => webLinksThisNote() }, 'Link web pages to notes')));
 }
 
 function setTags(tags) {
@@ -1823,10 +2325,11 @@ const rerankSoon = debounce((q, res, idxs) => {
 
 /** The reranker lives in sak-models.js next to sak.html; without it search simply isn't re-ranked. */
 const hasRerankModel = () => !!document.getElementById('sak-rerank');
-function runSearch(reranked) {
+function runSearch(reranked, { reworded: fromRewrite } = {}) {
   const q = $('#search-input').value;
   const box = $('#search-results');
-  if (!reranked) { rerankSeq++; delete box.dataset.reranked; }
+  if (!reranked || fromRewrite) { rerankSeq++; delete box.dataset.reranked; }
+  if (!reranked) { reworded = null; rewriteCtl?.abort(); }
   box.replaceChildren();
   if (!q.trim()) { box.append(h('div', { class: 'hint' }, state.searchMode === 'semantic' ? 'Describe what you are looking for, in your own words.' : 'Type to search titles, tags and text.')); return; }
   if (state.searchMode !== 'keyword' && !state.embedder) box.append(h('div', { class: 'hint' }, 'Semantic model still loading: showing keyword matches.'));
@@ -1834,7 +2337,10 @@ function runSearch(reranked) {
   if (!reranked) trackQuery(q, res.length);
   box.classList.toggle('reranked', !!reranked);
   const idxs = new Map();
-  if (!res.length) { box.append(h('div', { class: 'hint' }, 'No matches.'), h('button', { class: 'btn', style: 'margin:6px 10px', onclick: () => newNote(undefined, q.trim(), null, [q.trim()]) }, `New note for “${q.trim()}”`)); return; }
+  const aiCanReword = !reranked && prefs.ai && aiState === 'available' && q.trim().length >= 3 && searchMissed(res);
+  if (aiCanReword) rewriteSoon(q, res);
+  if (reworded?.q === q) box.append(h('div', { class: 'hint ai-also', title: 'Edge’s on-device model suggested these words because your search didn’t match well' }, 'Also searched: ', ...reworded.alts.flatMap((a, i) => [i ? ' · ' : '', h('a', { href: '#', onclick: (e) => { e.preventDefault(); $('#search-input').value = a; runSearch(); } }, a)])));
+  if (!res.length) { box.append(h('div', { class: 'hint' }, 'No matches.'), ...(aiCanReword ? [h('div', { class: 'hint ai-wait' }, 'Trying other words…')] : []), h('button', { class: 'btn', style: 'margin:6px 10px', onclick: () => newNote(undefined, q.trim(), null, [q.trim()]) }, `New note for “${q.trim()}”`)); return; }
   const terms = [...new Set(res.flatMap((r) => r.kw?.terms || []))].filter((t) => t.length > 1);
   const termRe = terms.length ? new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi') : null;
   for (const r of res) {
@@ -1846,13 +2352,13 @@ function runSearch(reranked) {
     if (!hl && idx >= 0) hl = passageRegex(body, idx);
     idxs.set(r.path, idx);
     const snip = state.index.snippet(r.path, Math.max(0, idx), 90);
-    const sHtml = termRe ? esc(snip).replace(termRe, '<mark>$1</mark>') : esc(snip);
-    const badges = [r.kw ? h('span', { class: 'badge' }, 'text') : r.lex ? h('span', { class: 'badge' }, 'words') : null, r.sem ? h('span', { class: 'badge sem', title: `similarity ${r.sem.score.toFixed(2)}` }, 'meaning') : null];
+    const sHtml = termRe ? snip.split(termRe).map((x, k) => (k % 2 ? `<mark>${esc(x)}</mark>` : esc(x))).join('') : esc(snip); // odd parts are the matches
+    const badges = [r.alt ? h('span', { class: 'badge alt', title: `Found by searching “${r.alt}”` }, 'reworded') : r.kw ? h('span', { class: 'badge' }, 'text') : r.lex ? h('span', { class: 'badge' }, 'words') : null, r.sem && !r.alt ? h('span', { class: 'badge sem', title: `similarity ${r.sem.score.toFixed(2)}` }, 'meaning') : null];
     const rank = res.indexOf(r);
-    box.append(h('div', { class: 'result', tabindex: '0', dataset: { path: r.path }, onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined, highlight: hl }); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
+    box.append(h('div', { class: 'result', tabindex: '0', dataset: { path: r.path }, onclick: () => { searchOpened(r, rank); openNote(r.path, { offset: idx >= 0 ? idx + splitFrontmatter(text).raw.length : undefined, highlight: hl }).then(() => pointToAnswer(r.path, q)); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.click(); if (e.key === 'ArrowDown') { e.preventDefault(); e.target.nextElementSibling?.focus(); } if (e.key === 'ArrowUp') { e.preventDefault(); (e.target.previousElementSibling || $('#search-input')).focus(); } } },
       h('div', { class: 't' }, titleOf(r.path), ...badges), h('div', { class: 'p' }, r.path), h('div', { class: 's', html: sHtml })));
   }
-  if (!reranked && prefs.rerank && hasRerankModel() && res.length > 1 && q.trim().length >= 3) rerankSoon(q, res, idxs);
+  if ((!reranked || fromRewrite) && prefs.rerank && hasRerankModel() && res.length > 1 && q.trim().length >= 3) rerankSoon(q, res, idxs);
 }
 
 // ---------------------------------------------------------------- palette
@@ -1861,7 +2367,7 @@ const COMMANDS = [
   ['palette', 'Show commands', 'Ctrl+/', () => openPalette('>')],
   ['new', 'New note', 'Ctrl+N', () => newNote()],
   ['newfolder', 'New folder beside this note', 'Ctrl+Shift+N', () => newFolder(state.current ? dirOf(state.current.path) : '')],
-  ['save', 'Save now', 'Ctrl+S', () => saveNow().then(() => toast('Saved'))],
+  ['save', 'Save now', 'Ctrl+S', () => saveNow().then(() => { if (!state.current?.dirty) toast('Saved'); })],
   ['mode', 'Switch between WYSIWYG and code', 'Ctrl+Shift+E', () => cycleMode()],
   ['sidebar', 'Show or hide the sidebar', 'Ctrl+\\', () => $('#app').classList.toggle('no-side')],
   ['inspector', 'Show or hide the info panel', 'Ctrl+Shift+\\', () => { $('#app').classList.toggle('no-insp'); $('#app').classList.add('force-insp'); }],
@@ -1874,6 +2380,9 @@ const COMMANDS = [
   ['alias', 'Add an alias to this note', '', () => runCommand('alias')],
   ['phrasing', 'Add a client phrasing to this note', '', () => runCommand('phrasing')],
   ['vocab', 'Edit vocabulary (synonyms, acronyms, lay terms)', '', () => openVocabulary()],
+  ...Object.entries(REWRITE_STYLES).map(([k, v]) => ['rewrite-' + k, v.label + ' the selected text (on-device model)', '', () => rewriteSelection(k)]),
+  ['aiphrasings', 'Write client phrasings for notes that have none from the on-device model', '', () => aiPhrasingsAll(false)],
+  ['aiphrasingsnote', 'Rewrite this note’s client phrasings (on-device model)', '', () => state.current && writeAiPhrasings(state.current.path, { force: true }).then((ok) => !ok && toast(aiState === 'available' ? 'No new phrasings for this note' : aiStatusText(aiState), { ms: 6000 }))],
   ['gaps', 'Search gaps: searches that found nothing', '', () => openGaps()],
   ['review', 'Review queue: notes to re-check', '', () => openReviewQueue()],
   ['formatbar', 'Show or hide the formatting bar', '', () => toggleBar('formatBar', 'Formatting bar')],
@@ -1887,6 +2396,8 @@ const COMMANDS = [
   ['history', 'Page history: earlier versions of this note', '', () => openPageHistory()],
   ['trash', 'Trash: restore deleted notes', '', () => openTrash()],
   ['fixsafe', 'Fix safe issues in this note (spelling and deletions are left to you)', '', () => fixSafe()],
+  ['fixsafeall', 'Fix safe issues in all notes (shows the changes first)', '', () => openFixAll()],
+  ['undofixall', 'Undo the last “Fix safe issues in all notes”', '', () => undoFixAll()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
   ['follow', 'Follow this note step by step (during a call)', '', () => followNote()],
   ['flowchart', 'Show this workflow as a flowchart', '', () => followNote(undefined, 'chart')],
@@ -1896,6 +2407,8 @@ const COMMANDS = [
   ['rich', 'Mode: WYSIWYG', '', () => setMode('rich')],
   ['code', 'Mode: code (Markdown source)', '', () => setMode('code')],
   ['theme', 'Toggle dark / light theme', '', () => { setPref('theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); localStorage.removeItem('sak.theme'); }],
+  ['weblinks', 'Change web links to note links in this note', '', () => state.current && webLinksThisNote()],
+  ['weblinks-all', 'Change web links to note links in all notes…', '', () => webLinksAllNotes()],
   ['autolink-save', 'Toggle: write mention links into files on save', '', async () => { state.settings.autolinkOnSave = !state.settings.autolinkOnSave; await saveSetting('autolinkOnSave', state.settings.autolinkOnSave); toast(`Write mention links on save: ${state.settings.autolinkOnSave ? 'on' : 'off'}`); }],
   ['delete', 'Delete this note', '', () => state.current && del(state.current.path, false)],
   ['reveal', 'Show this note in the file tree', '', () => { $('#app').classList.remove('no-side'); sideTab('files'); state.current && revealInTree(state.current.path); }],
@@ -2025,13 +2538,14 @@ function handlePaste(e, target) {
   }
   if (!html && isRich() && looksLikeMarkdown(plain)) {
     e.preventDefault();
-    insertWithImages(plain.replace(/\r\n/g, '\n'));
+    insertWithImages(bulletsToMarkdown(plain.replace(/\r\n/g, '\n')));
     return true;
   }
   if (html && isRichHtml(html)) {
     e.preventDefault();
     const isPage = /<html[\s>]/i.test(html) && html.length > 5000;
     let md = (isPage ? distillHtml(html, {}).markdown : htmlToMarkdown(html)).trim() || plain;
+    md = webLinksText(state.current.path, md).text;
     const pos = isRich() ? undefined : target.state.selection.main.from;
     insertWithImages(md, pos).then(() => {
       toast('Pasted as Markdown', { action: 'Paste plain text instead', onAction: () => {
@@ -2039,6 +2553,26 @@ function handlePaste(e, target) {
         const t = editor.getDoc(); const i = t.lastIndexOf(md); if (i >= 0) editor.view.dispatch({ changes: { from: i, to: i + md.length, insert: plain } });
       } });
     });
+    return true;
+  }
+  // text with • bullets becomes a list (not inside a code block)
+  if (hasBullets(plain) && !(isRich() ? rich.editor.isActive('codeBlock') : /^\s*(```|~~~)/m.test(plain) || inFence(target.state.doc.sliceString(0, target.state.selection.main.from)))) {
+    e.preventDefault();
+    pasteBullets(plain, isRich() ? null : target);
+    return true;
+  }
+  const urlNote = !html && /^https?:\/\/\S+$/.test(plain.trim()) ? noteForUrl(plain.trim()) : null;
+  if (urlNote) {
+    // a web page you have as a note: link the note instead
+    e.preventDefault();
+    const name = webLinkOpts(state.current.path).linkName(urlNote);
+    const sel = isRich() ? null : target.state.selection.main;
+    if (sel && !sel.empty) target.dispatch({ changes: { from: sel.from, to: sel.to, insert: `[[${name}|${target.state.sliceDoc(sel.from, sel.to)}]]` } });
+    else insertMd(`[[${name}]]`, sel ? sel.from : undefined);
+    toast(`Linked the note “${titleOf(urlNote)}”`, { action: 'Paste the web address instead', onAction: () => {
+      if (isRich()) { rich.editor.chain().focus().undo().insertContent(plain.trim()).run(); return; }
+      const t = editor.getDoc(); const i = t.lastIndexOf(`[[${name}`); if (i >= 0) { const j = t.indexOf(']]', i) + 2; editor.view.dispatch({ changes: { from: i, to: j, insert: plain.trim() } }); }
+    } });
     return true;
   }
   if (!isRich() && /^https?:\/\/\S+$/.test(plain.trim()) && !target.state.selection.main.empty) {
@@ -2049,6 +2583,14 @@ function handlePaste(e, target) {
     return true;
   }
   return false;
+}
+
+const inFence = (before) => (before.match(/^\s*(```|~~~)/gm) || []).length % 2 === 1;
+function pasteBullets(plain, view) {
+  if (!view) { rich.insertMarkdown(looksLikeMarkdown(plain) ? bulletsToMarkdown(plain) : bulletsToMarkdown(plain, { plain: (s) => escapeLineStarts(escapeText(s)) })); return; }
+  const { from, to } = view.state.selection.main;
+  const insert = bulletsToMarkdown(plain).trimEnd();
+  view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, scrollIntoView: true, userEvent: 'input.paste' });
 }
 
 /** Save data: images in markdown as attachments next to `notePath`; returns rewritten markdown. */
@@ -2081,7 +2623,7 @@ async function handleDropFiles(files, view, pos) {
   if (notesLike.length) { openImport(dir, notesLike.map((f) => ({ path: f.name, file: f }))); return; }
   const parts = [];
   for (const f of files) {
-    if (/\.(md|markdown|txt)$/i.test(f.name)) { parts.push(await f.text()); continue; }
+    if (/\.(md|markdown|txt)$/i.test(f.name)) { parts.push(bulletsToMarkdown(await f.text())); continue; }
     const name = f.name && f.name !== 'image.png' ? safeName(f.name) : `${safeName(stem(cur.path))}-${Date.now().toString(36)}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
     const p = await state.vault.uniquePath(joinPath(dir, state.settings.attachments, name));
     await state.vault.write(p, f);
@@ -2151,7 +2693,7 @@ async function collectDropped(dt) {
 }
 
 async function runImport() {
-  const dest = safeName($('#import-dest').value.trim() || 'Imported', 'Imported').split('/').map((s) => safeName(s)).join('/');
+  const dest = $('#import-dest').value.split(/[\\/]/).map((x) => safeName(x, '')).filter(Boolean).join('/') || 'Imported';
   const prog = $('#import-progress');
   prog.hidden = false;
   $('#import-go').disabled = true;
@@ -2272,13 +2814,14 @@ async function loadMeta() {
     } catch { /* ignore a damaged file */ }
   }
   for (const { file } of await readAllUserMeta('search-log')) { try { state.log.push(...(JSON.parse(await file.text()) || []).map((x) => ({ ...x, mine: false }))); } catch { /* ignore */ } }
+  try { const f = await readUserMeta('ai'); state.ai = { notes: {}, ...(f ? JSON.parse(await f.text()) : {}) }; } catch { state.ai = { notes: {} }; }
   try { const f = await readUserMeta('search-log'); if (f) { const mine = JSON.parse(await f.text()) || []; const keys = new Set(mine.map((x) => x.t + x.q)); state.log = state.log.filter((x) => !keys.has(x.t + x.q)).concat(mine.map((x) => ({ ...x, mine: true }))); } } catch { /* ignore */ }
 }
-const saveMetaSoon = debounce(() => state.vault && writeUserMeta('usage', JSON.stringify({ usage: state.myUsage, dismissed: state.dismissed, pins: state.pins })), 1500);
-const saveLogSoon = debounce(() => {
+const saveMetaSoon = debounce(async () => state.vault && writeUserMeta('usage', JSON.stringify({ usage: state.myUsage, dismissed: state.dismissed, pins: state.pins })), 1500);
+const saveLogSoon = debounce(async () => {
   if (!state.vault) return;
   const mine = state.log.filter((x) => x.mine !== false).slice(-3000).map(({ mine, ...x }) => x);
-  writeUserMeta('search-log', JSON.stringify(mine));
+  await writeUserMeta('search-log', JSON.stringify(mine));
 }, 2000);
 
 /** Rewrite the open note's (or another note's) front matter with `fn(data)`. */
@@ -2302,7 +2845,7 @@ let vocabHash = null;
 function refreshVocab() {
   const p = state.settings.vocabulary;
   const text = (state.current?.path === p ? state.current.text : state.index.text.get(p)) || '';
-  const hsh = text.length + ':' + text.slice(0, 64) + text.slice(-64);
+  const hsh = hash(text);
   if (hsh === vocabHash) return;
   vocabHash = hsh;
   state.search.setVocabulary(text);
@@ -2325,6 +2868,232 @@ function knownNames(path) {
   const n = state.index.notes.get(path);
   return new Set([n?.title, stem(path), ...(n?.aliases || []), ...listOf(n?.data.phrasings)].filter(Boolean).map(normPhrase));
 }
+
+// ---------------------------------------------------------------- on-device AI (Edge's built-in model, see ai.js)
+// All optional: when Edge's model isn't on this PC, nothing below runs or shows.
+let aiState = 'unavailable'; // Edge's model, checked once at start
+const aiOn = async () => prefs.ai && (await aiReady());
+const saveAiSoon = debounce(() => state.vault && writeUserMeta('ai', JSON.stringify(state.ai)), 2000);
+
+// 1. Client phrasings, written a minute after you stop editing a note (or when you leave it).
+const AI_PAUSE = 60000;
+const aiPending = new Map(); // path -> timer
+function aiPhrasingsSoon(path, ms = AI_PAUSE) {
+  if (!prefs.ai || !path?.endsWith('.md') || path === state.settings.vocabulary) return;
+  clearTimeout(aiPending.get(path));
+  aiPending.set(path, setTimeout(() => { aiPending.delete(path); writeAiPhrasings(path); }, ms));
+}
+/** Leaving a note with phrasings pending: write them now (once it's no longer open). */
+function aiPhrasingsNow(path) { if (aiPending.has(path)) aiPhrasingsSoon(path, 1500); }
+
+/** Phrasings the model wrote earlier that are still in the note. */
+const aiOwned = (path, current) => (state.ai.notes[path]?.added || []).filter((p) => current.includes(p));
+
+/**
+ * Ask the model how a client might ask about this note and store the answers in
+ * its `phrasings` front matter, replacing the model's earlier ones. Phrasings the
+ * person typed are kept; ones they removed are never suggested again.
+ */
+async function writeAiPhrasings(path, { force = false } = {}) {
+  if (!(await aiOn())) return false;
+  await pause(); // wait while the person types or a note opens
+  const text = state.index.text.get(path);
+  const n = state.index.notes.get(path);
+  if (text == null || !n) return false;
+  const { body } = splitFrontmatter(text);
+  const h = hashText(body.trim());
+  const rec = state.ai.notes[path] || {};
+  if (!force && rec.h === h) return false;
+  const plain = plainText(maskCode(body)).trim();
+  if (plain.length < 80) return false;
+  const busy = () => state.current?.path === path && (state.current.dirty || !isRich());
+  if (busy()) { aiPhrasingsSoon(path); return false; } // code mode: wait until the note is closed
+  const res = await aiJson(PHRASING_SYSTEM, phrasingPrompt(n.title, plain), PHRASING_SCHEMA);
+  if (!res) return false;
+  const now = state.index.notes.get(path);
+  if (!now || hashText(splitFrontmatter(state.index.text.get(path) || '').body.trim()) !== h) { aiPhrasingsSoon(path); return false; }
+  const current = listOf(now.data.phrasings);
+  const mine = aiOwned(path, current);
+  const rejected = new Set([...(rec.rejected || []), ...(rec.added || []).filter((p) => !current.includes(p))].map(normPhrase));
+  const known = new Set([now.title, stem(path), ...now.aliases, ...current.filter((p) => !mine.includes(p))].map(normPhrase));
+  const fresh = tidyPhrasings(res.phrasings, { known, rejected, key: normPhrase });
+  let added = mine;
+  const same = fresh.length === mine.length && fresh.every((p) => mine.includes(p));
+  if (fresh.length && !same) {
+    if (busy()) { aiPhrasingsSoon(path); return false; }
+    const edit = (d) => { const m = mergePhrasings(listOf(d.phrasings), mine, fresh); added = m.added; d.phrasings = m.phrasings; };
+    if (state.current?.path === path) {
+      // WYSIWYG keeps front matter outside the editor: change it without touching the text being read
+      const { data, body: b } = splitFrontmatter(docText());
+      edit(data);
+      const out = joinFrontmatter(data, b);
+      state.current.fm = splitFrontmatter(out).raw;
+      onEditorChange(out);
+    } else await editFrontmatter(path, edit);
+  }
+  state.ai.notes[path] = { h, added, rejected: [...rejected].slice(-60), t: Date.now() };
+  saveAiSoon();
+  if (state.current?.path === path) renderInspector();
+  return true;
+}
+
+let aiBatch = null;
+/** Palette: write client phrasings for every note the model hasn't read yet (or all, with `force`). */
+async function aiPhrasingsAll(force = false) {
+  const st = await aiStatus();
+  if (!prefs.ai) return toast('On-device AI is turned off in Settings › General');
+  if (st !== 'available') return toast(aiStatusText(st), { ms: 8000 });
+  if (aiBatch) return toast(`Already writing client phrasings: ${aiBatch.done} of ${aiBatch.total} notes`);
+  const paths = [...state.index.notes.keys()].filter((p) => p.endsWith('.md') && p !== state.settings.vocabulary && (force || !state.ai.notes[p]));
+  if (!paths.length) return toast('Every note already has client phrasings from the model');
+  aiBatch = { done: 0, total: paths.length, stop: false };
+  toast(`Writing client phrasings for ${paths.length} notes in the background…`, { action: 'Stop', onAction: () => { if (aiBatch) aiBatch.stop = true; } });
+  let wrote = 0;
+  const job = work.start('Writing client phrasings', paths.length);
+  try {
+    for (const p of paths) {
+      if (aiBatch.stop || !prefs.ai) break;
+      if (await writeAiPhrasings(p, { force })) wrote++;
+      job.set(++aiBatch.done);
+    }
+  } finally { aiBatch = null; job.end(); }
+  toast(`Client phrasings written for ${wrote} ${wrote === 1 ? 'note' : 'notes'}`);
+}
+
+function aiStatusText(st) {
+  if (st === 'available') return 'Model ready on this PC.';
+  if (st === 'downloadable') return 'Model not downloaded yet (Settings › General).';
+  if (st === 'downloading') return 'Model downloading…';
+  return 'Model not available: turn on the Prompt API in edge://flags (may be blocked on managed PCs).';
+}
+/** Settings › General: model status, Download and Check again. */
+async function renderAiStatus(recheck = false) {
+  if (recheck) { aiRecheck(); $('#ai-status').textContent = 'Checking…'; }
+  aiState = await aiStatus();
+  rwState = await rewriterStatus(recheck);
+  $('#ai-status').textContent = aiStatusText(aiState).replace(' (Settings › General)', '') + (rwState === 'unavailable' ? (aiState === 'available' ? ' Rewriting: uses the model above.' : ' Rewriting: not available (Rewriter API flag).') : rwState === 'available' ? ' Rewriting: ready.' : ' Rewriting: downloads on first use.');
+  $('#ai-download').hidden = aiState !== 'downloadable' && aiState !== 'downloading';
+  $('#ai-download').disabled = aiDownloading;
+  $('#set-ai').disabled = aiState !== 'available' && rwState === 'unavailable'; // usable only once the model is on this PC
+}
+let aiDownloading = false;
+async function downloadAiModel() {
+  if (aiDownloading) return;
+  aiDownloading = true;
+  const btn = $('#ai-download');
+  btn.disabled = true;
+  $('#ai-status').textContent = 'Downloading… 0%';
+  try {
+    aiState = await aiDownload((f) => { $('#ai-status').textContent = `Downloading… ${Math.round(f * 100)}%`; });
+  } finally { aiDownloading = false; }
+  await renderAiStatus();
+  toast(aiState === 'available' ? 'On-device model ready' : 'The model didn’t finish downloading. Try again later.', { bad: aiState !== 'available' });
+}
+
+// 2. Reword a search that missed: ask the model for the policy terms, search those too.
+const rewrites = new Map(); // query -> [alternative queries]
+let rewriteCtl = null;
+let reworded = null; // {q, alts} shown above the results
+/** A search "missed" when nothing matched, or nothing matched all the words typed. */
+const searchMissed = (res) => !res.length || !res.some((r) => r.kw && !r.kw.loose);
+function rewriteHints() {
+  const opens = (p) => state.usage[p]?.opens || 0;
+  const titles = [...state.index.notes.keys()].filter((p) => p !== state.settings.vocabulary).sort((a, b) => opens(b) - opens(a)).map((p) => state.index.notes.get(p).title);
+  return [...new Set(titles)];
+}
+const rewriteSoon = debounce(async (q, res) => {
+  rewriteCtl?.abort();
+  const ctl = (rewriteCtl = new AbortController());
+  if ($('#search-input').value !== q || !(await aiOn())) return;
+  let alts = rewrites.get(q);
+  if (!alts) {
+    const r = await aiJson(REWRITE_SYSTEM, rewritePrompt(q.trim(), rewriteHints()), REWRITE_SCHEMA, { signal: ctl.signal, timeout: 20000 });
+    if (!r) { if (!res.length && $('#search-input').value === q) $('#search-results .ai-wait')?.remove(); return; }
+    alts = tidyRewrites(r.queries, q);
+    rewrites.set(q, alts);
+  }
+  if (ctl.signal.aborted || $('#search-input').value !== q) return;
+  $('#search-results .ai-wait')?.remove();
+  if (!alts.length) return;
+  // fuse: the original results first, then each rewording's (reciprocal rank)
+  const K = 60, fused = new Map();
+  const add = (list, w, alt) => list.forEach((r, i) => {
+    const f = fused.get(r.path) || { ...r, score: 0 };
+    f.score += w / (K + i);
+    if (alt && !fused.has(r.path)) f.alt = alt;
+    fused.set(r.path, f);
+  });
+  add(res, 1);
+  for (const a of alts) add(state.search.search(a, state.searchMode), 0.8, a);
+  const merged = [...fused.values()].sort((a, b) => b.score - a.score).slice(0, 40);
+  if (!merged.length) return;
+  reworded = { q, alts };
+  runSearch(merged, { reworded: true });
+}, 500);
+
+// 3. Point to the answer: after opening a search result, highlight the passage that answers the query.
+let answerSeq = 0;
+const ANSWER_MAX = 30;
+async function pointToAnswer(path, q) {
+  q = q.trim();
+  const seq = ++answerSeq, t0 = Date.now();
+  if (q.length < 3 || !(await aiOn())) return;
+  const text = state.index.text.get(path);
+  if (text == null) return;
+  const { body, raw } = splitFrontmatter(text);
+  let list = passages(body);
+  if (list.length < 2) return;
+  if (list.length > ANSWER_MAX) {
+    // keep the passages most like the query (by meaning, else shared words), in note order
+    const qv = state.embedder?.embed(q);
+    const qw = new Set((q.toLowerCase().match(/\p{L}{3,}/gu) || []));
+    const score = (p) => qv ? dotVec(qv, state.embedder.embed(p.text)) : (p.text.toLowerCase().match(/\p{L}{3,}/gu) || []).filter((w) => qw.has(w)).length;
+    list = list.map((p, i) => ({ p, i, s: score(p) })).sort((a, b) => b.s - a.s).slice(0, ANSWER_MAX).sort((a, b) => a.i - b.i).map((x) => x.p);
+  }
+  const r = await aiJson(ANSWER_SYSTEM, answerPrompt(q, list), ANSWER_SCHEMA, { timeout: 30000 });
+  const i = Number(r?.passage);
+  if (!Number.isInteger(i) || i < 1 || i > list.length) return;
+  if (Date.now() - t0 < 250) await new Promise((res) => setTimeout(res, 250 - (Date.now() - t0))); // after openNote's own highlight
+  const cur = state.current;
+  // only if the person is still looking at the note and hasn't started editing
+  if (seq !== answerSeq || cur?.path !== path || cur.dirty || cur.text !== text) return;
+  const p = list[i - 1];
+  const re = passageRegex(body, p.start);
+  if (!re) return;
+  flashPassage(re, raw.length + p.start);
+  $('#pane-edit').classList.add('answer-flash');
+}
+// 4. Rewrite the selected text (Edge's Rewriter API). Replaces the selection; Ctrl+Z undoes it.
+let rwState = 'unavailable';
+let rewriting = false;
+async function rewriteSelection(style = 'plain') {
+  if (!state.current) return;
+  if (!prefs.ai) return toast('On-device AI is turned off in Settings › General');
+  if (rewriting) return toast('Already rewriting…');
+  rwState = await rewriterStatus();
+  const viaPrompt = rwState === 'unavailable' && aiState === 'available'; // Rewriter API preferred; Prompt API as fallback
+  if (rwState === 'unavailable' && !viaPrompt) return toast('Rewriting isn’t available: turn on the Rewriter API (or Prompt API) in edge://flags; may be blocked on managed PCs.', { ms: 7000 });
+  let sel;
+  if (isRich()) sel = rich.selectionForRewrite();
+  else { const s = editor.selection(); sel = s.from === s.to ? null : { ...s, markdown: /\n/.test(s.text) }; }
+  if (!sel || !sel.text.trim()) return toast('Select some text to rewrite');
+  if (sel.text.length > 6000) return toast('That’s too much to rewrite at once: select a paragraph or two');
+  const before = docText();
+  rewriting = true;
+  const slow = setTimeout(() => { if (rewriting) $('#save-state').textContent = rwState === 'available' ? 'Rewriting…' : 'Downloading the model…'; }, 600);
+  let out;
+  try {
+    out = viaPrompt ? await rewriteWithPrompt(sel.text, style, { markdown: sel.markdown }) : await rewriteText(sel.text, style, { markdown: sel.markdown, context: `From the note “${titleOf(state.current.path)}”.`, onProgress: (f) => { $('#save-state').textContent = `Downloading the model… ${Math.round(f * 100)}%`; } });
+  } finally { rewriting = false; clearTimeout(slow); $('#save-state').textContent = ''; }
+  if (!out) return toast('Couldn’t rewrite that. Try again, or select less text.', { bad: true });
+  if (docText() !== before) return toast('The note changed while rewriting, so nothing was replaced');
+  if (out === sel.text.trim()) return toast('No changes suggested');
+  if (isRich()) rich.replaceRewrite(sel, out);
+  else editor.replaceRange(sel.from, sel.to, out, true);
+  toast('Rewritten: Ctrl+Z to undo');
+}
+
+function dotVec(a, b) { if (!a || !b) return 0; let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
 
 // ---------------------------------------------------------------- learning search
 const session = { queries: [], timer: null, last: 0 };
@@ -2370,7 +3139,7 @@ function searchOpened(r, rank) {
   const dismissed = new Set(state.dismissed.phrasings.filter((d) => d.path === r.path).map((d) => d.q));
   const cands = [];
   for (const x of earlier) cands.push(x.q);
-  if (rank >= 2 || !r.kw) cands.push(q);
+  if (rank >= 2 || !r.kw || r.alt) cands.push(q);
   const offer = [...new Set(cands.map((c) => c.trim()))].filter((c) => c.length >= 3 && c.length <= 80 && !known.has(normPhrase(c)) && !dismissed.has(normPhrase(c))).slice(0, 4);
   if (offer.length) setTimeout(() => showPhrasingBanner(r.path, offer), 250);
 }
@@ -2585,8 +3354,8 @@ function renderNoteMeta() {
   banners.querySelector('[data-kind="dupe"]')?.remove();
   if (dupe) {
     const other = dupe.a === cur.path ? dupe.b : dupe.a;
-    banner('dupe', [h('b', {}, 'Possible duplicate. '), `Most of this note’s wording is also in “${titleOf(other)}” (${Math.round(dupe.score * 100)}% overlap).`], [
-      ['Open it', () => openNote(other)], ['Merge into it', () => mergeNotes(cur.path, other), true], ['Not a duplicate', () => { state.dismissed.dupes.push([dupe.a, dupe.b].sort().join('|')); saveMetaSoon(); }],
+    banner('dupe', ['Potential duplicate of ', h('a', { class: 'b-link', href: '#', title: `${Math.round(dupe.score * 100)}% of the wording overlaps`, onclick: (e) => { e.preventDefault(); openNote(other); } }, titleOf(other)), ' –'], [
+      ['Compare', () => openCompare(cur.path, other), true], ['Not a duplicate', () => dismissDupe(cur.path, other)],
     ]);
   }
 }
@@ -2748,7 +3517,7 @@ function checkDuplicates(paths) {
   for (const p of paths) { const m = bestMatch(p); if (m && addDupe(p, m.path, m.score)) { found++; first ||= [p, m.path]; } }
   if (!found) return;
   renderNoteMeta();
-  if (found === 1) toast(`“${titleOf(first[0])}” looks like a duplicate of “${titleOf(first[1])}”`, { action: 'Compare', onAction: () => openNote(first[0]), ms: 8000 });
+  if (found === 1) toast(`“${titleOf(first[0])}” looks like a duplicate of “${titleOf(first[1])}”`, { action: 'Compare', onAction: () => openCompare(first[0], first[1]), ms: 8000 });
   else toast(`${found} new notes look like duplicates of existing ones`, { action: 'Review', onAction: () => openDupes(), ms: 8000 });
 }
 async function findAllDuplicates() {
@@ -2765,34 +3534,137 @@ async function findAllDuplicates() {
 }
 function openDupes() {
   const list = state.dupes.filter((d) => !isDupeDismissed(d) && state.index.notes.has(d.a) && state.index.notes.has(d.b)).sort((x, y) => y.score - x.score);
-  listDialog('Possible duplicates', 'Pairs of notes that say almost the same thing. Merging keeps both texts in one note and adds the other title as an alias, so old links still work.', list.map((d) => {
+  listDialog('Possible duplicates', 'Pairs of notes that say almost the same thing. Compare shows the differences and lets you merge them into one note.', list.map((d) => {
     const row = h('div', { class: 'lrow' },
       h('div', { class: 'l-main' }, h('div', { class: 't' }, `${titleOf(d.a)}  ↔  ${titleOf(d.b)}`), h('div', { class: 'p' }, `${Math.round(d.score * 100)}% of the wording overlaps`)),
       h('div', { class: 'l-act' },
         h('button', { class: 'btn', onclick: () => { $('#list-dialog').close(); openNote(d.a); } }, 'Open'),
-        h('button', { class: 'btn', onclick: async () => { $('#list-dialog').close(); await mergeNotes(d.a, d.b); } }, 'Merge'),
-        h('button', { class: 'btn ghost', onclick: () => { state.dismissed.dupes.push([d.a, d.b].sort().join('|')); saveMetaSoon(); row.remove(); } }, 'Not a duplicate')));
+        h('button', { class: 'btn primary', onclick: () => { $('#list-dialog').close(); openCompare(d.a, d.b); } }, 'Compare'),
+        h('button', { class: 'btn ghost', onclick: () => { dismissDupe(d.a, d.b); row.remove(); } }, 'Not a duplicate')));
     return row;
   }));
 }
-/** Merge note `from` into note `into`: body appended, front matter lists combined, `from`'s title becomes an alias, `from` goes to .trash. */
-async function mergeNotes(from, into) {
+function dismissDupe(a, b) {
+  const key = [a, b].sort().join('|');
+  if (!state.dismissed.dupes.includes(key)) state.dismissed.dupes.push(key);
+  saveMetaSoon();
+  if (state.current?.path === a || state.current?.path === b) $('#note-banner [data-kind="dupe"]')?.remove();
+}
+/** Which of two duplicates to keep by default: the one more notes link to, else `b` (usually the older note). */
+const defaultKeep = (a, b) => (state.index.backlinks(a).length > state.index.backlinks(b).length ? a : b);
+
+/** Side-by-side differences between two notes (body text), with an option to merge them. */
+async function openCompare(a, b) {
   await saveNow();
-  const a = splitFrontmatter((await state.vault.readTextOrNull(from)) ?? state.index.text.get(from) ?? '');
+  const read = async (p) => (await state.vault.readTextOrNull(p)) ?? state.index.text.get(p) ?? '';
+  const [ta, tb] = [await read(a), await read(b)];
+  const fa = splitFrontmatter(ta), fb = splitFrontmatter(tb);
+  const blocks = compareBlocks(fa.body.replace(/\s*$/, ''), fb.body.replace(/\s*$/, ''));
+  const picks = blocks.map(() => ({ a: true, b: true }));
+  const name = { a: titleOf(a), b: titleOf(b) };
+  const d = $('#compare-dialog'), view = $('#cmp-view');
+  let merging = false, keep = defaultKeep(a, b) === a ? 'a' : 'b';
+  const diffs = blocks.filter((x) => !x.same).length;
+  const line = (cls, text) => h('div', { class: 'hist-line ' + cls }, h('span', { class: 'hist-sign' }, cls === 'cmp-a' ? '1' : cls === 'cmp-b' ? '2' : ''), text || ' ');
+  const swatch = (side) => h('span', { class: 'cmp-sw cmp-' + side }, side === 'a' ? '1' : '2');
+  const render = () => {
+    $('#cmp-title').textContent = merging ? 'Merge notes' : 'Compare notes';
+    $('#cmp-intro').textContent = merging
+      ? 'Untick any lines you don’t want. Text both notes share is kept once. Tags, aliases and client phrasings from both are combined, links to the other note are changed to point at the kept one, and the other note goes to the Trash (you can undo).'
+      : diffs ? `${diffs} place${diffs > 1 ? 's' : ''} where the wording differs. Text both notes share is shown plainly.` : 'The two notes have the same text.';
+    const legend = merging
+      ? [h('span', {}, 'Keep the name:'), ...['a', 'b'].map((side) => h('label', { class: 'cmp-keep' }, h('input', { type: 'radio', name: 'cmp-keep', checked: keep === side, onchange: () => { keep = side; render(); } }), swatch(side), ` “${name[side]}”`))]
+      : ['a', 'b'].map((side) => h('span', { class: 'cmp-name' }, swatch(side), ` Only in “${name[side]}”`));
+    $('#cmp-legend').replaceChildren(...legend);
+    const rows = [];
+    blocks.forEach((bl, i) => {
+      if (bl.same) {
+        const n = bl.same.length, first = i === 0, last = i === blocks.length - 1, ctx = 2;
+        if (merging || n <= ctx * 2 + 1) { for (const t of bl.same) rows.push(line('', t)); return; }
+        if (!first) for (const t of bl.same.slice(0, ctx)) rows.push(line('', t));
+        rows.push(h('div', { class: 'hist-line gap' }, `${n - (first ? 0 : ctx) - (last ? 0 : ctx)} matching lines`));
+        if (!last) for (const t of bl.same.slice(n - ctx)) rows.push(line('', t));
+        return;
+      }
+      const order = merging && keep === 'b' ? ['b', 'a'] : ['a', 'b'];
+      if (!merging) { for (const side of order) for (const t of bl[side]) rows.push(line('cmp-' + side, t)); return; }
+      const box = h('div', { class: 'cmp-block' });
+      for (const side of order) {
+        if (!bl[side].length) continue;
+        const part = h('div', { class: 'cmp-part' + (picks[i][side] ? '' : ' off') });
+        part.append(h('label', { class: 'cmp-pick' }, h('input', { type: 'checkbox', checked: picks[i][side], onchange: (e) => { picks[i][side] = e.target.checked; part.classList.toggle('off', !e.target.checked); } }), swatch(side), ` Keep from “${name[side]}”`), ...bl[side].map((t) => line('cmp-' + side, t)));
+        box.append(part);
+      }
+      rows.push(box);
+    });
+    view.replaceChildren(...rows);
+    $('#cmp-merge').textContent = merging ? `Merge into “${name[keep]}”` : 'Merge…';
+    $('#cmp-back').hidden = !merging;
+    $('#cmp-notdupe').hidden = merging;
+  };
+  $('#cmp-back').onclick = () => { merging = false; render(); };
+  $('#cmp-notdupe').onclick = () => { dismissDupe(a, b); d.close(); toast('Marked as not a duplicate'); };
+  $('#cmp-merge').onclick = async () => {
+    if (!merging) { merging = true; render(); view.scrollTop = 0; return; }
+    const [kp, gp] = keep === 'a' ? [a, b] : [b, a];
+    const body = mergeBlocks(blocks, picks, keep);
+    d.close();
+    await mergeNotes(gp, kp, { body, expect: { [a]: ta, [b]: tb } });
+  };
+  render();
+  if (!d.open) d.showModal();
+}
+window.__sakCompare = { openCompare, dismissDupe }; // for tests
+/**
+ * Merge note `from` into note `into`. Front matter lists are combined and `from`'s title becomes an alias.
+ * With `body` (from the compare view) that text replaces `into`'s body; without it `from`'s body is appended.
+ * Links to `from` are pointed at `into`, and `from` goes to the Trash. Undo puts everything back.
+ */
+async function mergeNotes(from, into, { body, expect } = {}) {
+  await saveNow();
+  const fromText = (await state.vault.readTextOrNull(from)) ?? state.index.text.get(from) ?? '';
+  const intoText = (await state.vault.readTextOrNull(into)) ?? state.index.text.get(into) ?? '';
   const fromTitle = titleOf(from), intoTitle = titleOf(into);
+  // the compare view showed one version of each; if either changed since, don't merge from stale text
+  if (expect && (expect[from] !== fromText || expect[into] !== intoText)) return toast('One of the notes changed since you compared them. Compare again to see the latest text.', { bad: true });
+  const a = splitFrontmatter(fromText);
+  const wasOpen = state.current && (state.current.path === from || state.current.path === into);
+  if (wasOpen) showEmpty();
+  let stale = false;
   const out = await state.vault.editNote(into, (text) => {
+    if (expect && text !== intoText) { stale = true; return text; }
     const b = splitFrontmatter(text);
     const data = { ...b.data };
     for (const k of ['tags', 'aliases', 'phrasings']) data[k] = [...new Set([...listOf(b.data[k]), ...listOf(a.data[k])])];
     data.aliases = [...new Set([...data.aliases, fromTitle])].filter((x) => x !== intoTitle);
-    return joinFrontmatter(data, b.body.replace(/\s*$/, '\n') + `\n## Merged from “${fromTitle}”\n\n` + a.body.trim() + '\n');
+    for (const k of ['tags', 'aliases', 'phrasings']) if (!data[k].length && !(k in b.data)) delete data[k];
+    const merged = body != null ? body.replace(/\s*$/, '\n') : b.body.replace(/\s*$/, '\n') + `\n## Merged from “${fromTitle}”\n\n` + a.body.trim() + '\n';
+    return joinFrontmatter(data, merged, b.raw);
   });
-  if (out == null) return toast(`Couldn't merge: “${intoTitle}” changed on disk meanwhile. Try again.`, { bad: true });
+  if (out == null || stale) { if (wasOpen) await openNote(into); return toast(`Couldn't merge: “${intoTitle}” changed on disk meanwhile. Try again.`, { bad: true }); }
   state.index.set(into, out);
+  // [[links]] and {{values}} that pointed at the removed note now point at the kept one
+  const reaches = linkFinder();
+  const changes = await relinkNotes((t, p) => mapLinks(t, (l) => {
+    if (!reaches(l, p, from)) return null;
+    return l.kind === 'md' ? { target: relPath(dirOf(p), into) } : { target: linkName(state.index, into, p) };
+  }), new Set([from]));
   state.dupes = state.dupes.filter((d) => d.a !== from && d.b !== from);
-  await del(from, false);
+  const trashed = await state.vault.trash(from);
+  await scan(); renderTree();
   await openNote(into);
-  toast(`Merged into “${titleOf(into)}”. Review the “Merged from” section.`);
+  const links = changes.filter((c) => c.path !== into).length;
+  toast(`Merged “${fromTitle}” into “${intoTitle}”${links ? ` and updated links in ${links} note${links > 1 ? 's' : ''}` : ''}${body == null ? '. Review the “Merged from” section.' : ''}`, {
+    action: 'Undo', ms: 12000,
+    onAction: async () => {
+      if (state.current?.path === into) showEmpty();
+      await state.vault.restore(trashItem(from, trashed));
+      await undoRelinks(changes);
+      await state.vault.editNote(into, (t) => (t === out || changes.some((c) => c.path === into && c.after === t) ? intoText : t)).catch(() => {});
+      await scan(); renderTree();
+      await openNote(into);
+    },
+  });
 }
 
 // ---------------------------------------------------------------- embeds & values
@@ -2897,7 +3769,7 @@ function renderEmbed(target, heading) {
   else if (p === from) body.append(h('div', { class: 'hint' }, 'A note can’t embed itself.'));
   else {
     body.append(embedHtml(md, p, 0));
-    body.querySelectorAll('img[src]').forEach((img) => { const src = decodeURI(img.getAttribute('src')); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(p), src)).then((u) => { if (u) img.src = u; }); } });
+    body.querySelectorAll('img[src]').forEach((img) => { const src = decodePath(img.getAttribute('src')); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(p), src)).then((u) => { if (u) img.src = u; }); } });
   }
   return [head, body];
 }
@@ -3109,6 +3981,7 @@ function editorMenu(e, info) {
     { label: head ? `Copy link to “${head.text}”` : 'Copy link to this section', disabled: !head, run: () => copyText(`[[${titleOf(cur)}#${head.text}]]`) },
     { label: 'Link all mentions in this note', run: () => runCommand('autolink') },
   ] });
+  if (prefs.ai && (rwState !== 'unavailable' || aiState === 'available')) items.push({ label: 'Rewrite', disabled: !hasSel, sub: Object.entries(REWRITE_STYLES).map(([k, v]) => ({ label: k === 'plain' ? 'Rewrite' : v.label.replace('Rewrite ', '').replace(/^./, (c) => c.toUpperCase()), run: () => rewriteSelection(k) })) });
   items.push(null, { label: 'Find and replace…', key: 'Ctrl+H', run: () => openFind(true) });
   showMenu(e, items);
 }
@@ -3160,21 +4033,25 @@ function linkOffsets(l, pos, text) {
   }
   return null;
 }
-/** Apply fn to every other note's text (safely, on the latest version on disk). Returns what changed, for undo. */
+/** Apply fn(text, path) to every other note's text (safely, on the latest version on disk). Returns what changed, for undo. */
 async function relinkNotes(fn, skip = new Set()) {
   const changes = [];
   for (const [p, t] of [...state.index.text]) {
-    if (skip.has(p) || fn(t) === t) continue;
+    if (skip.has(p) || fn(t, p) === t) continue;
     try {
-      const out = await state.vault.editNote(p, fn);
+      const out = await state.vault.editNote(p, (x) => fn(x, p));
       if (out != null) { changes.push({ path: p, before: t, after: out }); state.index.set(p, out); state.search.upsertKeyword(p); }
     } catch (e) { toast(e.message, { bad: true }); }
   }
   return changes;
 }
 async function undoRelinks(changes) { for (const c of changes) await state.vault.editNote(c.path, (t) => (t === c.after ? c.before : t)).catch(() => {}); }
-const namesOf = (p) => { const n = state.index.notes.get(p); return new Set([n?.title, stem(p), p.replace(/\.md$/i, ''), ...(n?.aliases || [])].filter(Boolean).map((x) => x.toLowerCase())); };
-const relabel = (label) => (label != null ? '|' + label : '');
+/** Which note a link reaches, as things stand now: (link, in note, path) => boolean. */
+function linkFinder() {
+  const snap = new NoteIndex();
+  snap.notes = new Map(state.index.notes);
+  return (l, src, path) => (snap.resolve(l.kind === 'md' ? joinPath(dirOf(src), l.target) : l.target, src) === path);
+}
 
 async function extractSectionHere(pos) {
   const cur = state.current;
@@ -3190,13 +4067,12 @@ async function extractSectionHere(pos) {
   replaceDoc(r.text);
   await saveNow();
   // links elsewhere to [[This#Heading]] now point at the new note
-  const mine = namesOf(cur.path), title = r.title.toLowerCase(), subs = new Set(headingsOf(r.newNote).map((x) => plainText(x.text).toLowerCase()));
-  const changes = await relinkNotes((t) => t.replace(WIKI_RE, (all, bang, target, head2, label) => {
-    if (!head2 || !mine.has(target.trim().toLowerCase())) return all;
-    const hh = head2.slice(1).trim();
-    if (hh.toLowerCase() === title) return `${bang}[[${stem(newPath)}${relabel(label)}]]`;
-    if (subs.has(hh.toLowerCase())) return `${bang}[[${stem(newPath)}#${hh}${relabel(label)}]]`;
-    return all;
+  const reaches = linkFinder(), title = r.title.toLowerCase(), subs = new Set(headingsOf(r.newNote).map((x) => plainText(x.text).toLowerCase()));
+  const changes = await relinkNotes((t, p) => mapLinks(t, (l) => {
+    if (l.kind !== 'wiki' || !l.head || !reaches(l, p, cur.path)) return null;
+    const hh = l.head.trim();
+    if (hh.toLowerCase() === title) return { target: stem(newPath), head: null };
+    return subs.has(hh.toLowerCase()) ? { target: stem(newPath) } : null;
   }), new Set([cur.path, newPath]));
   await scan(); renderTree();
   toast(`Moved “${r.title}” to its own note${changes.length ? `, updated links in ${changes.length} note${changes.length > 1 ? 's' : ''}` : ''}`, {
@@ -3218,8 +4094,13 @@ async function mergeLinkedHere(l, pos) {
   const out = mergeLinked(text, off.from, off.to, other, otherTitle, l.label);
   replaceDoc(out);
   await saveNow();
-  const theirs = namesOf(p);
-  const changes = await relinkNotes((t) => t.replace(WIKI_RE, (all, bang, target, head, label) => (theirs.has(target.trim().toLowerCase()) ? `${bang}[[${curTitle}${head || '#' + otherTitle}${relabel(label ?? (head ? null : target.trim()))}]]` : all)), new Set([cur.path, p]));
+  const reaches = linkFinder();
+  const changes = await relinkNotes((t, src) => mapLinks(t, (l) => {
+    if (!reaches(l, src, p)) return null;
+    if (l.kind === 'md') return { target: relPath(dirOf(src), cur.path) };
+    const target = linkName(state.index, cur.path, src);
+    return l.kind === 'value' ? { target } : { target, head: l.head || otherTitle, label: l.label ?? (l.head ? null : l.target) };
+  }), new Set([cur.path, p]));
   const trashed = await state.vault.trash(p);
   await scan(); renderTree();
   toast(`Merged “${otherTitle}” into this note${changes.length ? ` and updated links in ${changes.length} note${changes.length > 1 ? 's' : ''}` : ''}`, {
@@ -3239,7 +4120,7 @@ function initFind() {
   const q = $('#find-q'), r = $('#find-r');
   q.addEventListener('input', () => updateFind(true));
   q.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); ed().findGo(e.shiftKey ? -1 : 1); updateFindCount(); }
+    if (e.key === 'Enter') { e.preventDefault(); findGo(e.shiftKey ? -1 : 1); }
     if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
   });
   r.addEventListener('keydown', (e) => {
@@ -3247,19 +4128,27 @@ function initFind() {
     if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
   });
   $$('#find-bar [data-opt]').forEach((b) => (b.onclick = () => { const k = b.dataset.opt; findOpts[k] = !findOpts[k]; b.classList.toggle('on', findOpts[k]); updateFind(true); q.focus(); }));
-  $('#find-next').onclick = () => { ed().findGo(1); updateFindCount(); };
-  $('#find-prev').onclick = () => { ed().findGo(-1); updateFindCount(); };
+  $('#find-next').onclick = () => findGo(1);
+  $('#find-prev').onclick = () => findGo(-1);
   $('#find-close').onclick = () => closeFind();
   $('#find-expand').onclick = () => { const row = $('#find-replace-row'); row.hidden = !row.hidden; $('#find-expand').classList.toggle('on', !row.hidden); (row.hidden ? q : r).focus(); };
   $('#find-rep').onclick = () => replaceOne();
   $('#find-all').onclick = () => replaceAllInNote();
   $('#find-global').onclick = () => openGlobalReplace($('#find-q').value, $('#find-r').value);
 }
+/** True while the find bar is searching an open PDF rather than the note. */
+const findInPdf = () => !!pdfPath;
+function syncFindPlaceholder() {
+  const pdf = findInPdf();
+  $('#find-bar').classList.toggle('pdf', pdf);
+  $('#find-q').placeholder = pdf ? 'Find in this PDF' : 'Find in this note';
+}
 function openFind(replace) {
-  if (!state.current) return;
+  if (!state.current && !findInPdf()) return;
   const bar = $('#find-bar');
-  const sel = ed().selection().text;
+  const sel = findInPdf() ? ($('#pdf-view').contains(getSelection()?.anchorNode) ? String(getSelection()) : '') : ed().selection().text;
   bar.hidden = false;
+  syncFindPlaceholder();
   $('#find-replace-row').hidden = !replace && $('#find-replace-row').hidden;
   if (replace) $('#find-replace-row').hidden = false;
   $('#find-expand').classList.toggle('on', !$('#find-replace-row').hidden);
@@ -3268,10 +4157,30 @@ function openFind(replace) {
   $('#find-q').select();
   updateFind(false);
 }
-function closeFind() { $('#find-bar').hidden = true; editor.findSet(null); rich.findSet(null); focusDoc(); }
+function closeFind() {
+  $('#find-bar').hidden = true;
+  editor.findSet(null); rich.findSet(null);
+  if (findInPdf()) { pdfApi?.find(''); $('#pdf-scroll').focus(); } else focusDoc();
+}
+function findGo(dir) {
+  if (findInPdf()) { const q = $('#find-q').value; if (q) pdfFind(q, dir < 0); return; }
+  ed().findGo(dir);
+  updateFindCount();
+}
+/** pdf.js finds plain text only, so the regular-expression option doesn't apply to PDFs. */
+const pdfFind = (q, previous = false, move = true) => pdfApi?.find(q, { previous, move, caseSensitive: findOpts.caseSensitive, entireWord: findOpts.wholeWord });
 function findRegex() { return buildRegex($('#find-q').value, findOpts); }
 function updateFind(go) {
   if ($('#find-bar').hidden) return;
+  if (findInPdf()) {
+    editor.findSet(null); rich.findSet(null);
+    $('#find-count').classList.remove('bad');
+    const q = $('#find-q').value;
+    if (!q) pdfMatches = { current: 0, total: 0 };
+    pdfFind(q, false, false);
+    updateFindCount();
+    return;
+  }
   const re = findRegex();
   if (re?.error) { ed().findSet(null); $('#find-count').textContent = 'Invalid pattern'; $('#find-count').classList.add('bad'); return; }
   $('#find-count').classList.remove('bad');
@@ -3280,11 +4189,12 @@ function updateFind(go) {
   updateFindCount();
 }
 function updateFindCount() {
+  if (findInPdf()) { const { current, total } = pdfMatches; $('#find-count').textContent = !$('#find-q').value ? '' : total ? `${current || '–'} of ${total}` : 'No results'; return; }
   const { count, index } = ed().findInfo();
   $('#find-count').textContent = !$('#find-q').value ? '' : count ? `${index >= 0 ? index + 1 : '–'} of ${count}${count >= 10000 ? '+' : ''}` : 'No results';
 }
 /** Re-run the search after the note or the mode changes. */
-function refreshFind() { if (!$('#find-bar').hidden) { (isRich() ? editor : rich).findSet(null); updateFind(false); } }
+function refreshFind() { if (!$('#find-bar').hidden && !findInPdf()) { (isRich() ? editor : rich).findSet(null); updateFind(false); } }
 const expandFor = () => { const rep = $('#find-r').value; return (m) => expandReplacement(m, rep, findOpts.regex); };
 function replaceOne() { ed().findReplace(expandFor()); updateFindCount(); }
 function replaceAllInNote() { const n = ed().findReplaceAll(expandFor()); toast(n ? `Replaced ${n}` : 'Nothing to replace'); updateFind(false); }
@@ -3365,7 +4275,7 @@ function flashPassage(re, offset) {
 function clearFlash() {
   clearTimeout(flashTimer);
   flashTimer = 0;
-  $('#pane-edit').classList.remove('search-flash');
+  $('#pane-edit').classList.remove('search-flash', 'answer-flash');
   if ($('#find-bar').hidden) { rich?.findSet(null); editor?.findSet(null); }
 }
 
@@ -3466,6 +4376,181 @@ async function applyGlobalReplace() {
   } });
 }
 
+// ---------------------------------------------------------------- fix safe issues in all notes
+// The same fixes as "Fix safe issues in this note", across the folder. Shows every
+// change first; applies through editNote (re-reads each note, so nothing written
+// meanwhile is overwritten); records a page-history version per note; keeps the
+// batch in .sak/fix-all.<userId>.json so it can be undone later.
+let fixAllState = null;
+const FIXALL_META = 'fix-all';
+/** Why a note is left out of "Fix safe issues in all notes", or ''. */
+function fixAllSkip(path, text) {
+  const rates = (state.settings.ratesFolder || 'Rates').replace(/^\/+|\/+$/g, '');
+  if (rates && (path.startsWith(rates + '/'))) return 'rates';
+  if (text.includes('<!-- sak:rates start')) return 'rates';
+  if (path === state.settings.vocabulary) return 'vocabulary';
+  return '';
+}
+async function openFixAll() {
+  if (!state.vault) return toast('Open a folder first');
+  if (!prefs.writing.enabled) return toast('The writing helper is off (Settings › Writing)');
+  await saveNow();
+  const d = $('#fixall-dialog');
+  const box = $('#fa-results');
+  const coll = new Intl.Collator(undefined, { numeric: true });
+  const paths = [...state.index.text.keys()].filter(isNote).sort(coll.compare);
+  fixAllState = { notes: [], skipped: 0, run: {} };
+  const run = fixAllState.run;
+  box.replaceChildren(h('div', { class: 'hint' }, 'Checking notes…'));
+  $('#fa-summary').textContent = '';
+  $('#fa-go').disabled = true;
+  if (!d.open) d.showModal();
+  let t0 = performance.now();
+  for (let i = 0; i < paths.length; i++) {
+    if (fixAllState?.run !== run || !d.open) return; // closed or started again
+    const p = paths[i];
+    const text = state.index.text.get(p);
+    if (text == null) continue;
+    if (fixAllSkip(p, text)) { fixAllState.skipped++; continue; }
+    const fixes = noteFixes(text, checkWriting, safeFix);
+    if (fixes.length) { const ids = fixIds(fixes); fixes.forEach((f, k) => { f.id = ids[k]; f.on = true; f.kind = fixKind(f); }); fixAllState.notes.push({ path: p, text, fixes }); }
+    if (performance.now() - t0 > 40) { $('#fa-summary').textContent = `Checking ${i + 1} of ${paths.length}…`; await new Promise((r) => setTimeout(r)); t0 = performance.now(); }
+  }
+  renderFixAll();
+}
+/** The preview, grouped by kind of fix (each "utilise → use", each Style Manual rule); tick or untick a fix or a whole group. */
+function renderFixAll() {
+  const g = fixAllState;
+  const box = $('#fa-results');
+  box.replaceChildren();
+  const groups = new Map();
+  for (const note of g.notes) for (const f of note.fixes) {
+    let gr = groups.get(f.kind.key);
+    if (!gr) groups.set(f.kind.key, (gr = { kind: f.kind, items: [] }));
+    gr.items.push({ note, f });
+  }
+  const coll = new Intl.Collator(undefined, { numeric: true });
+  const sorted = [...groups.values()].sort((a, b) => b.items.length - a.items.length || coll.compare(a.kind.label, b.kind.label));
+  for (const gr of sorted) {
+    const all = h('input', { type: 'checkbox' });
+    const sync = () => { const on = gr.items.filter((x) => x.f.on).length; all.checked = on === gr.items.length; all.indeterminate = on > 0 && on < gr.items.length; };
+    const rows = [];
+    all.onchange = () => { for (const x of gr.items) x.f.on = all.checked; rows.forEach((c) => (c.checked = all.checked)); sync(); updateFixAllSummary(); };
+    const body = h('div', { class: 'fa-items' });
+    const head = h('div', { class: 'gr-note fa-head' },
+      h('label', { class: 'fa-pick' }, all, h('b', {}, gr.kind.label)), h('span', { class: 'muted' }, ` ${gr.kind.tag} · ${gr.items.length}`),
+      h('button', { type: 'button', class: 'btn ghost fa-toggle', 'aria-expanded': 'false', onclick: (e) => { const open = body.hidden; body.hidden = !open; e.currentTarget.setAttribute('aria-expanded', String(open)); e.currentTarget.textContent = open ? 'Hide' : 'Show'; } }, 'Show'));
+    body.hidden = sorted.length > 1 && g.notes.reduce((n, x) => n + x.fixes.length, 0) > 60;
+    { const tg = head.querySelector('.fa-toggle'); tg.textContent = body.hidden ? 'Show' : 'Hide'; tg.setAttribute('aria-expanded', String(!body.hidden)); }
+    for (const { note, f } of gr.items.slice(0, 200)) {
+      const c = matchContext(note.text, f.from, f.to - f.from, 40);
+      const cb = h('input', { type: 'checkbox', checked: f.on, onchange: (e) => { f.on = e.target.checked; sync(); updateFixAllSummary(); } });
+      rows.push(cb);
+      body.append(h('label', { class: 'gr-hit' }, cb, h('span', { class: 'fa-note' }, titleOf(note.path)), h('span', { class: 'ctx' }, c.before, h('del', {}, c.match), h('ins', {}, f.now), c.after)));
+    }
+    if (gr.items.length > 200) body.append(h('div', { class: 'hint' }, `…and ${gr.items.length - 200} more (they follow the group’s tick)`));
+    sync();
+    box.append(h('div', { class: 'gr-group' }, head, body));
+  }
+  if (!g.notes.length) box.append(h('div', { class: 'hint' }, 'No safe fixes in any note.'));
+  updateFixAllSummary();
+}
+function updateFixAllSummary() {
+  const g = fixAllState;
+  const all = g.notes.flatMap((n) => n.fixes);
+  const on = g.notes.filter((n) => n.fixes.some((f) => f.on));
+  const n = all.filter((f) => f.on).length;
+  $('#fa-summary').textContent = (all.length ? `${all.length} fix${all.length === 1 ? '' : 'es'} in ${g.notes.length} note${g.notes.length === 1 ? '' : 's'}` : '') + (g.skipped ? ` · ${g.skipped} rates or vocabulary note${g.skipped === 1 ? '' : 's'} left out` : '');
+  $('#fa-go').disabled = !n;
+  $('#fa-go').textContent = n ? `Fix ${n} in ${on.length} note${on.length === 1 ? '' : 's'}` : 'Fix';
+}
+/** Write a page-history version for a note changed outside the editor. */
+async function historyVersion(path, before, after) {
+  try { await state.vault.updateMeta(histFile(path), (json) => addVersion(json, { path, text: after, user: state.vault.userId, before })); } catch (e) { console.warn('history', e); }
+}
+/** Show new text for a note in the index, search and (if open) the editor. */
+function noteChanged(path, text) {
+  state.index.set(path, text);
+  state.search.upsertKeyword(path);
+  if (state.current?.path === path) { state.current.text = state.current.base = text; loadDoc(text); }
+}
+async function applyFixAll() {
+  const g = fixAllState;
+  if (!g) return;
+  fixAllState = null;
+  await saveNow();
+  const done = [];
+  let count = 0;
+  $('#fa-go').disabled = true;
+  for (const note of g.notes) {
+    const chosen = new Set(note.fixes.filter((f) => f.on).map((f) => f.id));
+    if (!chosen.size) continue;
+    try {
+      // fix whatever is on disk now: edits made since the check are kept, and only the ticked fixes are made
+      let before = null, made = 0;
+      const out = await state.vault.editNote(note.path, (t) => {
+        before = t;
+        const all = noteFixes(t, checkWriting, safeFix), ids = fixIds(all);
+        const f = all.filter((_, k) => chosen.has(ids[k]));
+        made = f.length;
+        return applyFixes(t, f);
+      });
+      if (out == null || out === before) continue;
+      count += made;
+      done.push({ path: note.path, before, after: out });
+      noteChanged(note.path, out);
+      await historyVersion(note.path, before, out);
+    } catch (e) { toast(`${titleOf(note.path)}: ${e.message}`, { bad: true }); }
+  }
+  $('#fixall-dialog').close();
+  if (!done.length) return toast('No fixes made');
+  await state.vault.writeUserMeta(FIXALL_META, JSON.stringify({ t: Date.now(), count, notes: done })).catch((e) => console.warn('fix-all', e));
+  queueEmbed();
+  renderInspector();
+  toast(`Made ${count} fix${count === 1 ? '' : 'es'} in ${done.length} note${done.length === 1 ? '' : 's'}`, { action: 'Undo', ms: 15000, onAction: () => undoFixAll() });
+}
+/**
+ * Undo the last batch. A note still as the batch left it gets its old text back;
+ * a note edited since has only the fixes taken out (3-way merge), and one where
+ * that isn't clear is left alone and named.
+ */
+async function undoFixAll() {
+  if (!state.vault) return toast('Open a folder first');
+  await saveNow();
+  const f = await state.vault.readUserMeta(FIXALL_META);
+  let batch = null;
+  try { batch = f ? JSON.parse(await f.text()) : null; } catch { batch = null; }
+  if (!batch?.notes?.length) return toast('Nothing to undo: no “Fix safe issues in all notes” on this computer');
+  let undone = 0;
+  const left = [];
+  for (const c of batch.notes) {
+    try {
+      let before = null;
+      const out = await state.vault.editNote(c.path, (t) => {
+        before = t;
+        if (t === c.after) return c.before;
+        const m = merge3(c.after, t, c.before);
+        return m.conflict ? t : m.text;
+      });
+      if (out == null) { left.push(c.path); continue; }
+      if (out === before) { if (before !== c.before) left.push(c.path); continue; }
+      undone++;
+      noteChanged(c.path, out);
+      await historyVersion(c.path, before, out);
+    } catch { left.push(c.path); }
+  }
+  await state.vault.removeMeta(`${FIXALL_META}.${state.vault.userId}.json`);
+  queueEmbed();
+  renderInspector();
+  if (!left.length) return toast(`Undid the fixes in ${undone} note${undone === 1 ? '' : 's'}`);
+  toast(`Undid the fixes in ${undone} note${undone === 1 ? '' : 's'}. ${left.length} changed too much since, or were moved, and were left as they are: ${left.slice(0, 3).map(titleOf).join(', ')}${left.length > 3 ? '…' : ''}. Page history has their earlier versions.`, { ms: 15000 });
+}
+function initFixAll() {
+  $('#fa-go').onclick = () => applyFixAll();
+  $('#fixall-dialog').addEventListener('close', () => { if (fixAllState) fixAllState.run = null; });
+}
+window.__sakFixAll = { openFixAll, applyFixAll, undoFixAll }; // for tests
+
 // ---------------------------------------------------------------- hover cards for links
 function initHoverCards() {
   const card = $('#hover-card');
@@ -3530,11 +4615,11 @@ function hoverContent({ link, note, mention, from }) {
     return [h('div', { class: 'hc-title' }, link.target), h('div', { class: 'hc-sub' }, 'No note with this name yet'), h('div', { class: 'hc-foot' }, 'Click to create it')];
   }
   const url = link.url || '';
-  if (url.startsWith('#')) return noteHover(from, decodeURIComponent(url.slice(1)), 'Click to jump to this heading');
+  if (url.startsWith('#')) return noteHover(from, decodePath(url.slice(1)), 'Click to jump to this heading');
   if (!isExternalUrl(url)) {
-    let t = url.split('#')[0]; try { t = decodeURI(t); } catch { /* raw */ }
+    const t = decodePath(url.split('#')[0]);
     const p = state.index.resolve(joinPath(dirOf(from || ''), t), from) || state.index.resolve(t, from);
-    if (p) return noteHover(p, url.includes('#') ? decodeURIComponent(url.split('#')[1]) : null, 'Click to open · middle-click for a window');
+    if (p) return noteHover(p, url.includes('#') ? decodePath(url.split('#')[1]) : null, 'Click to open · middle-click for a window');
     return [h('div', { class: 'hc-title' }, t), h('div', { class: 'hc-sub' }, 'File not found in this folder')];
   }
   let host = url; try { host = new URL(normUrl(url)).host.replace(/^www\./, ''); } catch { /* keep */ }
@@ -3555,7 +4640,7 @@ function noteHover(p, heading, foot) {
   const meta = h('div', { class: 'hc-meta' }, dirOf(p) ? h('span', {}, dirOf(p)) : null, n.tags.slice(0, 4).map((t) => h('span', { class: 'chip' }, '#' + t)), n.data.checked != null || n.tags.includes('needs-review') ? h('span', { class: 'age ' + (n.tags.includes('needs-review') ? 'stale' : ageClass(age)) }, n.tags.includes('needs-review') ? 'Needs update' : ageLabel(age)) : null);
   const bodyEl = h('div', { class: 'hc-body prose' });
   bodyEl.append(embedHtml(md, p, 1));
-  bodyEl.querySelectorAll('img').forEach((img) => { const src = decodeURI(img.getAttribute('src') || ''); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(p), src)).then((u) => { if (u) img.src = u; }); } });
+  bodyEl.querySelectorAll('img').forEach((img) => { const src = decodePath(img.getAttribute('src') || ''); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(p), src)).then((u) => { if (u) img.src = u; }); } });
   if (!bodyEl.textContent.trim() && !bodyEl.querySelector('img')) bodyEl.append(h('div', { class: 'muted' }, 'Empty note'));
   return [h('div', { class: 'hc-title' }, n.title, heading ? h('span', { class: 'hc-head' }, ' › ' + heading.replace(/^\^/, '^')) : null), meta, bodyEl, h('div', { class: 'hc-foot' }, foot)];
 }
@@ -3620,7 +4705,7 @@ function refreshPreview(el, c) {
   if (pv._text === text) return;
   pv._text = text;
   pv.replaceChildren(h('div', { class: 'title-input col-title-text' }, stem(c.path)), h('div', { class: 'note-meta' }, ...metaItems(c.path, false)), h('div', { class: 'note-banner' }), h('div', { class: 'rich-wrap' }, h('div', { class: 'rich prose' }, embedHtml(splitFrontmatter(text).body, c.path, 0))));
-  pv.querySelectorAll('img[src]').forEach((img) => { const src = decodeURI(img.getAttribute('src')); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(c.path), src)).then((u) => { if (u) img.src = u; }); } });
+  pv.querySelectorAll('img[src]').forEach((img) => { const src = decodePath(img.getAttribute('src')); if (!/^(data|blob):/.test(src)) { img.removeAttribute('src'); assetUrl(joinPath(dirOf(c.path), src)).then((u) => { if (u) img.src = u; }); } });
   if (c.heading) setTimeout(() => scrollPreviewTo(pv, c.heading), 30);
 }
 function scrollPreviewTo(pv, heading) {
@@ -3749,6 +4834,8 @@ function initSettings() {
   $('#set-rates-go').onclick = () => { d.close(); openRates(); };
   $('#set-orphans').onclick = () => { d.close(); openOrphans(); };
   $('#set-trash').onclick = () => { d.close(); openTrash(); };
+  $('#ai-download').onclick = () => downloadAiModel();
+  $('#ai-check').onclick = () => renderAiStatus(true);
 }
 function openSettings(section) {
   const d = $('#settings-dialog');
@@ -3757,6 +4844,8 @@ function openSettings(section) {
   for (const el of d.querySelectorAll('[data-writing]')) { const v = prefs.writing[el.dataset.writing]; if (el.type === 'checkbox') el.checked = !!v; else el.value = Array.isArray(v) ? v.join(', ') : v; }
   $('#set-wr-age-v').textContent = prefs.writing.age;
   $('#rerank-missing').hidden = hasRerankModel();
+  $('#set-rerank').disabled = !hasRerankModel();
+  renderAiStatus();
   renderShortcuts();
   $('#set-folder-name').textContent = state.vault?.name || 'this folder';
   syncSettingsLabels();
@@ -4209,4 +5298,5 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { rewriteSelection, renderAiStatus, writeAiPhrasings, aiPhrasingsAll, pointToAnswer, aiPending: () => aiPending, fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+Object.assign(window.__sakTest, { webLinksAllNotes, webLinksThisNote });

@@ -10,7 +10,11 @@ export function base64ToBytes(b64) {
 
 const cache = new Map();
 /** Read an embedded payload by element id. Optionally gzip-compressed. */
+const parsed = () => (document.readyState === 'loading' ? new Promise((r) => document.addEventListener('DOMContentLoaded', r, { once: true })) : null);
 export async function embedded(id) {
+  if (cache.has(id)) return cache.get(id);
+  // the payload tags sit after the app's script: wait for the parser to reach them
+  if (!document.getElementById(id)) await parsed();
   if (cache.has(id)) return cache.get(id);
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing embedded resource: ${id}`);

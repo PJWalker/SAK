@@ -71,6 +71,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 /* Layout */
 .app { display: flex; height: 100vh; overflow: hidden; }
 .sidebar { width: var(--side-w); flex: none; display: flex; flex-direction: column; background: var(--bg-2); border-right: 1px solid var(--line); min-width: 0; }
+/* pdf.js's viewer CSS has its own floating .sidebar (rounded, shadow, border all round): undo it so ours is flush like the info panel */
+.app > .sidebar { border: 0; border-right: 1px solid var(--line); border-radius: 0; box-shadow: none; padding-block: 0; max-width: none; backdrop-filter: none; inset-block-start: auto; }
 .inspector { width: var(--insp-w); flex: none; display: flex; flex-direction: column; background: var(--bg-2); border-left: 1px solid var(--line); padding: 10px 0 0; min-width: 0; }
 .sidebar, .inspector { transition: margin .22s cubic-bezier(.2,.8,.2,1), visibility .22s; }
 .app.resizing .sidebar, .app.resizing .inspector { transition: none; }
@@ -267,7 +269,12 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 
 /* Status bar */
 .statusbar { height: 26px; display: flex; align-items: center; gap: 14px; padding: 0 14px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--ink-3); flex: none; font-variant-numeric: tabular-nums; }
-#st-index.busy::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--accent); border-top-color: transparent; margin-right: 6px; animation: spin .8s linear infinite; vertical-align: -1px; }
+/* Background work: a small ring, only while something runs (hover for what). No text. */
+.st-work { --p: .25; width: 10px; height: 10px; border-radius: 50%; flex: none; margin-right: -8px; cursor: default; opacity: .75;
+  background: conic-gradient(var(--accent) calc(var(--p) * 1turn), color-mix(in srgb, var(--accent) 18%, transparent) 0);
+  -webkit-mask: radial-gradient(circle, transparent 2.6px, #000 3px); mask: radial-gradient(circle, transparent 2.6px, #000 3px); }
+.st-work.spin { animation: spin 1.1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .st-work.spin { animation: none; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* Palette */
@@ -400,6 +407,9 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .banner .b-text { line-height: 1.6; }
 .banner .b-act { display: flex; gap: 6px; flex: none; }
 .banner .btn { padding: 4px 10px; font-size: 12.5px; }
+.banner.dupe { justify-content: flex-start; }
+.banner .b-link { color: var(--accent); font-weight: 600; text-decoration: none; }
+.banner .b-link:hover { text-decoration: underline; }
 .pick { display: inline-flex; align-items: center; gap: 4px; margin: 0 6px 0 0; padding: 0 8px; border-radius: 99px; border: 1px solid var(--line-2); background: var(--bg); cursor: pointer; white-space: nowrap; }
 .pick input { margin: 0; accent-color: var(--accent); }
 .pick:not(.on) { opacity: .55; text-decoration: line-through; }
@@ -481,6 +491,9 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .fb-opt.on { background: var(--accent-soft); color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 .fb-count { font-size: 12px; color: var(--ink-3); min-width: 70px; text-align: center; font-variant-numeric: tabular-nums; }
 .fb-count.bad { color: var(--bad); }
+/* in a PDF: plain-text find only (no regular expressions, no replace) */
+.find-bar.pdf [data-opt="regex"], .find-bar.pdf #find-replace-row { display: none; }
+.find-bar.pdf #find-expand { visibility: hidden; }
 .find-hit { background: color-mix(in srgb, var(--mark) 80%, transparent); border-radius: 2px; }
 .find-cur, .find-hit.find-cur { background: #ffb02e; color: #1d1d22; box-shadow: 0 0 0 1px #e08a00; }
 [data-theme="dark"] .find-cur { background: #d98b00; }
@@ -495,6 +508,11 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .gr-hit { display: flex; gap: 8px; align-items: baseline; padding: 2px 6px 2px 22px; font-size: 12.5px; cursor: pointer; border-radius: 5px; }
 .gr-hit:hover { background: var(--bg-2); }
 .gr-hit .ln { color: var(--ink-3); font: 11px var(--mono); min-width: 28px; text-align: right; }
+.fa-head { cursor: default; }
+.fa-head .fa-pick { display: flex; gap: 8px; align-items: center; cursor: pointer; min-width: 0; }
+.fa-head .fa-toggle { margin-left: auto; padding: 2px 8px; font-size: 12px; }
+.fa-items { display: grid; gap: 1px; }
+.gr-hit .fa-note { color: var(--ink-3); font-size: 12px; min-width: 120px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
 .gr-hit .ctx { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); }
 .gr-hit del { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--ink); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--bad) 70%, transparent); border-radius: 3px; }
 .gr-hit ins { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ink); text-decoration: none; border-radius: 3px; margin-left: 2px; }
@@ -723,6 +741,21 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .hist-view .hint { padding: 12px; font-family: var(--font); }
 .hist-text { margin: 0; padding: 4px 14px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.6 var(--mono); }
 .lbody > .hist-text { max-height: 55vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+/* compare / merge two notes */
+.cmp-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; font-size: 13px; color: var(--ink-2); }
+.cmp-legend label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.cmp-sw { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; font: 600 11px var(--mono); color: var(--ink); }
+.cmp-sw.cmp-a { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.cmp-sw.cmp-b { background: color-mix(in srgb, var(--warn) 26%, transparent); }
+.cmp-view { height: min(58vh, 560px); flex: none; }
+.hist-line.cmp-a { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.hist-line.cmp-b { background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.hist-line.cmp-a .hist-sign { color: var(--accent); }
+.hist-line.cmp-b .hist-sign { color: color-mix(in srgb, var(--warn) 70%, var(--ink)); }
+.cmp-block { margin: 6px 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.cmp-part + .cmp-part { border-top: 1px solid var(--line); }
+.cmp-pick { display: flex; align-items: center; gap: 5px; padding: 4px 10px; font: 12.5px var(--font); color: var(--ink-2); background: var(--bg-2); cursor: pointer; }
+.cmp-part.off .hist-line { opacity: .45; text-decoration: line-through; }
 
 /* ---------------------------------------------------------------- presentation */
 /* Numbers line up in tables (rates, data tables) */
@@ -931,14 +964,8 @@ body.following #fmt-bar { display: none !important; }
 .pdf-view { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg-3); }
 .pdf-bar { flex: none; display: flex; align-items: center; gap: 4px; min-height: var(--bar-h); padding: 0 var(--inset); border-bottom: 1px solid var(--line); background: var(--bg); zoom: var(--ui-zoom); }
 .pdf-name { font-weight: 600; font-size: 13px; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: var(--s2); }
-.pdf-find { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line-2); border-radius: 8px; padding: 0 2px 0 8px; background: var(--bg); }
-.pdf-find:focus-within { border-color: var(--accent); }
-.pdf-find > svg { width: 15px; height: 15px; color: var(--ink-3); }
-.pdf-find input { border: 0; outline: 0; background: transparent; width: 200px; padding: 4px 0; }
-.pdf-find .icon-btn { width: 26px; height: 26px; }
-#pdf-count { font-size: 12px; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
 .pdf-page { font-size: 12px; font-variant-numeric: tabular-nums; margin-right: var(--s2); }
-.pdf-scroll { position: absolute; inset: 0; overflow: auto; }
+.pdf-scroll { position: absolute; inset: 0; overflow: auto; outline: 0; }
 .pdf-view .pdf-body { position: relative; flex: 1; min-height: 0; }
 .pdf-view .pdfViewer .page { border: 0; box-shadow: var(--shadow); margin: 12px auto; }
 .pdf-view .textLayer .highlight { background-color: color-mix(in srgb, var(--mark) 85%, transparent); }
@@ -952,3 +979,19 @@ body.following #fmt-bar { display: none !important; }
 .pdf-embed .pe-s { font-size: 12.5px; color: var(--ink-3); }
 
 .warn-text { color: var(--warn); }
+
+/* ---------------------------------------------------------------- on-device AI */
+.badge.alt { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
+.hint.ai-also { font-size: 12px; }
+.hint.ai-also a { color: var(--accent); text-decoration: none; }
+.hint.ai-also a:hover { text-decoration: underline; }
+.hint.ai-wait { font-size: 12px; opacity: .8; }
+.chip.phr.ai { border-style: dashed; }
+.ai-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; }
+.ai-row .btn { padding: 2px 10px; font-size: 12px; }
+.check:has(input:disabled) { opacity: .5; cursor: default; }
+.kv a.kv-url { color: var(--accent); text-decoration: none; word-break: break-all; } .kv a.kv-url:hover { text-decoration: underline; }
+
+/* ---------------------------------------------------------------- HTML kept as is in WYSIWYG */
+.raw-html { font-family: var(--mono, monospace); font-size: .78em; color: var(--ink-3); background: color-mix(in srgb, var(--ink-3) 8%, transparent); border-radius: 4px; padding: 0 4px; white-space: pre-wrap; }
+.raw-html-block { padding: 2px 8px; margin: .4em 0; }

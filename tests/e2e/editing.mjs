@@ -823,7 +823,8 @@ await step('settings tabs; writing helper underlines, explains and fixes', async
   await menuClick('Receive');
   await until(() => /Receive your/.test(__sakTest.docText()));
   await ev(() => __sakTest.fixSafe());
-  await until(() => /on 8 December at 9 am, for example by phone/.test(__sakTest.docText()) && /## Payment rates for carers/.test(__sakTest.docText()));
+  // heading capitals are a suggestion only (names can look like ordinary words)
+  await until(() => /on 8 December at 9 am, for example by phone/.test(__sakTest.docText()) && /## Payment Rates For Carers/.test(__sakTest.docText()));
   await page.screenshot({ path: shots + '/e33-style.png' });
 });
 await step('help has a section sidebar that follows scrolling', async () => {
