@@ -141,7 +141,6 @@
       <div class="pdf-view" id="pdf-view" hidden>
         <div class="pdf-bar" role="toolbar" aria-label="PDF">
           <span class="pdf-name" id="pdf-name"></span>
-          <span class="pdf-find"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/></svg><input id="pdf-find" placeholder="Find in this PDF" spellcheck="false" autocomplete="off"><span class="muted" id="pdf-count"></span><button type="button" class="icon-btn" id="pdf-prev" title="Previous match (Shift+Enter)"><svg viewBox="0 0 20 20"><path d="M5 12l5-5 5 5"/></svg></button><button type="button" class="icon-btn" id="pdf-next" title="Next match (Enter)"><svg viewBox="0 0 20 20"><path d="M5 8l5 5 5-5"/></svg></button></span>
           <span class="spacer"></span>
           <span class="muted pdf-page" id="pdf-page"></span>
           <button type="button" class="icon-btn" id="pdf-out" title="Zoom out (Ctrl+-)"><svg viewBox="0 0 20 20"><path d="M5 10h10"/></svg></button>
@@ -150,7 +149,7 @@
           <button type="button" class="icon-btn" id="pdf-edge" title="Open in Edge’s PDF viewer"><svg viewBox="0 0 20 20"><path d="M11 4h5v5M16 4l-7 7M14 12v4H4V6h4"/></svg></button>
           <button type="button" class="icon-btn" id="pdf-close" title="Close (Esc)"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
         </div>
-        <div class="pdf-body"><div class="pdf-scroll" id="pdf-scroll"></div></div>
+        <div class="pdf-body"><div class="pdf-scroll" id="pdf-scroll" tabindex="-1"></div></div>
       </div>
       <div class="empty" id="empty-state">
         <svg viewBox="0 0 120 90" width="120"><rect x="18" y="10" width="64" height="74" rx="8" class="e1"/><rect x="38" y="4" width="64" height="74" rx="8" class="e2"/><path d="M50 24h40M50 34h30M50 44h36M50 54h22" class="e3"/></svg>
