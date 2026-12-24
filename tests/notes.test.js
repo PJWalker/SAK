@@ -40,14 +40,50 @@ test('backlinks and unlinked mentions', () => {
   assert.match(out, /`Service Desk` in code/);
 });
 
-test('mention regex prefers longest names and respects word boundaries', () => {
+test('mentions prefer longest names and respect word boundaries', () => {
   const idx = new NoteIndex();
   idx.set('VPN.md', '');
   idx.set('VPN Runbook.md', '');
   idx.set('Off.md', '---\nautolink: false\n---\n');
-  const re = idx.mentionRegex();
-  const hits = [...'Read the VPN Runbook, not VPNs. Off topic.'.matchAll(re)].map((m) => m[0]);
-  assert.deepEqual(hits, ['VPN Runbook']);
+  const hits = idx.mentions('Read the vpn runbook, not VPNs. Off topic. VPN_x, xVPN, (VPN).');
+  assert.deepEqual(hits.map((m) => [m.index, m.text, m.path]), [[9, 'vpn runbook', 'VPN Runbook.md'], [57, 'VPN', 'VPN.md']]);
+});
+
+test('mentions: a shorter name still matches where the longer one stops short', () => {
+  const idx = new NoteIndex();
+  idx.set('Age Pension.md', '');
+  idx.set('Age Pension rates.md', '');
+  assert.deepEqual(idx.mentions('Age Pension rate and Age Pension rates').map((m) => m.text), ['Age Pension', 'Age Pension rates']);
+});
+
+test('backlink index stays right as notes change', () => {
+  const idx = new NoteIndex();
+  idx.set('A.md', 'x');
+  idx.set('B.md', 'see [[A]]');
+  assert.deepEqual(idx.backlinkPaths('A.md'), ['B.md']);
+  idx.set('B.md', 'nothing now');
+  assert.deepEqual(idx.backlinkPaths('A.md'), []);
+  idx.set('C.md', 'see [[A]] and [[Later]]');
+  assert.deepEqual(idx.backlinkPaths('A.md'), ['C.md']);
+  idx.set('Later.md', '');
+  assert.deepEqual(idx.backlinkPaths('Later.md'), ['C.md']);
+  idx.set('A.md', '---\naliases: [Alpha]\n---\n');
+  idx.set('B.md', '[[Alpha]]');
+  assert.deepEqual(idx.backlinkPaths('A.md').sort(), ['B.md', 'C.md']);
+  idx.delete('C.md');
+  assert.deepEqual(idx.backlinkPaths('A.md'), ['B.md']);
+});
+
+test('unlinked mentions: async form matches the plain one', async () => {
+  const idx = new NoteIndex();
+  idx.set('Rent Assistance.md', '');
+  idx.set('X.md', 'Ask about rent assistance. [[Rent Assistance]] already linked here.');
+  idx.set('Y.md', 'No mention.');
+  const a = idx.unlinkedMentions('Rent Assistance.md');
+  const b = await idx.unlinkedMentionsAsync('Rent Assistance.md', async () => false);
+  assert.deepEqual(a, b);
+  assert.equal(a.length, 1);
+  assert.equal(a[0].hits.length, 1);
 });
 
 test('front matter round-trip', () => {

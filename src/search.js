@@ -7,18 +7,14 @@
 import MiniSearch from 'minisearch';
 import { stemmer } from 'stemmer';
 import { doubleMetaphone } from 'double-metaphone';
-import { splitFrontmatter, maskCode } from './notes.js';
+import { splitFrontmatter, maskCode, hash } from './notes.js';
 import { dot, toInt8, fromInt8 } from './embed.js';
-import { sparseDot } from './sparse.js';
+import { sparseDotPacked, packSparse } from './sparse.js';
 import { Vocabulary } from './vocab.js';
 
 const MODEL_ID = 'blink-8M/int8/v1';
 
-export function hash(str) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-  return (h >>> 0).toString(36);
-}
+export { hash };
 
 const b64 = (i8) => { let s = ''; const u = new Uint8Array(i8.buffer, i8.byteOffset, i8.byteLength); for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
 const unb64 = (s) => { const bin = atob(s); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Int8Array(u.buffer); };
@@ -44,18 +40,21 @@ export function chunk(body, target = 600) {
 const STOP = new Set('a an and are as at be but by can do does for from has have how i if in is it its me my of on or our so that the their them then there they this to was we what when where which who why will with you your'.split(' '));
 
 /** Lowercase + Porter stem (keeps very short words and numbers as they are). */
+// Memoised: a big folder has tens of thousands of distinct words but millions of occurrences.
+const memo = (fn, max = 200000) => { let m = new Map(); return (k) => { let v = m.get(k); if (v === undefined) { if (m.size >= max) m = new Map(); v = fn(k); m.set(k, v); } return v; }; };
+const stemLower = memo((t) => (t.length < 4 || /\d/.test(t) ? t : stemmer(t)));
 export function stemTerm(term) {
-  const t = term.toLowerCase();
-  if (t.length < 4 || /\d/.test(t)) return t;
-  return stemmer(t);
+  return stemLower(term.toLowerCase());
 }
+const soundsOf = memo((w) => doubleMetaphone(w).filter((c) => c && c.length >= 2).map((c) => c.toLowerCase()));
 
 /** Sound-alike codes for the words of a text (Double Metaphone, primary + alternate). */
 export function phonetic(text) {
+  const words = new Set(text.toLowerCase().match(/\p{L}{3,}/gu));
   const out = new Set();
-  for (const w of text.toLowerCase().match(/\p{L}{3,}/gu) || []) {
+  for (const w of words) {
     if (STOP.has(w)) continue;
-    for (const c of doubleMetaphone(w)) if (c && c.length >= 2) out.add(c.toLowerCase());
+    for (const c of soundsOf(w)) out.add(c);
   }
   return [...out];
 }
@@ -74,7 +73,7 @@ export class SearchEngine {
     this.embedder = null;
     this.sparse = null;
     this.vocab = new Vocabulary();
-    this.mini = new MiniSearch({
+    this.miniOpts = {
       fields: ['title', 'aliases', 'says', 'tags', 'headings', 'body', 'phon'],
       storeFields: ['title'],
       processTerm: (term, field) => (field === 'phon' ? term.toLowerCase() : STOP.has(term.toLowerCase()) && field !== 'title' ? null : stemTerm(term)),
@@ -86,9 +85,12 @@ export class SearchEngine {
         combineWith: 'AND',
         processTerm: (term) => (STOP.has(term.toLowerCase()) ? null : stemTerm(term)),
       },
-    });
+    };
+    this.mini = new MiniSearch(this.miniOpts);
+    this.kwIds = new Map(); // path -> hash of the text in the keyword index
+    this.onDerived = null; // called with a path when its sparse or semantic codes change
     this.vec = new Map(); // path -> {hash, chunks:[{start, heading, v:Float32Array}], note: Float32Array}
-    this.sp = new Map(); // path -> {hash, chunks:[{start, w:Map}]}
+    this.sp = new Map(); // path -> {hash, chunks:[{start, k:Uint16Array, v:Float32Array}]}
     this.dirty = false;
   }
 
@@ -100,6 +102,7 @@ export class SearchEngine {
     const n = this.index.notes.get(path);
     if (!n) return;
     if (this.mini.has(path)) this.mini.discard(path);
+    this.kwIds.set(path, this.index.hashOf(path));
     const { body } = splitFrontmatter(this.index.text.get(path) || '');
     const says = noteSays(n);
     this.mini.add({
@@ -110,6 +113,7 @@ export class SearchEngine {
   }
   remove(path) {
     if (this.mini.has(path)) this.mini.discard(path);
+    this.kwIds.delete(path);
     this.sp.delete(path);
     if (this.vec.delete(path)) this.dirty = true;
   }
@@ -124,7 +128,7 @@ export class SearchEngine {
     const head = [n.title, ...n.aliases, ...noteSays(n)].join('. ');
     const out = [{ start: 0, heading: '', text: head + (n.tags.length ? '. ' + n.tags.join(' ') : '') }];
     for (const c of chunk(clean)) out.push({ start: c.start, heading: c.heading, text: `${n.title}. ${c.heading ? c.heading + '. ' : ''}${c.text}` });
-    return { hash: hash(text), pieces: out };
+    return { hash: this.index.hashOf(path), pieces: out };
   }
 
   /** (Re)embed a note if its text changed. Returns true if work was done. */
@@ -141,12 +145,53 @@ export class SearchEngine {
     }
     this.vec.set(path, { hash: p.hash, chunks, note: meanVec(chunks.map((c) => c.v)) });
     this.dirty = true;
+    this.onDerived?.(path);
     return true;
   }
 
   upsertSparse(path, p = this.pieces(path)) {
     if (!this.sparse || !p || this.sp.get(path)?.hash === p.hash) return;
-    this.sp.set(path, { hash: p.hash, chunks: p.pieces.map((c) => ({ start: c.start, w: this.sparse.encodeDocument(c.text) })) });
+    this.sp.set(path, { hash: p.hash, chunks: p.pieces.map((c) => ({ start: c.start, ...packSparse(this.sparse.encodeDocument(c.text)) })) });
+    this.onDerived?.(path);
+  }
+
+  /** Does the keyword index hold an older version of this note (or none)? */
+  needsKeyword(path) { return this.kwIds.get(path) !== this.index.hashOf(path); }
+  /** Does this note still need sparse codes or vectors? */
+  needsCodes(path) {
+    const h = this.index.hashOf(path);
+    return (this.sparse && this.sp.get(path)?.hash !== h) || (this.embedder && this.vec.get(path)?.hash !== h);
+  }
+  /** The keyword index in a form IndexedDB can store. */
+  exportKeyword() { return { mini: this.mini.toJSON(), ids: Object.fromEntries(this.kwIds) }; }
+  async importKeyword(rec) {
+    if (!rec?.mini || !rec.ids) return false;
+    try {
+      this.mini = await MiniSearch.loadJSAsync(rec.mini, this.miniOpts);
+      this.kwIds = new Map(Object.entries(rec.ids));
+      return true;
+    } catch (e) { console.warn('keyword cache unusable', e); return false; }
+  }
+  /** A note's sparse codes and vectors, to cache. */
+  exportCodes(path) {
+    const s = this.sp.get(path), v = this.vec.get(path);
+    const h = this.index.hashOf(path);
+    return {
+      h,
+      sp: s?.hash === h ? s.chunks : null,
+      vec: v?.hash === h ? v.chunks.map((c) => [c.start, c.heading, toInt8(c.v)]) : null,
+    };
+  }
+  /** Take cached codes for a note if they were made from the same text. */
+  importCodes(path, rec) {
+    if (!rec || rec.h !== this.index.hashOf(path)) return false;
+    if (rec.sp && this.sp.get(path)?.hash !== rec.h) this.sp.set(path, { hash: rec.h, chunks: rec.sp });
+    if (rec.vec && this.vec.get(path)?.hash !== rec.h) {
+      const chunks = rec.vec.map(([start, heading, v]) => ({ start, heading, v: fromInt8(v) }));
+      this.vec.set(path, { hash: rec.h, chunks, note: meanVec(chunks.map((c) => c.v)) });
+      this.dirty = true;
+    }
+    return true;
   }
 
   semantic(query, limit = 30) {
@@ -170,7 +215,7 @@ export class SearchEngine {
     const out = [];
     for (const [path, e] of this.sp) {
       let best = 0, start = 0;
-      for (const c of e.chunks) { const s = sparseDot(q, c.w); if (s > best) { best = s; start = c.start; } }
+      for (const c of e.chunks) { const s = sparseDotPacked(q, c); if (s > best) { best = s; start = c.start; } }
       if (best > 0) out.push({ path, score: best, start });
     }
     return out.sort((a, b) => b.score - a.score).slice(0, limit);
