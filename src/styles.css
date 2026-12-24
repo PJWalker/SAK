@@ -495,6 +495,11 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .gr-hit { display: flex; gap: 8px; align-items: baseline; padding: 2px 6px 2px 22px; font-size: 12.5px; cursor: pointer; border-radius: 5px; }
 .gr-hit:hover { background: var(--bg-2); }
 .gr-hit .ln { color: var(--ink-3); font: 11px var(--mono); min-width: 28px; text-align: right; }
+.fa-head { cursor: default; }
+.fa-head .fa-pick { display: flex; gap: 8px; align-items: center; cursor: pointer; min-width: 0; }
+.fa-head .fa-toggle { margin-left: auto; padding: 2px 8px; font-size: 12px; }
+.fa-items { display: grid; gap: 1px; }
+.gr-hit .fa-note { color: var(--ink-3); font-size: 12px; min-width: 120px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
 .gr-hit .ctx { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); }
 .gr-hit del { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--ink); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--bad) 70%, transparent); border-radius: 3px; }
 .gr-hit ins { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ink); text-decoration: none; border-radius: 3px; margin-left: 2px; }

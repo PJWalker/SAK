@@ -23,7 +23,7 @@ import { extractSection, mergeLinked, headingsOf } from './refactor.js';
 import { buildRegex, findAll, expandReplacement, applyReplacements, noteMatches, context as matchContext } from './findreplace.js';
 import { Calc, isMathLang, setRefResolver, scanValues, codeRanges } from './calc.js';
 import { HISTORY_DIR, historyName, addVersion, expand as expandHistory, makeDiff, changeSize } from './history.js';
-import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker, setSpeller, suggest as suggestSpelling, readingAge, markdownBlocks } from './writing.js';
+import { RULES as WRITING_RULES, WRITING_DEFAULTS, cachedChecker, setSpeller, suggest as suggestSpelling, readingAge, markdownBlocks, noteFixes, applyFixes, safeFix, fixKind, fixIds } from './writing.js';
 import nspell from 'nspell';
 import enAuAff from '../node_modules/dictionary-en-au/index.aff';
 import enAuDic from '../node_modules/dictionary-en-au/index.dic';
@@ -102,14 +102,6 @@ function loadSpeller() {
 function setWriting(k, v) {
   setPref('writing', { ...prefs.writing, [k]: v });
   editor?.recheckWriting(); rich?.recheckWriting();
-}
-/** A hint's one clear fix, or null: spelling and deletions are left for a person. */
-function safeFix(h) {
-  if (h.rule === 'spell' || h.rule === 'readability' || h.expected.length !== 1 || !h.expected[0]) return null;
-  let t = h.expected[0];
-  // keep a capital at the start of a sentence ("Approximately" → "About")
-  if (h.rule !== 'style' && /^\p{Lu}/u.test(h.word) && h.word !== h.word.toUpperCase()) t = t[0].toUpperCase() + t.slice(1);
-  return t === h.word ? null : t;
 }
 /** Make every safe writing fix in this note in one step, highlight the changes, and offer Undo. */
 function fixSafe() {
@@ -576,6 +568,7 @@ function initUi() {
   initRates();
   initLinkEditor();
   initGlobalReplace();
+  initFixAll();
   if (IS_POPUP) { $('#app').classList.add('no-side', 'no-insp'); }
 }
 
@@ -1887,6 +1880,8 @@ const COMMANDS = [
   ['history', 'Page history: earlier versions of this note', '', () => openPageHistory()],
   ['trash', 'Trash: restore deleted notes', '', () => openTrash()],
   ['fixsafe', 'Fix safe issues in this note (spelling and deletions are left to you)', '', () => fixSafe()],
+  ['fixsafeall', 'Fix safe issues in all notes (shows the changes first)', '', () => openFixAll()],
+  ['undofixall', 'Undo the last “Fix safe issues in all notes”', '', () => undoFixAll()],
   ['checked', 'Mark this note as still right', '', () => markChecked()],
   ['follow', 'Follow this note step by step (during a call)', '', () => followNote()],
   ['flowchart', 'Show this workflow as a flowchart', '', () => followNote(undefined, 'chart')],
@@ -3465,6 +3460,181 @@ async function applyGlobalReplace() {
     toast('Replacements undone');
   } });
 }
+
+// ---------------------------------------------------------------- fix safe issues in all notes
+// The same fixes as "Fix safe issues in this note", across the folder. Shows every
+// change first; applies through editNote (re-reads each note, so nothing written
+// meanwhile is overwritten); records a page-history version per note; keeps the
+// batch in .sak/fix-all.<userId>.json so it can be undone later.
+let fixAllState = null;
+const FIXALL_META = 'fix-all';
+/** Why a note is left out of "Fix safe issues in all notes", or ''. */
+function fixAllSkip(path, text) {
+  const rates = (state.settings.ratesFolder || 'Rates').replace(/^\/+|\/+$/g, '');
+  if (rates && (path.startsWith(rates + '/'))) return 'rates';
+  if (text.includes('<!-- sak:rates start')) return 'rates';
+  if (path === state.settings.vocabulary) return 'vocabulary';
+  return '';
+}
+async function openFixAll() {
+  if (!state.vault) return toast('Open a folder first');
+  if (!prefs.writing.enabled) return toast('The writing helper is off (Settings › Writing)');
+  await saveNow();
+  const d = $('#fixall-dialog');
+  const box = $('#fa-results');
+  const coll = new Intl.Collator(undefined, { numeric: true });
+  const paths = [...state.index.text.keys()].filter(isNote).sort(coll.compare);
+  fixAllState = { notes: [], skipped: 0, run: {} };
+  const run = fixAllState.run;
+  box.replaceChildren(h('div', { class: 'hint' }, 'Checking notes…'));
+  $('#fa-summary').textContent = '';
+  $('#fa-go').disabled = true;
+  if (!d.open) d.showModal();
+  let t0 = performance.now();
+  for (let i = 0; i < paths.length; i++) {
+    if (fixAllState?.run !== run || !d.open) return; // closed or started again
+    const p = paths[i];
+    const text = state.index.text.get(p);
+    if (text == null) continue;
+    if (fixAllSkip(p, text)) { fixAllState.skipped++; continue; }
+    const fixes = noteFixes(text, checkWriting, safeFix);
+    if (fixes.length) { const ids = fixIds(fixes); fixes.forEach((f, k) => { f.id = ids[k]; f.on = true; f.kind = fixKind(f); }); fixAllState.notes.push({ path: p, text, fixes }); }
+    if (performance.now() - t0 > 40) { $('#fa-summary').textContent = `Checking ${i + 1} of ${paths.length}…`; await new Promise((r) => setTimeout(r)); t0 = performance.now(); }
+  }
+  renderFixAll();
+}
+/** The preview, grouped by kind of fix (each "utilise → use", each Style Manual rule); tick or untick a fix or a whole group. */
+function renderFixAll() {
+  const g = fixAllState;
+  const box = $('#fa-results');
+  box.replaceChildren();
+  const groups = new Map();
+  for (const note of g.notes) for (const f of note.fixes) {
+    let gr = groups.get(f.kind.key);
+    if (!gr) groups.set(f.kind.key, (gr = { kind: f.kind, items: [] }));
+    gr.items.push({ note, f });
+  }
+  const coll = new Intl.Collator(undefined, { numeric: true });
+  const sorted = [...groups.values()].sort((a, b) => b.items.length - a.items.length || coll.compare(a.kind.label, b.kind.label));
+  for (const gr of sorted) {
+    const all = h('input', { type: 'checkbox' });
+    const sync = () => { const on = gr.items.filter((x) => x.f.on).length; all.checked = on === gr.items.length; all.indeterminate = on > 0 && on < gr.items.length; };
+    const rows = [];
+    all.onchange = () => { for (const x of gr.items) x.f.on = all.checked; rows.forEach((c) => (c.checked = all.checked)); sync(); updateFixAllSummary(); };
+    const body = h('div', { class: 'fa-items' });
+    const head = h('div', { class: 'gr-note fa-head' },
+      h('label', { class: 'fa-pick' }, all, h('b', {}, gr.kind.label)), h('span', { class: 'muted' }, ` ${gr.kind.tag} · ${gr.items.length}`),
+      h('button', { type: 'button', class: 'btn ghost fa-toggle', 'aria-expanded': 'false', onclick: (e) => { const open = body.hidden; body.hidden = !open; e.currentTarget.setAttribute('aria-expanded', String(open)); e.currentTarget.textContent = open ? 'Hide' : 'Show'; } }, 'Show'));
+    body.hidden = sorted.length > 1 && g.notes.reduce((n, x) => n + x.fixes.length, 0) > 60;
+    { const tg = head.querySelector('.fa-toggle'); tg.textContent = body.hidden ? 'Show' : 'Hide'; tg.setAttribute('aria-expanded', String(!body.hidden)); }
+    for (const { note, f } of gr.items.slice(0, 200)) {
+      const c = matchContext(note.text, f.from, f.to - f.from, 40);
+      const cb = h('input', { type: 'checkbox', checked: f.on, onchange: (e) => { f.on = e.target.checked; sync(); updateFixAllSummary(); } });
+      rows.push(cb);
+      body.append(h('label', { class: 'gr-hit' }, cb, h('span', { class: 'fa-note' }, titleOf(note.path)), h('span', { class: 'ctx' }, c.before, h('del', {}, c.match), h('ins', {}, f.now), c.after)));
+    }
+    if (gr.items.length > 200) body.append(h('div', { class: 'hint' }, `…and ${gr.items.length - 200} more (they follow the group’s tick)`));
+    sync();
+    box.append(h('div', { class: 'gr-group' }, head, body));
+  }
+  if (!g.notes.length) box.append(h('div', { class: 'hint' }, 'No safe fixes in any note.'));
+  updateFixAllSummary();
+}
+function updateFixAllSummary() {
+  const g = fixAllState;
+  const all = g.notes.flatMap((n) => n.fixes);
+  const on = g.notes.filter((n) => n.fixes.some((f) => f.on));
+  const n = all.filter((f) => f.on).length;
+  $('#fa-summary').textContent = (all.length ? `${all.length} fix${all.length === 1 ? '' : 'es'} in ${g.notes.length} note${g.notes.length === 1 ? '' : 's'}` : '') + (g.skipped ? ` · ${g.skipped} rates or vocabulary note${g.skipped === 1 ? '' : 's'} left out` : '');
+  $('#fa-go').disabled = !n;
+  $('#fa-go').textContent = n ? `Fix ${n} in ${on.length} note${on.length === 1 ? '' : 's'}` : 'Fix';
+}
+/** Write a page-history version for a note changed outside the editor. */
+async function historyVersion(path, before, after) {
+  try { await state.vault.updateMeta(histFile(path), (json) => addVersion(json, { path, text: after, user: state.vault.userId, before })); } catch (e) { console.warn('history', e); }
+}
+/** Show new text for a note in the index, search and (if open) the editor. */
+function noteChanged(path, text) {
+  state.index.set(path, text);
+  state.search.upsertKeyword(path);
+  if (state.current?.path === path) { state.current.text = state.current.base = text; loadDoc(text); }
+}
+async function applyFixAll() {
+  const g = fixAllState;
+  if (!g) return;
+  fixAllState = null;
+  await saveNow();
+  const done = [];
+  let count = 0;
+  $('#fa-go').disabled = true;
+  for (const note of g.notes) {
+    const chosen = new Set(note.fixes.filter((f) => f.on).map((f) => f.id));
+    if (!chosen.size) continue;
+    try {
+      // fix whatever is on disk now: edits made since the check are kept, and only the ticked fixes are made
+      let before = null, made = 0;
+      const out = await state.vault.editNote(note.path, (t) => {
+        before = t;
+        const all = noteFixes(t, checkWriting, safeFix), ids = fixIds(all);
+        const f = all.filter((_, k) => chosen.has(ids[k]));
+        made = f.length;
+        return applyFixes(t, f);
+      });
+      if (out == null || out === before) continue;
+      count += made;
+      done.push({ path: note.path, before, after: out });
+      noteChanged(note.path, out);
+      await historyVersion(note.path, before, out);
+    } catch (e) { toast(`${titleOf(note.path)}: ${e.message}`, { bad: true }); }
+  }
+  $('#fixall-dialog').close();
+  if (!done.length) return toast('No fixes made');
+  await state.vault.writeUserMeta(FIXALL_META, JSON.stringify({ t: Date.now(), count, notes: done })).catch((e) => console.warn('fix-all', e));
+  queueEmbed();
+  renderInspector();
+  toast(`Made ${count} fix${count === 1 ? '' : 'es'} in ${done.length} note${done.length === 1 ? '' : 's'}`, { action: 'Undo', ms: 15000, onAction: () => undoFixAll() });
+}
+/**
+ * Undo the last batch. A note still as the batch left it gets its old text back;
+ * a note edited since has only the fixes taken out (3-way merge), and one where
+ * that isn't clear is left alone and named.
+ */
+async function undoFixAll() {
+  if (!state.vault) return toast('Open a folder first');
+  await saveNow();
+  const f = await state.vault.readUserMeta(FIXALL_META);
+  let batch = null;
+  try { batch = f ? JSON.parse(await f.text()) : null; } catch { batch = null; }
+  if (!batch?.notes?.length) return toast('Nothing to undo: no “Fix safe issues in all notes” on this computer');
+  let undone = 0;
+  const left = [];
+  for (const c of batch.notes) {
+    try {
+      let before = null;
+      const out = await state.vault.editNote(c.path, (t) => {
+        before = t;
+        if (t === c.after) return c.before;
+        const m = merge3(c.after, t, c.before);
+        return m.conflict ? t : m.text;
+      });
+      if (out == null) { left.push(c.path); continue; }
+      if (out === before) { if (before !== c.before) left.push(c.path); continue; }
+      undone++;
+      noteChanged(c.path, out);
+      await historyVersion(c.path, before, out);
+    } catch { left.push(c.path); }
+  }
+  await state.vault.removeMeta(`${FIXALL_META}.${state.vault.userId}.json`);
+  queueEmbed();
+  renderInspector();
+  if (!left.length) return toast(`Undid the fixes in ${undone} note${undone === 1 ? '' : 's'}`);
+  toast(`Undid the fixes in ${undone} note${undone === 1 ? '' : 's'}. ${left.length} changed too much since, or were moved, and were left as they are: ${left.slice(0, 3).map(titleOf).join(', ')}${left.length > 3 ? '…' : ''}. Page history has their earlier versions.`, { ms: 15000 });
+}
+function initFixAll() {
+  $('#fa-go').onclick = () => applyFixAll();
+  $('#fixall-dialog').addEventListener('close', () => { if (fixAllState) fixAllState.run = null; });
+}
+window.__sakFixAll = { openFixAll, applyFixAll, undoFixAll }; // for tests
 
 // ---------------------------------------------------------------- hover cards for links
 function initHoverCards() {
