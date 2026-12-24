@@ -13,27 +13,9 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { findAll } from './findreplace.js';
 import { Calc, isMathLang, scanValues, isRefValue } from './calc.js';
 import { drawInto } from './flowchart.js';
+import { SakParagraph, SakCodeBlock, SakOrderedList, SakEntities, HtmlMark, HtmlInline, HtmlBlock, patchManager, toMarkdown } from './richmd.js';
 
 const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
-
-/**
- * Lighter escaping than Tiptap's default: only escape characters where they
- * would really change the meaning, so files stay readable (a & b, snake_case,
- * [!tip] callouts, etc.).
- */
-function escapeText(text) {
-  return text
-    .replace(/\\(?=[\\`*_[\]#+\-.!~=<>|])/g, '\\\\')
-    .replace(/`/g, '\\`')
-    .replace(/\*/g, (m, i, s) => ((s.match(/\*/g) || []).length < 2 && !/^\s*\*\s/.test(s) ? m : '\\*'))
-    .replace(/(^|[^\p{L}\p{N}])_|_(?=[^\p{L}\p{N}]|$)/gu, (m) => m.replace('_', '\\_'))
-    .replace(/~~/g, '\\~\\~')
-    .replace(/==/g, '\\==')
-    .replace(/\[\[/g, '\\[\\[')
-    .replace(/\[(?=[^\]\n]*\]\()/g, '\\[')
-    .replace(/<(?=[a-zA-Z\/!?])/g, '&lt;')
-    .replace(/&(?=#?\w+;)/g, '&amp;');
-}
 
 // ---------------------------------------------------------------- wiki links
 const WikiLink = Node.create({
@@ -702,7 +684,9 @@ export function createRichEditor(parent, ctx) {
   const editor = new Editor({
     element: parent,
     extensions: [
-      StarterKit.configure({ link: { openOnClick: false, autolink: true, linkOnPaste: true, HTMLAttributes: { rel: 'noopener', target: null } }, codeBlock: { HTMLAttributes: { spellcheck: 'false' } } }),
+      StarterKit.configure({ paragraph: false, orderedList: false, codeBlock: false, link: { openOnClick: false, autolink: true, linkOnPaste: true, HTMLAttributes: { rel: 'noopener', target: null } } }),
+      SakParagraph, SakOrderedList, SakCodeBlock.configure({ HTMLAttributes: { spellcheck: 'false' } }),
+      SakEntities, HtmlMark, HtmlInline, HtmlBlock.configure({ render: (raw) => ctx.renderHtml?.(raw) }),
       Markdown.configure({ indentation: { style: 'space', size: 2 }, markedOptions: { gfm: true } }),
       Highlight,
       LocalImage.configure({ inline: false, allowBase64: true, loadAsset: (src) => ctx.loadAsset(src) }),
@@ -790,17 +774,10 @@ export function createRichEditor(parent, ctx) {
     onTransaction: () => ctx.onSelection?.(),
   });
 
-  // Swap in readable escaping (see escapeText)
-  if (editor.markdown) {
-    const mm = editor.markdown;
-    mm.encodeTextForMarkdown = function (text, node, parentNode) {
-      const inCode = (parentNode?.type != null && this.codeTypes.has(parentNode.type)) || (node.marks || []).some((m) => this.codeTypes.has(typeof m === 'string' ? m : m.type));
-      return inCode ? text : escapeText(text);
-    };
-  }
+  if (editor.markdown) patchManager(editor.markdown);
 
   function serialize() {
-    return editor.getMarkdown().replace(/ /g, ' ').replace(/\n{3,}/g, '\n\n').replace(/^\s+/, '').replace(/\s*$/, '\n');
+    return toMarkdown(editor.markdown, editor.getJSON()).replace(/ /g, ' ').replace(/\n{3,}/g, '\n\n').replace(/^\s+/, '').replace(/\s*$/, '\n');
   }
 
   function linkMentionAtCursor() {
@@ -883,7 +860,7 @@ export function createRichEditor(parent, ctx) {
       from = $from.depth ? $from.before(1) : from;
       to = $to.depth ? $to.after(1) : to;
       let text;
-      try { text = editor.markdown.serialize(state.doc.cut(from, to).toJSON()); } catch { text = state.doc.textBetween(from, to, '\n\n'); }
+      try { text = toMarkdown(editor.markdown, state.doc.cut(from, to).toJSON()); } catch { text = state.doc.textBetween(from, to, '\n\n'); }
       return { from, to, text, markdown: true };
     },
     replaceRewrite(sel, out) {

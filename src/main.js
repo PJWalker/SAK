@@ -18,6 +18,8 @@ import { parseValueRef, lookupValue, embedMarkdown, embedCatalog, findSection, p
 import { VOCAB_STARTER, slugTag, normPhrase } from './vocab.js';
 import { marked } from 'marked';
 import { htmlToMarkdown, distillHtml, isRichHtml } from './htmlmd.js';
+import { bulletsToMarkdown, hasBullets } from './bullets.js';
+import { escapeText, escapeLineStarts } from './richmd.js';
 import { embedded, embeddedText } from './assets.js';
 import { Importer } from './importers/index.js';
 import { parseMht } from './importers/mht.js';
@@ -829,6 +831,7 @@ function initUi() {
     onDropFiles: (files) => handleDropFiles(files),
     loadAsset: (src) => (state.current ? assetUrl(joinPath(dirOf(state.current.path), src)).then((u) => u || assetUrl(findAsset(src))) : Promise.resolve(null)),
     renderEmbed: (t, hd) => renderEmbed(t, hd),
+    renderHtml: (raw) => sanitize(raw),
     renderFileEmbed: (t, hd) => (/\.pdf$/i.test(t) ? renderPdfEmbed(t, hd) : null),
     resolveValue: (ref) => resolveValue(ref),
     onOpenValue: (ref) => { const r = resolveValue(ref); if (r) openNote(r.path); },
@@ -2485,7 +2488,7 @@ function handlePaste(e, target) {
   }
   if (!html && isRich() && looksLikeMarkdown(plain)) {
     e.preventDefault();
-    insertWithImages(plain.replace(/\r\n/g, '\n'));
+    insertWithImages(bulletsToMarkdown(plain.replace(/\r\n/g, '\n')));
     return true;
   }
   if (html && isRichHtml(html)) {
@@ -2500,6 +2503,12 @@ function handlePaste(e, target) {
         const t = editor.getDoc(); const i = t.lastIndexOf(md); if (i >= 0) editor.view.dispatch({ changes: { from: i, to: i + md.length, insert: plain } });
       } });
     });
+    return true;
+  }
+  // text with • bullets becomes a list (not inside a code block)
+  if (hasBullets(plain) && !(isRich() ? rich.editor.isActive('codeBlock') : /^\s*(```|~~~)/m.test(plain) || inFence(target.state.doc.sliceString(0, target.state.selection.main.from)))) {
+    e.preventDefault();
+    pasteBullets(plain, isRich() ? null : target);
     return true;
   }
   const urlNote = !html && /^https?:\/\/\S+$/.test(plain.trim()) ? noteForUrl(plain.trim()) : null;
@@ -2524,6 +2533,14 @@ function handlePaste(e, target) {
     return true;
   }
   return false;
+}
+
+const inFence = (before) => (before.match(/^\s*(```|~~~)/gm) || []).length % 2 === 1;
+function pasteBullets(plain, view) {
+  if (!view) { rich.insertMarkdown(looksLikeMarkdown(plain) ? bulletsToMarkdown(plain) : bulletsToMarkdown(plain, { plain: (s) => escapeLineStarts(escapeText(s)) })); return; }
+  const { from, to } = view.state.selection.main;
+  const insert = bulletsToMarkdown(plain).trimEnd();
+  view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, scrollIntoView: true, userEvent: 'input.paste' });
 }
 
 /** Save data: images in markdown as attachments next to `notePath`; returns rewritten markdown. */
@@ -2556,7 +2573,7 @@ async function handleDropFiles(files, view, pos) {
   if (notesLike.length) { openImport(dir, notesLike.map((f) => ({ path: f.name, file: f }))); return; }
   const parts = [];
   for (const f of files) {
-    if (/\.(md|markdown|txt)$/i.test(f.name)) { parts.push(await f.text()); continue; }
+    if (/\.(md|markdown|txt)$/i.test(f.name)) { parts.push(bulletsToMarkdown(await f.text())); continue; }
     const name = f.name && f.name !== 'image.png' ? safeName(f.name) : `${safeName(stem(cur.path))}-${Date.now().toString(36)}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
     const p = await state.vault.uniquePath(joinPath(dir, state.settings.attachments, name));
     await state.vault.write(p, f);
@@ -2829,6 +2846,7 @@ const aiOwned = (path, current) => (state.ai.notes[path]?.added || []).filter((p
  */
 async function writeAiPhrasings(path, { force = false } = {}) {
   if (!(await aiOn())) return false;
+  await pause(); // wait while the person types or a note opens
   const text = state.index.text.get(path);
   const n = state.index.notes.get(path);
   if (text == null || !n) return false;
@@ -2881,13 +2899,14 @@ async function aiPhrasingsAll(force = false) {
   aiBatch = { done: 0, total: paths.length, stop: false };
   toast(`Writing client phrasings for ${paths.length} notes in the background…`, { action: 'Stop', onAction: () => { if (aiBatch) aiBatch.stop = true; } });
   let wrote = 0;
+  const job = work.start('Writing client phrasings', paths.length);
   try {
     for (const p of paths) {
       if (aiBatch.stop || !prefs.ai) break;
       if (await writeAiPhrasings(p, { force })) wrote++;
-      aiBatch.done++;
+      job.set(++aiBatch.done);
     }
-  } finally { aiBatch = null; }
+  } finally { aiBatch = null; job.end(); }
   toast(`Client phrasings written for ${wrote} ${wrote === 1 ? 'note' : 'notes'}`);
 }
 

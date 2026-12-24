@@ -991,3 +991,7 @@ body.following #fmt-bar { display: none !important; }
 .ai-row .btn { padding: 2px 10px; font-size: 12px; }
 .check:has(input:disabled) { opacity: .5; cursor: default; }
 .kv a.kv-url { color: var(--accent); text-decoration: none; word-break: break-all; } .kv a.kv-url:hover { text-decoration: underline; }
+
+/* ---------------------------------------------------------------- HTML kept as is in WYSIWYG */
+.raw-html { font-family: var(--mono, monospace); font-size: .78em; color: var(--ink-3); background: color-mix(in srgb, var(--ink-3) 8%, transparent); border-radius: 4px; padding: 0 4px; white-space: pre-wrap; }
+.raw-html-block { padding: 2px 8px; margin: .4em 0; }

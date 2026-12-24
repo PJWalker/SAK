@@ -65,7 +65,7 @@ async function openApp(withModel) {
   await page.goto(`http://localhost:${port}/sak.html`);
   await page.click('#btn-browser');
   await page.waitForFunction(() => __sak.index.notes.size >= 3);
-  await page.waitForFunction(() => /ready/.test(document.querySelector('#st-index').textContent), null, { timeout: 20000 });
+  await page.waitForFunction(() => document.body.dataset.ready === 'semantic', null, { timeout: 20000 });
   await page.evaluate(async (t) => { await __sak.vault.write('Payment suspension.md', t); await __sak.vault.write('Debts.md', '# Debts\n\nRecovering an overpayment through withholding.\n'); await __sakTest.scan(); }, NOTE);
   return { ctx, page, ev: (fn, ...a) => page.evaluate(fn, ...a) };
 }
