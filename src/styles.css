@@ -378,10 +378,14 @@ dialog[open] { animation: pop .16s cubic-bezier(.2,.9,.3,1.2); }
 .rich .selectedCell { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .rich pre { white-space: pre-wrap; }
 .rich blockquote p { margin: .3em 0; }
-.suggest { position: fixed; z-index: 70; min-width: 240px; max-width: 360px; max-height: 300px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-lg); padding: 4px; animation: pop .12s; }
+.suggest, .title-sugg { position: fixed; z-index: 70; min-width: 240px; max-width: 360px; max-height: 300px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-lg); padding: 4px; animation: pop .12s; }
 .suggest-item { display: flex; gap: 10px; align-items: baseline; padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 13.5px; }
 .suggest-item small { margin-left: auto; color: var(--ink-3); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
 .suggest-item.sel { background: var(--accent); color: white; }
+.title-sugg { max-width: none; }
+.title-sugg .suggest-item { font-size: 14.5px; padding: 6px 14px 6px 10px; }
+.title-sugg .suggest-item:not(.sel):hover { background: var(--bg-hover); }
+.title-sugg .suggest-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .suggest-item.sel small { color: rgba(255,255,255,.8); }
 .rich blockquote.callout { border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); background: color-mix(in srgb, var(--accent) 6%, transparent); border-radius: 10px; color: var(--ink); padding: .4em 1em; }
 .rich blockquote.callout > p:first-child { font-weight: 650; color: var(--accent-ink); }

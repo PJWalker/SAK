@@ -206,6 +206,8 @@ export class Vault {
       await parent.removeEntry(baseName(path), { recursive });
     });
   }
+  /** Remove a blank note for good (nothing in it to keep in the Trash). */
+  async discard(path) { await this.remove(path, false); this.gone.set(path, Date.now()); }
 
   /**
    * Move to the Trash (.sak/trash/<stamp>/<path>) rather than deleting. A small
