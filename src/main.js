@@ -1,6 +1,7 @@
 // SAK — a local Markdown knowledge base. Entry point and UI.
 import { Vault, kvGet, kvSet, joinPath, dirOf, baseName, stem, extOf, safeName } from './vault.js';
 import { NoteIndex, splitFrontmatter, joinFrontmatter, linkMentions, WIKI_RE, plainText, maskCode, decodePath, hash, PARSE_VERSION } from './notes.js';
+import { matchNames, markTyped } from './namematch.js';
 import { planMove, mapLinks, linkName, relPath } from './relink.js';
 import { createEditor } from './editor.js';
 import { IndexCache, vaultKey } from './cache.js';
@@ -935,8 +936,12 @@ function initUi() {
 
   // title input renames the file
   const ti = $('#title-input');
-  ti.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); focusDoc(); } if (e.key === 'Escape') { ti.value = stem(state.current.path); focusDoc(); } });
+  ti.addEventListener('keydown', (e) => { if (titleSuggKey(e)) return; if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); focusDoc(); } if (e.key === 'Escape') { ti.value = stem(state.current.path); focusDoc(); } });
   ti.addEventListener('change', () => renameCurrent(ti.value));
+  ti.addEventListener('input', showTitleSugg);
+  ti.addEventListener('blur', hideTitleSugg);
+  $('#pane-edit').addEventListener('scroll', hideTitleSugg, { passive: true });
+  window.addEventListener('resize', hideTitleSugg);
 
 
   // resizers
@@ -1774,6 +1779,64 @@ async function newNote(folder, name = 'Untitled', body = null, says = []) {
   await scan();
   if (state.current?.path === p) { revealInTree(p); updateStatus(); }
   return p;
+}
+
+/** A note that was just made: still called "Untitled" and with nothing in it. */
+const isUnnamedNew = () => !!state.current && /^Untitled( \d+)?$/.test(stem(state.current.path)) && !docText().trim();
+
+// While a new note is being named, existing notes with a matching name are listed under the
+// title. Picking one opens it instead, and the blank note goes away.
+let titleSugg = { items: [], sel: -1 };
+function showTitleSugg() {
+  const typed = $('#title-input').value;
+  const items = isUnnamedNew() ? matchNames(state.index.notes.values(), typed, { exclude: state.current.path }) : [];
+  // a note with exactly this name is picked already: Enter opens it rather than making a second one
+  titleSugg = { items, sel: items[0]?.exact ? 0 : -1 };
+  renderTitleSugg();
+}
+function hideTitleSugg() { if (titleSugg.items.length) { titleSugg = { items: [], sel: -1 }; renderTitleSugg(); } }
+function renderTitleSugg() {
+  const ti = $('#title-input'), box = $('#title-sugg'), { items, sel } = titleSugg;
+  box.hidden = !items.length;
+  ti.setAttribute('aria-expanded', String(!!items.length));
+  if (sel >= 0) ti.setAttribute('aria-activedescendant', 'title-sugg-' + sel); else ti.removeAttribute('aria-activedescendant');
+  if (!items.length) { box.replaceChildren(); return; }
+  box.replaceChildren(...items.map((it, i) => h('div', {
+    class: 'suggest-item' + (i === sel ? ' sel' : ''), id: 'title-sugg-' + i, role: 'option', 'aria-selected': String(i === sel), title: it.path,
+    onmousedown: (e) => e.preventDefault(), // keep the title focused, so it isn't renamed first
+    onclick: () => openInsteadOfNew(it.path),
+  }, h('span', {}, markTyped(it.name, ti.value).map((x) => (x.hit ? h('b', {}, x.text) : x.text))), h('small', {}, it.kind === 'title' ? dirOf(it.path) : '→ ' + it.title))));
+  const r = ti.getBoundingClientRect(), pad = parseFloat(getComputedStyle(ti).paddingLeft);
+  box.style.left = r.left + pad - 14 + 'px';
+  box.style.top = r.bottom + 4 + 'px';
+  box.style.width = Math.min(560, r.width - 2 * pad + 28) + 'px';
+  box.children[sel]?.scrollIntoView({ block: 'nearest' });
+}
+/** Keys while the list is open. Returns true if the key was for the list. */
+function titleSuggKey(e) {
+  const { items, sel } = titleSugg;
+  if (!items.length || e.isComposing) return false;
+  if (e.key === 'ArrowDown') titleSugg.sel = Math.min(items.length - 1, sel + 1);
+  else if (e.key === 'ArrowUp') titleSugg.sel = Math.max(-1, sel - 1);
+  else if (e.key === 'Escape') titleSugg = { items: [], sel: -1 };
+  else if (e.key === 'Enter' && sel >= 0) { e.preventDefault(); openInsteadOfNew(items[sel].path); return true; }
+  else return false;
+  e.preventDefault(); e.stopPropagation();
+  renderTitleSugg();
+  return true;
+}
+async function openInsteadOfNew(path) {
+  const blank = state.current.path;
+  $('#title-input').value = stem(blank); // what was typed was a search, not a new name
+  hideTitleSugg();
+  await openNote(path);
+  if (state.current?.path !== path) return;
+  // Remove the note only if it's still blank on disk (someone else may have written in it)
+  if ((await state.vault.readTextOrNull(blank))?.trim() !== '') return;
+  try { await state.vault.discard(blank); } catch { return; }
+  for (const list of [state.history, state.future]) for (let i = list.length; i--;) if (list[i] === blank) list.splice(i, 1);
+  updateNavButtons();
+  await scan();
 }
 
 async function newFolder(parent) {
@@ -5298,5 +5361,5 @@ function syncFormatBar() {
 setRefResolver((ref) => resolveValue(ref)?.value ?? null);
 boot();
 window.__sak = state; // for debugging from the console
-window.__sakTest = { rewriteSelection, renderAiStatus, writeAiPhrasings, aiPhrasingsAll, pointToAnswer, aiPending: () => aiPending, fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
+window.__sakTest = { showTitleSugg, rewriteSelection, renderAiStatus, writeAiPhrasings, aiPhrasingsAll, pointToAnswer, aiPending: () => aiPending, fixSafe, openPdf, closePdf, pdf: () => pdfApi, reranker: () => reranker, runSearch, cellReferenceItem, inspTab, markOutline, readFolds, revealFolder, renderInfo, openPageHistory, flushHistory, readHistory, openTrash, purgeOldTrash, settingsTab, setWriting, toggleBar, syncBars, togglePin, renderHome, showEmpty, flashPassage, orphanAttachments, openOrphans, unlinkFolderNote, missingPages, openMissingPages, pasteClip, openRates, planRates, applyRates, readRatesFile, prefs, setPref, openLink, openPopup, editLink, editorMenu, extractSectionHere, mergeLinkedHere, openFind, closeFind, openGlobalReplace, setColumns, openInColumn, activateColumn, openSettings, goBack, goForward, folderNotePath, addFolderNote, makeFolderNote, renameFolder, ed: () => ed(), headingContext, openImport, openNote, scan, setMode, rich: () => rich, docText, replaceDoc, saveNow, renameCurrent, newNote, openGaps, openReviewQueue, findAllDuplicates, mergeNotes, resolveValue, embedCatalogAll, suggestTags, markChecked, endSearchSession, openPalette, insertMd };
 Object.assign(window.__sakTest, { webLinksAllNotes, webLinksThisNote });

@@ -164,7 +164,7 @@
       <div class="doc" id="doc" hidden>
         <div class="pane-edit" id="pane-edit">
           <div class="doc-banner" id="doc-banner" hidden></div>
-          <input class="title-input" id="title-input" spellcheck="false" aria-label="Note title">
+          <input class="title-input" id="title-input" spellcheck="false" autocomplete="off" aria-label="Note title" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="title-sugg">
           <div class="note-meta" id="note-meta"></div>
           <div class="note-banner" id="note-banner"></div>
           <div id="rich" class="rich-wrap"></div>
@@ -277,7 +277,7 @@
         <section id="help-notes">
           <h3>Notes and folders</h3>
           <div class="help-grid">
-            <div><kbd>Ctrl</kbd>+<kbd>N</kbd></div><div>New note. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> makes a new folder beside the open note. (Edge keeps these two keys for itself unless SAK runs in its own app window.)</div>
+            <div><kbd>Ctrl</kbd>+<kbd>N</kbd></div><div>New note. As you type its name, notes you already have with a matching name are listed: <kbd>↓</kbd> and <kbd>Enter</kbd>, or a click, opens one instead. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> makes a new folder beside the open note. (Edge keeps these two keys for itself unless SAK runs in its own app window.)</div>
             <div>Rename</div><div>Edit the title above the note, or click it in Files and press <kbd>Enter</kbd> (or right-click › Rename). Links to it are updated. In Files, arrow keys move and <kbd>Space</kbd> opens.</div>
             <div>Path</div><div>Click a folder in the path above the note to open its folder note, or to show the folder in Files.</div>
             <div>Folder notes</div><div>A note named like its folder (<code>Payments/Payments.md</code>) opens when you click the folder. Right-click a folder to add or remove one.</div>
@@ -557,6 +557,7 @@
 </div>
 <div id="hover-card" class="hover-card" hidden></div>
 <div id="ctx-menu" class="menu" hidden></div>
+<div id="title-sugg" class="title-sugg" role="listbox" aria-label="Existing notes" hidden></div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
 
 <script>/*JS*/</script>

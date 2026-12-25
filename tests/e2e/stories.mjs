@@ -84,6 +84,44 @@ story('I write a new note during a call and it is on disk', async (d) => {
   has(await d.disk('Income stream review.md'), 'Ask for the letter date.');
   if ((await d.files()).some((f) => /Untitled/.test(f))) throw new Error('Untitled left behind');
 });
+const newNoteNamed = async (d, name) => { await d.key('Control+n'); await d.wait(() => document.activeElement.id === 'title-input' && /(^|\/)Untitled/.test(__sak.current?.path)); await d.type(name); };
+const suggested = (d) => d.ev(() => [...document.querySelectorAll('#title-sugg:not([hidden]) .suggest-item > span')].map((x) => x.textContent));
+story('I start a new note, see I already have one, and open that instead', async (d) => {
+  await d.open('A', { 'Home.md': 'x', 'Payments/JobSeeker Payment.md': '---\naliases: [JSP]\n---\nrates', 'Payments/JobSeeker reporting.md': 'r', 'Age Pension.md': 'a' });
+  await d.go('Home');
+  // arrow keys
+  await newNoteNamed(d, 'jobs');
+  eq((await suggested(d)).join('|'), 'JobSeeker Payment|JobSeeker reporting');
+  await d.key('ArrowDown', 'ArrowDown', 'Enter');
+  await d.wait(() => __sak.current?.path === 'Payments/JobSeeker reporting.md' && !__sak.index.notes.has('Untitled.md'));
+  // mouse
+  await newNoteNamed(d, 'pens age');
+  await d.p.click('#title-sugg >> text=Age Pension');
+  await d.wait(() => __sak.current?.path === 'Age Pension.md' && !__sak.files.has('Payments/Untitled.md'));
+  // the exact name is picked already
+  await newNoteNamed(d, 'jsp'); await d.key('Enter');
+  await d.wait(() => __sak.current?.path === 'Payments/JobSeeker Payment.md' && !__sak.index.notes.has('Untitled.md'));
+  await d.p.waitForTimeout(400);
+  eq((await d.files()).filter((f) => f.endsWith('.md')).sort().join('|'), 'Age Pension.md|Home.md|Payments/JobSeeker Payment.md|Payments/JobSeeker reporting.md');
+  // Back goes to the notes I was in, not the blank one
+  await d.key('Control+['); await d.wait(() => __sak.current?.path === 'Age Pension.md');
+  eq((await suggested(d)).length, 0);
+});
+story('I start a new note with a similar name to others and still get a new note', async (d) => {
+  await d.open('A', { 'Home.md': 'x', 'Income test.md': 'i' });
+  await d.go('Home');
+  await newNoteNamed(d, 'Income'); eq((await suggested(d)).join(), 'Income test');
+  await d.key('Enter'); await d.wait(() => __sak.current?.path === 'Income.md');
+  eq((await suggested(d)).length, 0);
+  // Escape closes the list and keeps what I typed; clicking into the note names it
+  await newNoteNamed(d, 'Income t'); await d.key('Escape');
+  eq((await suggested(d)).length, 0); eq(await d.p.inputValue('#title-input'), 'Income t');
+  await d.p.click(body); await d.wait(() => __sak.current?.path === 'Income t.md');
+  // renaming a note that has text in it doesn't offer others
+  await d.go('Income test'); await d.p.click('#title-input'); await d.key('Control+a'); await d.type('Income');
+  eq((await suggested(d)).length, 0);
+  await d.key('Escape'); eq(await d.disk('Income test.md'), 'i');
+});
 story('I fix one word in a long note and nothing else in the file changes', async (d) => {
   const t = '---\n# from the Guide\nguide_ref: 1.10\ntags: [a, b]\n---\n# T\n\nPhone 13&nbsp;24 or a_b * c.\n\n1. one\n2. [ ] two\n\n| A | B |\n| --- | --- |\n| [[Home\\|h]] | x |\n\n<details><summary>More</summary>text</details>\n\n<!-- keep me -->\n\nLast line\n';
   await d.open('A', { 'Home.md': 'x', 'N.md': t });
